@@ -109,10 +109,13 @@ pub fn insert_line_before(
     Some(pos)
 }
 
-/// Append a new line segment at the end of the table (`Yeni Çizgiyi Sona Ekle`, `50573`).
+/// Append a new line segment at the end of the shaping rows (`Yeni Çizgiyi Sona Ekle`, `50573`).
+/// When a closing horizontal row (`rows == 0`, `sum_x == 0`) already exists at the bottom,
+/// inserts the new row directly ABOVE the closing row so the closing row shifts down intact.
 pub fn append_line(doc: &mut FormDocument, elem_idx: usize, side: LineSide) -> Option<usize> {
-    let len = doc.elements.get(elem_idx)?.lines(side).len();
-    insert_line_before(doc, elem_idx, side, len)
+    let el = doc.elements.get(elem_idx)?;
+    let insert_at = closing_line_index(el, side).unwrap_or_else(|| el.lines(side).len());
+    insert_line_before(doc, elem_idx, side, insert_at)
 }
 
 /// Delete the selected line segment (`Seçilen Çizgileri Sil`, `Delete`, `50570`).

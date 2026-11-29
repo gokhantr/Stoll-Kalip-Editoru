@@ -909,6 +909,8 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
         telemetry_client_id: None,
         last_telemetry_date: None,
         telemetry_opt_out_version: None,
+        m1_prompt_last_date: None,
+        m1_prompt_skip_version: None,
     };
     let ini_path = src_dir.join("settings.ini");
     settings.save_to_path(&ini_path).unwrap();

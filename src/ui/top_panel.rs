@@ -858,6 +858,99 @@ pub fn show_settings_popover(
                                     actions.push(AppAction::ImportSettingsBundle);
                                 }
                             });
+
+                            // M1plus Default Editor Integration (`K` key inside M1plus)
+                            ui.add_space(4.0);
+                            win32_group_box_on(
+                                ui,
+                                "M1plus Varsayılan Editörü (K tuşu)",
+                                colors::CHROME_BG,
+                                |ui| {
+                                    use stoll_kalip_editoru::m1_integration::{
+                                        discover_m1_installations, install_our_editor_to_m1,
+                                        restore_original_m1_editor, M1EditorStatus, M1Installation,
+                                    };
+                                    let cache_id = ui.make_persistent_id("settings_m1_installs_cache");
+                                    let installs: Vec<M1Installation> = ui
+                                        .ctx()
+                                        .data_mut(|d| d.get_temp::<Vec<M1Installation>>(cache_id))
+                                        .unwrap_or_else(|| {
+                                            let found = discover_m1_installations(
+                                                state.user_settings.custom_stoll_defaultform_path.as_deref(),
+                                            );
+                                            ui.ctx().data_mut(|d| d.insert_temp(cache_id, found.clone()));
+                                            found
+                                        });
+                                    if installs.is_empty() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Bilgisayarda Stoll M1plus (vecformeditor.exe) kurulumu tespit edilmedi.",
+                                                )
+                                                .font(regular_font(10.5))
+                                                .color(colors::TEXT_SECONDARY),
+                                            );
+                                            if win32_button(ui, "Yenile", vec2(60.0, 21.0), true).clicked() {
+                                                ui.ctx().data_mut(|d| d.remove::<Vec<M1Installation>>(cache_id));
+                                            }
+                                        });
+                                    } else {
+                                        for inst in &installs {
+                                            let st_col = match inst.status {
+                                                M1EditorStatus::OurEditorCurrent => colors::STATUS_OK_GREEN,
+                                                M1EditorStatus::OurEditorDifferentVersion => Color32::from_rgb(0xB4, 0x53, 0x09),
+                                                M1EditorStatus::OriginalStoll => colors::TEXT_SECONDARY,
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.label(
+                                                    egui::RichText::new(format!("M1plus {}:", inst.version_label))
+                                                        .font(bold_font(10.5)),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(inst.status_label_tr())
+                                                        .font(regular_font(10.5))
+                                                        .color(st_col),
+                                                );
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                let btn_lbl = match inst.status {
+                                                    M1EditorStatus::OurEditorCurrent => "Varsayılan (Aktif)",
+                                                    M1EditorStatus::OurEditorDifferentVersion => "Kopyayı Güncelle",
+                                                    M1EditorStatus::OriginalStoll => "Varsayılan Yap",
+                                                };
+                                                let can_install = inst.status != M1EditorStatus::OurEditorCurrent;
+                                                if win32_button(ui, btn_lbl, vec2(124.0, 21.0), can_install).clicked() {
+                                                    match install_our_editor_to_m1(&inst.bin_dir) {
+                                                        Ok(msg) => state.set_status(msg, false),
+                                                        Err(err) => state.set_status(err, true),
+                                                    }
+                                                    ui.ctx().data_mut(|d| d.remove::<Vec<M1Installation>>(cache_id));
+                                                }
+                                                let can_restore = inst.backup_exe.is_file();
+                                                if win32_button(
+                                                    ui,
+                                                    "Orijinal Stoll Editörüne Dön",
+                                                    vec2(170.0, 21.0),
+                                                    can_restore,
+                                                )
+                                                .clicked()
+                                                {
+                                                    match restore_original_m1_editor(&inst.bin_dir) {
+                                                        Ok(msg) => state.set_status(msg, false),
+                                                        Err(err) => state.set_status(err, true),
+                                                    }
+                                                    ui.ctx().data_mut(|d| d.remove::<Vec<M1Installation>>(cache_id));
+                                                }
+                                                if win32_button(ui, "Klasör", vec2(54.0, 21.0), true).clicked() {
+                                                    stoll_kalip_editoru::updater::open_local_file(&inst.bin_dir);
+                                                }
+                                            });
+                                        }
+                                    }
+                                },
+                            );
                         },
                     );
                 });

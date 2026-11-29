@@ -13,6 +13,9 @@ use stoll_kalip_editoru::catalog::{
 use crate::app::KalipEditorApp;
 
 fn main() -> eframe::Result<()> {
+    if let Some(code) = stoll_kalip_editoru::m1_integration::try_handle_cli_action() {
+        std::process::exit(code);
+    }
     let initial_path: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
     let is_capture = std::env::var_os("KALIPEDITOR_CAPTURE_DIR").is_some();
 

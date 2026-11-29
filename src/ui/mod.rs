@@ -190,6 +190,7 @@ pub struct UiState {
     pub external_import_text: String,
     pub pending_mirror_confirm: bool,
     pub pending_dirty_action: Option<PendingDirtyAction>,
+    pub m1_prompt_open: bool,
 
     /// Transient status bar message `(text, is_error)`.
     pub status_message: Option<(String, bool)>,
@@ -246,6 +247,7 @@ impl Default for UiState {
             external_import_text: String::new(),
             pending_mirror_confirm: false,
             pending_dirty_action: None,
+            m1_prompt_open: false,
             status_message: None,
             recent_files: Vec::new(),
             user_settings: UserSettings::default(),
@@ -283,6 +285,7 @@ impl UiState {
             || self.external_import_open
             || self.pending_mirror_confirm
             || self.pending_dirty_action.is_some()
+            || self.m1_prompt_open
             || self.settings_popover_open
     }
 
@@ -530,6 +533,14 @@ pub fn show_studio_modal_window(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     if !*open {
+        return;
+    }
+
+    if !ctx.wants_keyboard_input()
+        && !ctx.memory(|m| m.any_popup_open())
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        *open = false;
         return;
     }
 

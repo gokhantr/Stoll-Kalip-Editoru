@@ -2702,6 +2702,8 @@ impl CurveEditorDialogState {
             self.has_chosen_formula = true;
             self.regenerate_formula(side);
         } else if !self.steps.is_empty() {
+            self.editing_cell = None;
+            self.editing_pristine = false;
             let tmp = CurveData {
                 function: CurveForm::UserCurve.to_id(),
                 steps: self.steps.clone(),
@@ -2710,6 +2712,19 @@ impl CurveEditorDialogState {
             self.steps = resample_user_curve(&tmp, self.target_dx, self.target_dy);
             self.renumber_local_steps();
             self.table_gen = self.table_gen.wrapping_add(1);
+            let len = self.steps.len();
+            self.selected_steps.retain(|&i| i < len);
+            if len == 0 {
+                self.anchor_step = None;
+                self.focused_cell = None;
+            } else {
+                if let Some(a) = self.anchor_step {
+                    self.anchor_step = Some(a.min(len - 1));
+                }
+                if let Some((r, c)) = self.focused_cell {
+                    self.focused_cell = Some((r.min(len - 1), c.min(7)));
+                }
+            }
             self.has_chosen_formula = true;
         }
     }

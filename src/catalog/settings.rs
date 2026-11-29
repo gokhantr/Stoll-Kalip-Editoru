@@ -29,6 +29,8 @@ pub struct UserSettings {
     pub telemetry_client_id: Option<String>,
     pub last_telemetry_date: Option<String>,
     pub telemetry_opt_out_version: Option<String>,
+    pub m1_prompt_last_date: Option<String>,
+    pub m1_prompt_skip_version: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -55,6 +57,8 @@ impl Default for UserSettings {
             telemetry_client_id: None,
             last_telemetry_date: None,
             telemetry_opt_out_version: None,
+            m1_prompt_last_date: None,
+            m1_prompt_skip_version: None,
         }
     }
 }
@@ -188,6 +192,18 @@ impl UserSettings {
             let trimmed = ver.trim();
             if !trimmed.is_empty() {
                 out.push_str(&format!("TelemetryOptOutVersion={trimmed}\r\n"));
+            }
+        }
+        if let Some(dt) = &self.m1_prompt_last_date {
+            let trimmed = dt.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("M1PromptLastDate={trimmed}\r\n"));
+            }
+        }
+        if let Some(ver) = &self.m1_prompt_skip_version {
+            let trimmed = ver.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("M1PromptSkipVersion={trimmed}\r\n"));
             }
         }
         out
@@ -326,6 +342,12 @@ impl UserSettings {
                 }
                 "TelemetryOptOutVersion" | "telemetry_opt_out_version" => {
                     s.telemetry_opt_out_version = if v.is_empty() { None } else { Some(v.to_string()) };
+                }
+                "M1PromptLastDate" | "m1_prompt_last_date" => {
+                    s.m1_prompt_last_date = if v.is_empty() { None } else { Some(v.to_string()) };
+                }
+                "M1PromptSkipVersion" | "m1_prompt_skip_version" => {
+                    s.m1_prompt_skip_version = if v.is_empty() { None } else { Some(v.to_string()) };
                 }
                 _ => {}
             }

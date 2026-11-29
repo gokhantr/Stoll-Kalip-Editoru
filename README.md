@@ -1,6 +1,6 @@
 ﻿# Stoll Kalıp Editörü
 
-[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v1.0.4-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
+[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v1.0.5-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(x64)-1E3A5F.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Lisans](https://img.shields.io/badge/Lisans-MIT-10B981.svg)](LICENSE)
 
@@ -27,7 +27,8 @@ En güncel taşınabilir tek `.exe` sürümünü doğrudan indirip kurulum gerek
 - **Gelişmiş Kavis & Çizgi Editörü:** Doğru (`/`), `J-Eğrisi` (`Yumuşak`, `Normal`, `Derin`, `Çok Derin` kavis şiddeti), `Ters J`, `S-Eğrisi`, `Çift May` / `Tek Sistem` / akıllı komşu dengelemeli `Min May`, önizleme grafiği üzerinde sağ tıkla kontrol noktası (`PCHIP` monoton spline) ekleme/sürükleme, düzenlenebilir toplam `Boy`/`En` kutuları ve açıkken ana çizimde `+` cetveli kullanımı.
 - **Kalıp Elemanları & Özellikler:** Ana kesim, yaka kesimi, delik, tiktak, açıklık, pens, remayözleme ve kenar düzeltme (8 sekmeli çizgi özellikleri, açıkken satırlar arası sekme koruma, yazılabilir + asansörlü `Yarım şekil mesafesi`, tüm asansörlerde fare tekerleği desteği).
 - **Format Dönüştürme & Yoğunluk Hesabı:** İlmek $\leftrightarrow$ Basamak dönüşümleri, 1 cm ilmek/sıra yoğunluğu değişiminde otomatik yeniden hesaplama, `.dxf` ve `.csv`/`.tsv` içe/dışa aktarma.
-- **Otomatik GitHub Güncelleme Denetimi:** Açılışta arka planda (ve `? -> Hakkında & Güncellemeler` penceresinden manuel olarak) en güncel GitHub sürümünü denetler; hata/öneri bildirimi için doğrudan GitHub Issues bağlantısı sunar.
+- **M1plus Varsayılan Kalıp Editörü Entegrasyonu (`K` tuşu):** Bilgisayardaki tüm M1plus kurulumlarını (`bin\vecformeditor.exe`) otomatik algılar; orijinal dosyayı `vecformeditor_orj.exe` olarak güvenle yedekleyip tek tıkla M1plus içinden `K` tuşuyla doğrudan bu editörün açılmasını sağlar, sürüm güncellemelerinde yedeği bozmadan kopyayı yeniler ve istenildiğinde tek tıkla orijinal Stoll editörüne geri döner.
+- **Otomatik GitHub Güncelleme Denetimi & Kullanım Kolaylığı:** Açılışta arka planda (ve `? -> Hakkında & Güncellemeler` penceresinden manuel olarak) en güncel GitHub sürümünü denetler; hata/öneri bildirimi için doğrudan GitHub Issues bağlantısı sunar. Tüm uyarı/onay pencereleri `Esc` tuşuyla kapanır ve çıkış onayında `Evet` varsayılan odaklıdır.
 
 ---
 

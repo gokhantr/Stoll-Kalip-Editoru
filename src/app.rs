@@ -22,6 +22,10 @@ use stoll_kalip_editoru::model::{
     ElementType, FormDocument, FormHeader, InputFormat, LineFunction, LineSide, PointEntry,
     PointOffset, ShapeCutType, ShapeElement, UndoStack,
 };
+use stoll_kalip_editoru::m1_integration::{
+    discover_m1_installations, install_our_editor_to_m1, is_running_inside_m1_bin, M1EditorStatus,
+    M1Installation,
+};
 use stoll_kalip_editoru::updater::{
     compute_daily_telemetry_token, format_release_notes_summary, open_url_in_browser,
     send_daily_telemetry_ping, spawn_update_check, UpdateStatus, CURRENT_VERSION, GITHUB_REPO_URL,
@@ -92,6 +96,7 @@ pub struct KalipEditorApp {
     pub format_convert_dlg: FormatConvertDialogState,
     pub update_status: Arc<Mutex<UpdateStatus>>,
     telemetry_done_day: Arc<Mutex<Option<String>>>,
+    m1_prompt_targets: Vec<M1Installation>,
     cached_geom: Option<(FormHeader, Vec<ShapeElement>, Arc<DocumentGeometry>)>,
     capture: Option<CaptureSequence>,
     last_title: String,
@@ -187,6 +192,7 @@ impl KalipEditorApp {
 
         let telemetry_done_day = Arc::new(Mutex::new(None));
         let capture = CaptureSequence::from_env();
+        let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
         if capture.is_none()
             && state.user_settings.telemetry_opt_out_version.as_deref() != Some(CURRENT_VERSION)
         {
@@ -194,12 +200,11 @@ impl KalipEditorApp {
                 state.user_settings.telemetry_client_id = Some(uuid::Uuid::new_v4().to_string());
                 let _ = state.user_settings.save();
             }
-            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-            if state.user_settings.last_telemetry_date.as_deref() != Some(today.as_str()) {
+            if state.user_settings.last_telemetry_date.as_deref() != Some(today_str.as_str()) {
                 if let Some(ref cid) = state.user_settings.telemetry_client_id {
-                    let token = compute_daily_telemetry_token(cid, &today);
+                    let token = compute_daily_telemetry_token(cid, &today_str);
                     let slot = Arc::clone(&telemetry_done_day);
-                    let day_clone = today.clone();
+                    let day_clone = today_str.clone();
                     std::thread::spawn(move || {
                         if send_daily_telemetry_ping(&token, CURRENT_VERSION).is_ok() {
                             if let Ok(mut guard) = slot.lock() {
@@ -208,6 +213,24 @@ impl KalipEditorApp {
                         }
                     });
                 }
+            }
+        }
+
+        let mut m1_prompt_targets = Vec::new();
+        if capture.is_none()
+            && !is_running_inside_m1_bin()
+            && state.user_settings.m1_prompt_skip_version.as_deref() != Some(CURRENT_VERSION)
+            && state.user_settings.m1_prompt_last_date.as_deref() != Some(today_str.as_str())
+        {
+            let pending_list: Vec<M1Installation> = discover_m1_installations(
+                state.user_settings.custom_stoll_defaultform_path.as_deref(),
+            )
+            .into_iter()
+            .filter(|i| i.status != M1EditorStatus::OurEditorCurrent)
+            .collect();
+            if !pending_list.is_empty() {
+                m1_prompt_targets = pending_list;
+                state.m1_prompt_open = true;
             }
         }
 
@@ -237,6 +260,7 @@ impl KalipEditorApp {
             format_convert_dlg: FormatConvertDialogState::default(),
             update_status,
             telemetry_done_day,
+            m1_prompt_targets,
             cached_geom: None,
             capture,
             last_title: String::new(),
@@ -1844,13 +1868,21 @@ impl KalipEditorApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add_space(pad);
-                        if win32_button(ui, "Evet", vec2(74.0, 24.0), true).clicked() {
+                        let yes_resp = win32_button(ui, "Evet", vec2(74.0, 24.0), true);
+                        let no_resp = win32_button(ui, "Hayır", vec2(74.0, 24.0), true);
+                        let cancel_resp = win32_button(ui, "İptal", vec2(74.0, 24.0), true);
+                        if !yes_resp.has_focus() && !no_resp.has_focus() && !cancel_resp.has_focus() {
+                            yes_resp.request_focus();
+                        }
+                        if yes_resp.clicked()
+                            || (!no_resp.has_focus()
+                                && !cancel_resp.has_focus()
+                                && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)))
+                        {
                             choice = Some(1);
-                        }
-                        if win32_button(ui, "Hayır", vec2(74.0, 24.0), true).clicked() {
+                        } else if no_resp.clicked() {
                             choice = Some(2);
-                        }
-                        if win32_button(ui, "İptal", vec2(74.0, 24.0), true).clicked() {
+                        } else if cancel_resp.clicked() {
                             choice = Some(0);
                         }
                     });
@@ -2438,6 +2470,126 @@ impl KalipEditorApp {
         );
         if !settings_actions.is_empty() {
             self.execute_actions(ctx, settings_actions);
+        }
+
+        // 13. Startup M1plus Default Editor prompt (at most once/day unless skipped for this version)
+        if self.state.m1_prompt_open && !self.m1_prompt_targets.is_empty() {
+            let mut open = self.state.m1_prompt_open;
+            if !ctx.wants_keyboard_input()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+            {
+                open = false;
+            }
+            show_modal_backdrop(ctx, "m1_prompt_backdrop", false);
+            let vers: String = self
+                .m1_prompt_targets
+                .iter()
+                .map(|i| i.version_label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            egui::Window::new("M1plus Varsayılan Kalıp Editörü")
+                .id(egui::Id::new("m1_integration_prompt_modal"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .fixed_size(vec2(450.0, 178.0))
+                .frame(
+                    Frame::window(&ctx.style())
+                        .fill(colors::CHROME_BG)
+                        .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
+                        .inner_margin(Margin::same(14)),
+                )
+                .show(ctx, |ui| {
+                    let only_updates = self
+                        .m1_prompt_targets
+                        .iter()
+                        .all(|i| i.status == M1EditorStatus::OurEditorDifferentVersion);
+                    let heading = if only_updates {
+                        format!(
+                            "M1plus ({vers}) içindeki editör kopyası eski sürüm."
+                        )
+                    } else {
+                        format!(
+                            "Bilgisayarınızda Stoll M1plus ({vers}) tespit edildi."
+                        )
+                    };
+                    let body = if only_updates {
+                        format!(
+                            "M1plus içindeki kopya yeni sürüme ({CURRENT_VERSION}) güncellensin mi?\nOrijinal vecformeditor_orj.exe yedeğiniz korunacaktır."
+                        )
+                    } else {
+                        "M1plus içinde K tuşuna basıldığında Stoll Kalıp Editörü'nün açılmasını ister misiniz?\nOrijinal vecformeditor.exe dosyası vecformeditor_orj.exe olarak yedeklenir; istediğiniz zaman Ayarlar'dan eski editöre geri dönebilirsiniz.".to_string()
+                    };
+                    let ok_lbl = if only_updates {
+                        "Evet, Güncelle"
+                    } else {
+                        "Evet, Varsayılan Yap"
+                    };
+
+                    ui.label(
+                        egui::RichText::new(heading)
+                            .font(bold_font(12.5))
+                            .color(colors::TEXT_BLACK),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(body)
+                                .font(regular_font(11.0))
+                                .color(colors::TEXT_BLACK),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if win32_button(ui, ok_lbl, vec2(146.0, 26.0), true)
+                            .clicked()
+                        {
+                            let mut last_err: Option<String> = None;
+                            let mut ok_count = 0usize;
+                            for inst in &self.m1_prompt_targets {
+                                match install_our_editor_to_m1(&inst.bin_dir) {
+                                    Ok(_) => ok_count += 1,
+                                    Err(e) => last_err = Some(e),
+                                }
+                            }
+                            if let Some(err) = last_err {
+                                self.state.set_status(err, true);
+                            } else if ok_count > 0 {
+                                self.state.set_status(
+                                    format!("M1plus ({vers}) için varsayılan kalıp editörü ayarlandı."),
+                                    false,
+                                );
+                            }
+                            ctx.data_mut(|d| {
+                                d.remove::<Vec<M1Installation>>(
+                                    egui::Id::new("settings_m1_installs_cache"),
+                                );
+                            });
+                            self.state.m1_prompt_open = false;
+                        }
+                        if win32_button(ui, "Şimdi Değil", vec2(96.0, 26.0), true).clicked() {
+                            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                            self.state.user_settings.m1_prompt_last_date = Some(today);
+                            let _ = self.state.user_settings.save();
+                            self.state.m1_prompt_open = false;
+                        }
+                        if win32_button(ui, "Bir Daha Sorma", vec2(118.0, 26.0), true).clicked() {
+                            self.state.user_settings.m1_prompt_skip_version =
+                                Some(CURRENT_VERSION.to_string());
+                            let _ = self.state.user_settings.save();
+                            self.state.m1_prompt_open = false;
+                        }
+                    });
+                });
+            if !open {
+                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                self.state.user_settings.m1_prompt_last_date = Some(today);
+                let _ = self.state.user_settings.save();
+                self.state.m1_prompt_open = false;
+            }
         }
     }
 }

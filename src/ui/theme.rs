@@ -582,21 +582,23 @@ pub fn win32_button(ui: &mut Ui, text: &str, min_size: Vec2, enabled: bool) -> e
         min_size.y.max(galley.size().y + 6.0),
     );
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let (fill, stroke) = if !enabled {
-        (Color32::from_rgb(0xE8, 0xE8, 0xE8), Color32::from_rgb(0xCC, 0xCC, 0xCC))
+    let (fill, stroke, stroke_w) = if !enabled {
+        (Color32::from_rgb(0xE8, 0xE8, 0xE8), Color32::from_rgb(0xCC, 0xCC, 0xCC), 1.0_f32)
     } else if resp.is_pointer_button_down_on() {
-        (colors::WIN_BLUE_FILL, colors::WIN_BLUE)
+        (colors::WIN_BLUE_FILL, colors::WIN_BLUE, 1.5_f32)
     } else if resp.hovered() {
-        (colors::WIN_BLUE_HOVER, colors::WIN_BLUE)
+        (colors::WIN_BLUE_HOVER, colors::WIN_BLUE, 1.0_f32)
+    } else if resp.has_focus() {
+        (Color32::from_rgb(0xE8, 0xF1, 0xFA), colors::WIN_BLUE, 1.8_f32)
     } else {
-        (Color32::from_rgb(0xE1, 0xE1, 0xE1), Color32::from_rgb(0xAD, 0xAD, 0xAD))
+        (Color32::from_rgb(0xE1, 0xE1, 0xE1), Color32::from_rgb(0xAD, 0xAD, 0xAD), 1.0_f32)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(4), fill);
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
-        Stroke::new(1.0_f32, stroke),
+        Stroke::new(stroke_w, stroke),
         egui::StrokeKind::Inside,
     );
     let pos = egui::pos2(

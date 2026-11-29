@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod io;
+pub mod m1_integration;
 pub mod math;
 pub mod model;
 pub mod updater;
