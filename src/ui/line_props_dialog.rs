@@ -1528,9 +1528,35 @@ impl LinePropsDialogState {
         let struct_slot = 4 + point_slot;
         let mut cur_struct = self.selected_struct[struct_slot];
 
+        let mut delete_existing = false;
         win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
-            win32_checkbox(ui, &mut pt_copy.use_module_color, "Modül rengi kullan");
+            ui.horizontal(|ui| {
+                win32_checkbox(ui, &mut pt_copy.use_module_color, "Modül rengi kullan");
+                if existing_pos.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if win32_button(ui, "İşareti Sil", vec2(86.0, 20.0), true).clicked() {
+                            delete_existing = true;
+                        }
+                    });
+                }
+            });
         });
+        if delete_existing {
+            if let Some(pos) = existing_pos {
+                self.working.points.remove(pos);
+                self.working
+                    .child_order
+                    .retain(|slot| !matches!(slot, KanteChildSlot::Point(i) if *i == pos));
+                for slot in &mut self.working.child_order {
+                    if let KanteChildSlot::Point(i) = slot {
+                        if *i > pos {
+                            *i -= 1;
+                        }
+                    }
+                }
+            }
+            return;
+        }
 
         ui.add_space(4.0);
 

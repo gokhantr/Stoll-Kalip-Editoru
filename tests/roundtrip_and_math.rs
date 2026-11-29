@@ -2118,3 +2118,76 @@ fn test_editor_meta_sidecar_preserves_by_height_and_parity() {
     assert!(!form_txt.contains("StollKalipEditorMeta"));
     assert!(!form_txt.contains("drive_by_height"));
 }
+
+#[test]
+fn test_mirrored_guid_parity_and_marker_centerline_validation() {
+    use stoll_kalip_editoru::model::{PointEntry, PointOffset};
+
+    let mut doc = make_sample_rect_doc();
+    doc.elements[0].mirrored = true;
+    sync_mirrored_right_lines(&mut doc, 0);
+
+    // Insert a new line in the middle on Left and sync mirrored Right lines
+    let ins_pos = insert_line_before(&mut doc, 0, LineSide::Left, 1).unwrap();
+    doc.elements[0].left_lines[ins_pos].rows = 10;
+    sync_mirrored_right_lines(&mut doc, 0);
+
+    let el = &doc.elements[0];
+    assert_eq!(el.left_lines.len(), el.right_lines.len());
+    for (i, (l, r)) in el.left_lines.iter().zip(el.right_lines.iter()).enumerate() {
+        assert_eq!(
+            l.guid_id, r.guid_id,
+            "Mirrored edge {} Left and Right must share the exact same GuidId",
+            i + 1
+        );
+        assert_eq!(
+            l.param_guid_id, r.param_guid_id,
+            "Mirrored edge {} Left and Right must share the exact same ParamGuidId",
+            i + 1
+        );
+        assert_ne!(l.tag_id, r.tag_id, "Left and Right TagIDs must stay distinct");
+    }
+
+    // Add a marker exceeding half-width on mirrored Left side and verify warning
+    let half_w = -el.left_lines[0].stitches;
+    doc.elements[0].left_lines[1].points.push(PointEntry {
+        offsets: vec![PointOffset {
+            x: half_w + 5,
+            y: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let report = validate_document(&doc);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.message.contains("orta ekseni geçiyor")),
+        "Validator must warn when a mirrored marker crosses the center axis"
+    );
+
+    // Appending a row above an existing closing line yields non-monotonic TagIDs;
+    // ensure_monotonic_line_tag_ids must normalize every side strictly increasing & unique.
+    let mut doc2 = make_sample_rect_doc();
+    let app_pos = append_line(&mut doc2, 0, LineSide::Left).unwrap();
+    doc2.elements[0].left_lines[app_pos].rows = 10;
+    sync_mirrored_right_lines(&mut doc2, 0);
+    assert!(doc2.ensure_monotonic_line_tag_ids());
+    assert!(!doc2.ensure_monotonic_line_tag_ids());
+    let l_tags: Vec<i32> = doc2.elements[0].left_lines.iter().map(|l| l.tag_id).collect();
+    let r_tags: Vec<i32> = doc2.elements[0].right_lines.iter().map(|l| l.tag_id).collect();
+    assert!(l_tags.windows(2).all(|w| w[0] < w[1]));
+    assert!(r_tags.windows(2).all(|w| w[0] < w[1]));
+
+    // Header key order: when a parsed doc originally had Feinheit -> LastFreeLinienTagId -> LastPunkteTagId
+    // without LastLinienTagId, appending a row must place LastLinienTagId BEFORE LastFreeLinienTagId / LastPunkteTagId.
+    let hdr_txt = "[Form] = 0\r\nName = TestHdr\r\nTagId = {11111111-1111-1111-1111-111111111111}\r\nFeinheit = 14\r\nLastFreeLinienTagId = 0\r\nLastPunkteTagId = 1\r\n[Element] = 1\r\nArtTagId = 1\r\n[LinienLinks]\r\n[Kante] = 1\r\nTagID = 1\r\nNadelZahl = -50\r\nReihen = 0\r\nFunktion = 8\r\n[Kante] = 2\r\nTagID = 2\r\nNadelZahl = 50\r\nReihen = 0\r\n";
+    let mut hdr_doc = stoll_kalip_editoru::io::parser::parse_form_text(hdr_txt, Default::default()).unwrap();
+    let _ = append_line(&mut hdr_doc, 0, LineSide::Left).unwrap();
+    let out_txt = serialize_form_text(&hdr_doc);
+    let pos_ll = out_txt.find("LastLinienTagId =").expect("LastLinienTagId emitted");
+    let pos_lfl = out_txt.find("LastFreeLinienTagId =").expect("LastFreeLinienTagId emitted");
+    let pos_lp = out_txt.find("LastPunkteTagId =").expect("LastPunkteTagId emitted");
+    assert!(pos_ll < pos_lfl && pos_lfl < pos_lp, "LastLinienTagId must precede LastFreeLinienTagId and LastPunkteTagId:\n{out_txt}");
+}

@@ -550,6 +550,31 @@ pub fn validate_document(doc: &FormDocument) -> ValidationReport {
                 }
             }
         }
+
+        // 7. Mirrored edge marker (`[Punkt]`) must stay within half-width (not cross centerline X = 0)
+        if el.mirrored && !el.left_lines.is_empty() {
+            let mut cur_x: i32 = 0;
+            for line in &el.left_lines {
+                let start_x = cur_x;
+                let end_x = cur_x + line.stitches;
+                let max_inward = (-start_x).max(-end_x);
+                for pt in &line.points {
+                    for off in &pt.offsets {
+                        if start_x + off.x > 0 && off.x > max_inward {
+                            report.issues.push(ValidationIssue {
+                                severity: ValidationSeverity::Warning,
+                                element_index: ei,
+                                message: format!(
+                                    "Eleman {} ({}) Satır {}: İşaret noktası (X={}) yarı eni ({}) aşıp orta ekseni geçiyor — M1plus yerleştirmeyi reddedebilir",
+                                    el.index, el.name, line.index, off.x, max_inward
+                                ),
+                            });
+                        }
+                    }
+                }
+                cur_x = end_x;
+            }
+        }
     }
 
     report

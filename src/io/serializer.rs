@@ -213,6 +213,12 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
     let mut ext_guid_idx = 0usize;
     let mut ext_name_idx = 0usize;
     let has_raw_ext_count = h.raw.get_raw("AnzExterneLokaleModule").is_some();
+    let has_raw_comment = h.raw.get_raw("Kommentar").is_some();
+    let has_raw_gauge = h.raw.get_raw("Feinheit").is_some();
+    let has_raw_last_line = h.raw.get_raw("LastLinienTagId").is_some();
+    let mut emitted_comment = has_raw_comment;
+    let mut emitted_gauge = has_raw_gauge;
+    let mut emitted_last_line = has_raw_last_line;
     let raw_guid_count = h
         .raw
         .raw_entries
@@ -220,6 +226,27 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
         .filter(|(k, _)| k == "GuidExterneLokaleModule")
         .count();
     for (k, orig_v) in &h.raw.raw_entries {
+        if k == "SchreibSchutz" && !emitted_comment && !h.comment.is_empty() {
+            push_kv(out, "Kommentar", &h.comment);
+            emitted_comment = true;
+        }
+        if matches!(
+            k.as_str(),
+            "LastLinienTagId" | "LastFreeLinienTagId" | "LastPunkteTagId" | "LastFreePunkteTagId"
+        ) {
+            if !emitted_gauge {
+                if let Some(g) = h.gauge {
+                    push_kv(out, "Feinheit", &g.to_string());
+                    emitted_gauge = true;
+                }
+            }
+            if !emitted_last_line {
+                if let Some(v) = h.last_line_tag_id {
+                    push_kv(out, "LastLinienTagId", &v.to_string());
+                    emitted_last_line = true;
+                }
+            }
+        }
         if k == "Kommentar" && h.comment.is_empty() && !orig_v.is_empty() {
             continue;
         }
@@ -305,22 +332,28 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
         push_kv(out, "GuidExterneLokaleModule", &m.guid);
         push_kv(out, "NameExterneLokaleModule", &m.name);
     }
-    for (key, opt_val) in [
-        ("Kommentar", (!h.comment.is_empty()).then(|| h.comment.clone())),
-        ("Feinheit", h.gauge.map(|g| g.to_string())),
-        ("LastLinienTagId", h.last_line_tag_id.map(|v| v.to_string())),
+    for (key, opt_val, already) in [
+        ("Kommentar", (!h.comment.is_empty()).then(|| h.comment.clone()), emitted_comment),
+        ("Feinheit", h.gauge.map(|g| g.to_string()), emitted_gauge),
+        ("LastLinienTagId", h.last_line_tag_id.map(|v| v.to_string()), emitted_last_line),
         (
             "LastFreeLinienTagId",
             h.last_free_line_tag_id.map(|v| v.to_string()),
+            h.raw.get_raw("LastFreeLinienTagId").is_some(),
         ),
-        ("LastPunkteTagId", h.last_point_tag_id.map(|v| v.to_string())),
+        (
+            "LastPunkteTagId",
+            h.last_point_tag_id.map(|v| v.to_string()),
+            h.raw.get_raw("LastPunkteTagId").is_some(),
+        ),
         (
             "LastFreePunkteTagId",
             h.last_free_point_tag_id.map(|v| v.to_string()),
+            h.raw.get_raw("LastFreePunkteTagId").is_some(),
         ),
     ] {
-        if let Some(val) = opt_val {
-            if h.raw.get_raw(key).is_none() {
+        if !already {
+            if let Some(val) = opt_val {
                 push_kv(out, key, &val);
             }
         }

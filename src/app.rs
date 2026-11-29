@@ -105,6 +105,7 @@ pub struct KalipEditorApp {
     startup_settle_frames: u8,
     last_normal_window_rect: Option<(i32, i32, i32, i32)>,
     window_save_deadline: Option<Instant>,
+    pending_file_dialog_action: Option<AppAction>,
 }
 
 impl KalipEditorApp {
@@ -269,6 +270,7 @@ impl KalipEditorApp {
             startup_settle_frames: 0,
             last_normal_window_rect,
             window_save_deadline: None,
+            pending_file_dialog_action: None,
         }
     }
 
@@ -393,11 +395,20 @@ impl KalipEditorApp {
             None => {
                 let is_mm = self.doc.header.input_format == InputFormat::Mm;
                 let default_ext = if is_mm { "shv" } else { "shp" };
-                let base_name = if self.doc.header.name.is_empty() {
-                    "Yeni"
-                } else {
-                    &self.doc.header.name
-                };
+                let base_name = self
+                    .doc
+                    .file_path
+                    .as_deref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if self.doc.header.name.is_empty() {
+                            "Yeni"
+                        } else {
+                            &self.doc.header.name
+                        }
+                    });
                 let default_name = format!("{base_name}.{default_ext}");
                 let dialog = rfd::FileDialog::new()
                     .set_file_name(&default_name)
@@ -410,16 +421,24 @@ impl KalipEditorApp {
             }
         };
 
-        if force_save_as || self.doc.header.name.trim().is_empty() {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if !stem.is_empty() {
-                    self.doc.header.name = stem.to_string();
-                }
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            if !stem.is_empty() {
+                self.doc.header.name = stem.to_string();
+            }
+        }
+        if save_as {
+            // Farklı Kaydet: M1plus deseninde kaynak kalıpla TagId/GuidId çakışmasını önlemek için yeni kimlik üret.
+            self.doc.header.tag_id =
+                format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
+            for el in &mut self.doc.elements {
+                el.guid_id = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
             }
         }
 
         // Auto-close any open contour before saving if the user hasn't added a closing line yet
         ensure_all_closing_lines(&mut self.doc);
+        // Ensure TagIDs are strictly monotonic within every side (matching 100% of Stoll files)
+        self.doc.ensure_monotonic_line_tag_ids();
         let report = validate_document(&self.doc);
         match save_file(&self.doc, &path) {
             Ok(()) => {
@@ -557,6 +576,30 @@ impl KalipEditorApp {
     }
 
     fn execute_actions(&mut self, ctx: &egui::Context, actions: Vec<AppAction>) {
+        let mut immediate = Vec::with_capacity(actions.len());
+        for action in actions {
+            let needs_native_dialog = matches!(
+                action,
+                AppAction::SaveAs
+                    | AppAction::OpenShv
+                    | AppAction::ImportDxf
+                    | AppAction::ExportCsvTable
+                    | AppAction::ExportSettingsBundle
+                    | AppAction::ImportSettingsBundle
+            ) || (matches!(action, AppAction::Save) && self.doc.file_path.is_none());
+            if needs_native_dialog && self.pending_file_dialog_action.is_none() {
+                self.pending_file_dialog_action = Some(action);
+                ctx.request_repaint();
+            } else {
+                immediate.push(action);
+            }
+        }
+        if !immediate.is_empty() {
+            self.execute_actions_now(ctx, immediate);
+        }
+    }
+
+    fn execute_actions_now(&mut self, ctx: &egui::Context, actions: Vec<AppAction>) {
         for action in actions {
             match action {
                 AppAction::NewFile => {
@@ -2718,6 +2761,9 @@ impl eframe::App for KalipEditorApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(deferred) = self.pending_file_dialog_action.take() {
+            self.execute_actions_now(ctx, vec![deferred]);
+        }
         self.sync_window_title(ctx);
 
         if let Ok(mut guard) = self.telemetry_done_day.try_lock() {

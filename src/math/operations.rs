@@ -482,13 +482,7 @@ pub fn sync_mirrored_right_lines(doc: &mut FormDocument, elem_idx: usize) {
     for (i, left) in el.left_lines.iter().enumerate() {
         let mut r = left.clone();
         r.tag_id = new_tag_ids[i];
-        if let Some(prev_r) = el.right_lines.get(i) {
-            r.guid_id = prev_r.guid_id.clone();
-            r.param_guid_id = prev_r.param_guid_id.clone();
-        } else {
-            r.guid_id = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
-            r.param_guid_id = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
-        }
+        // Mirrored right lines in Stoll M1plus always share the same GuidId & ParamGuidId as their Left twin.
         r.width_mm = -left.width_mm;
         r.stitches = -left.stitches;
         r.step_x = -left.step_x;

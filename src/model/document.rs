@@ -622,6 +622,46 @@ impl FormDocument {
         }
     }
 
+    /// Ensure every side's `TagID` list is strictly increasing and all line `TagID`s
+    /// across the document are unique and positive (matching 100% of real Stoll `.shp` files).
+    /// Returns `true` if any `TagID` was renumbered.
+    pub fn ensure_monotonic_line_tag_ids(&mut self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut valid = true;
+        'outer: for el in &self.elements {
+            for lines in [&el.left_lines, &el.right_lines] {
+                let mut prev = 0;
+                for l in lines {
+                    if l.tag_id <= prev || !seen.insert(l.tag_id) {
+                        valid = false;
+                        break 'outer;
+                    }
+                    prev = l.tag_id;
+                }
+            }
+        }
+        if valid {
+            return false;
+        }
+        let mut next_id = 1i32;
+        for el in &mut self.elements {
+            for l in &mut el.left_lines {
+                l.tag_id = next_id;
+                next_id += 1;
+            }
+            for l in &mut el.right_lines {
+                l.tag_id = next_id;
+                next_id += 1;
+            }
+        }
+        let max_id = next_id - 1;
+        let cur_last = self.header.last_line_tag_id.unwrap_or(0);
+        if max_id > cur_last || self.header.last_line_tag_id.is_some() {
+            self.header.last_line_tag_id = Some(cur_last.max(max_id));
+        }
+        true
+    }
+
     pub fn basic_element(&self) -> Option<&ShapeElement> {
         self.elements
             .iter()
