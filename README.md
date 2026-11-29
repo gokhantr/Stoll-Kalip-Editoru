@@ -4,15 +4,19 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(x64)-1E3A5F.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-10B981.svg)](LICENSE)
 
+[Türkçe](#türkçe) | [English](#english)
+
+---
+
+## Türkçe
+
 **Stoll Kalıp Editörü**, düz örme (triko) makineleri için geliştirilmiş, **Stoll M1plus** `.shp` (İlmek) ve `.shv` (mm) kalıp dosyalarını herhangi bir lisans/dongle bağımlılığı olmadan yerel olarak açabilen, sıfırdan oluşturup düzenleyebilen, açık kaynaklı ve taşınabilir (tek `.exe`) bir Windows masaüstü kalıp editörüdür.
 
 Triko desinatörlerinin ve teknik personelinin günlük kalıp hazırlama, reglan/yaka kavisi hesaplama, ölçü revizyonu ve format dönüştürme işlerini hızlandırmak için **Gökhan Yücel** tarafından geliştirilmiştir.
 
 > 🎬 **Tanıtım Videosu:** Programın kurulumunu ve tüm özelliklerini anlatan tanıtım videosu yakında buraya eklenecektir.
 
----
-
-## İndirme ve Kurulum
+### İndirme ve Kurulum
 
 Kurulum gerektirmez, harici DLL istemez:
 
@@ -20,18 +24,14 @@ Kurulum gerektirmez, harici DLL istemez:
 
 İndirdiğiniz `Stoll_Kalip_Editoru.exe` dosyasını doğrudan çalıştırabilirsiniz.
 
----
-
-## Program Ne İşe Yarar?
+### Program Ne İşe Yarar?
 
 - M1plus yüklü olmayan bilgisayarlarda bile `.shp` ve `.shv` form kalıplarını birebir uyumlu şekilde görüntüler, düzenler ve kaydeder.
 - Yeni kesim elemanları (`Ana Kesim`, `Yaka Kesimi`, `Delik`, `Tiktak`, `Açıklık`, `Pens`, `Remayözleme`, `Kenar Düzeltme`) oluşturur; sol/sağ çizgileri, fonksiyon özelliklerini ve işaretleme noktalarını yönetir.
 - İlmek / sıra yoğunluğuna göre otomatik ölçü ve format (`İlmek` ↔ `Basamak`) hesaplamaları yapar.
 - M1plus kurulu bilgisayarlarda ise tek tıkla **M1plus'ın varsayılan kalıp editörü (`K` tuşu)** olarak çalışabilir; istendiğinde aynı yerden orijinal Stoll editörüne geri dönülebilir.
 
----
-
-## Orijinal Stoll Kalıp Editöründen Farkları ve Öne Çıkan Özellikler
+### Orijinal Stoll Kalıp Editöründen Farkları ve Öne Çıkan Özellikler
 
 | Özellik / İş Akışı | Orijinal Stoll Editörü | Stoll Kalıp Editörü |
 | :--- | :--- | :--- |
@@ -45,22 +45,20 @@ Kurulum gerektirmez, harici DLL istemez:
 | **Dış Veri Aktarımı** | Yalnızca kendi formatları | `.dxf`, `.csv` / `.tsv` içe ve dışa aktarım + tam `.shp` / `.shv` uyumu |
 | **M1plus Entegrasyonu** | Yalnızca kendi editörünü açar | İlk açılışta veya ayarlardan tek tıkla varsayılan olur (`K` tuşu) ve istenince orijinale döner |
 
-### Günlük İş Akışını Hızlandıran Diğer Detaylar
-- **Bitiş Çizgisi Korumalı Satır Ekleme:** Sona satır eklerken mevcut bitiş çizgisini (`Satır = 0`) bozmaz; yeni satırı hemen üstüne ekleyerek bitiş çizgisini aşağı kaydırır.
+#### Günlük İş Akışını Hızlandıran Diğer Detaylar
 - **M1plus Varsayılan Editör Entegrasyonu:** İlk açılış penceresinden veya **Kalıp Ayarları**'ndan tek tıkla M1plus'ın varsayılan editörü yapılabilir. Yeni bir sürüm indirildiğinde M1plus içindeki kopyayı güncellemenizi önerir; **Kalıp Ayarları** içindeki *"Orijinal Stoll Editörüne Dön"* butonuyla her zaman eski editöre dönebilirsiniz.
 - **Tam Kayıpsız `.shp` / `.shv` Uyumluluğu:** UTF-16LE OLE2 Compound File Binary (CFB v3) yapısını koruyarak M1plus ile birebir uyumlu kayıt yapar.
 - **Klavye Dostu Kullanım:** Değişiklik sonrası çıkış onayında **Evet** varsayılan seçilidir (`Enter`/`Space` ile kaydedip çıkar); tüm uyarı ve ayar pencereleri `Esc` tuşuyla kapanır.
 - **Hızlı Değer Girişi:** Tüm açılır listelerde fare tekerleği desteği, yazılabilir + seçilebilir `Yarım Şekil Mesafesi`, fonksiyon penceresi açıkken satırlar arası sekme koruma ve ortalanmış `+ Satır Ekle | + Bitiş Çizgisi Ekle` çubuğu.
 - **Otomatik Güncelleme Denetimi:** Açılışta arka planda (ve `? -> Hakkında & Güncellemeler` menüsünden manuel olarak) yeni GitHub sürümlerini kontrol eder.
 
----
+### Birlikte Geliştirelim
 
-## Kaynaktan Derleme
+Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük işlerini ciddi anlamda kolaylaştırmak için düzenli olarak güncellenip yeni özellikler kazanmaya devam edecektir. Özellikle kişisel bir marka adı kullanmadan doğrudan **"Stoll Kalıp Editörü"** adıyla yayınlanmasının sebebi tek amacımızın meslektaşların işini kolaylaştırmak olmasıdır. Projeyi ayrı kopyalara bölüp parçalamak yerine **Issue** ve **Pull Request**'lerle tek çatı altında hep birlikte geliştirmemiz herkes için en yararlısı olacaktır.
 
-### Gereksinimler
-- Rust (`stable`, `x86_64-pc-windows-msvc` veya `x86_64-pc-windows-gnullvm`)
+### Kaynaktan Derleme
 
-### Testler ve Derleme
+- **Gereksinimler:** Rust (`stable`, `x86_64-pc-windows-msvc` veya `x86_64-pc-windows-gnullvm`)
 
 ```powershell
 # Birim ve entegrasyon testlerini çalıştır
@@ -72,21 +70,88 @@ cargo build --release --bin Stoll_Kalip_Editoru
 
 Derlenen dosya `target\release\Stoll_Kalip_Editoru.exe` konumunda oluşturulur.
 
----
-
-## Gizlilik
+### Gizlilik
 
 Kalıp dosyalarınız, dosya adlarınız, bilgisayar/kullanıcı adınız veya IP adresiniz hiçbir şekilde toplanmaz, saklanmaz ve paylaşılmaz. Uygulama yalnızca:
 - Güncelleme kontrolü için GitHub Releases API'sine okuma isteği gönderir.
 - İsteğe bağlı olarak günde en fazla 1 kez anonim kullanım özeti (sürüm numarası ve ülke/şehir düzeyi) iletir (`? -> Hakkında & Güncellemeler` penceresinden tek tıkla kapatılabilir).
 
----
-
-## Lisans ve Kullanım Koşulları (MIT)
+### Lisans ve Kullanım Koşulları (MIT)
 
 Bu proje **[MIT Lisansı](LICENSE)** altında tamamen açık kaynaklıdır.
 
 - **Özgür Kullanım:** İsteyen herkes (bireysel veya ticari amaçla) programı ücretsiz olarak kullanabilir, kaynak kodunu inceleyebilir, değiştirebilir, kendi projesine uyarlayabilir ve dağıtabilir.
 - **Kaynak Gösterme Şartı:** Yalnızca yazılımın orijinal telif hakkı bildirimini (`Copyright (c) 2026 Gökhan` / **Gökhan Yücel** — [Stoll-Kalip-Editoru](https://github.com/gokhantr/Stoll-Kalip-Editoru)) ve [MIT Lisans metnini](LICENSE) kaynak göstererek korumanız yeterlidir.
+
+---
+
+## English
+
+**Stoll Kalıp Editörü** is an open-source, portable (single `.exe`) Windows desktop knitting shape editor for **Stoll M1plus** `.shp` (stitches) and `.shv` (mm) pattern files—working completely offline without requiring an M1plus installation or license dongle.
+
+Created by **Gökhan Yücel** to make flat-knitting designers' and technicians' daily shaping, raglan/neckline curve calculation, grading revision, and format conversion workflows dramatically faster.
+
+> 🎬 **Demo Video:** A walkthrough video covering setup and all key features will be added here soon.
+
+### Download & Run
+
+No installation or external DLLs required:
+
+- **[Download Latest Release — Stoll Kalıp Editörü (GitHub Releases)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)**
+
+Simply download `Stoll_Kalip_Editoru.exe` and run it directly.
+
+### What Does It Do?
+
+- Opens, creates, edits, and saves `.shp` and `.shv` shape files with 1:1 M1plus compatibility even on PCs without M1plus installed.
+- Creates and manages pattern elements (`Main Cut`, `Neckline`, `Hole`, `Pin/Tuck`, `Slit`, `Dart`, `Linking`, `Edge Correction`), left/right shaping lines, line functions, and markers.
+- Automatically calculates stitch/course gauge conversions and `Stitches` ↔ `Steps` format changes.
+- On machines with M1plus installed, it can be set as the **default M1plus shape editor (`K` shortcut)** with one click and reverted back to the original Stoll editor at any time.
+
+### Key Differences vs. Original Stoll Editor
+
+| Feature / Workflow | Original Stoll Editor | Stoll Kalıp Editörü |
+| :--- | :--- | :--- |
+| **Environment** | Requires M1plus installation & license | Standalone single `.exe`, works on any Windows PC without a license |
+| **Curve & Raglan Calculation** | Basic curve tools | `Line`, `J` (4 intensities: Soft–Extra Deep), `Reverse J`, `S-Curve`, `Double Stitch` / `Single System` |
+| **Smart Min Stitch Balancing** | Manual step adjustments needed | Automatically balances sub-minimum steps from optimal neighbors while preserving the overall silhouette |
+| **Interactive Graph Control Points** | Edited via numeric table values | Right-click the curve preview to add/delete and drag control points (`PCHIP` monotonic spline) |
+| **Recalculate from Total Height / Width** | Edited row by row | Click total **Height / Width** in the table header to recalculate the entire curve immediately |
+| **Live Ruler (`+` Crosshair)** | Limited while line editor is open | Measure directly on the main canvas with zoom & pan after clicking `Apply` |
+| **Dragging & Axis Lock** | Free point movement | Default horizontal/vertical **Axis Lock** when dragging corners/elements (hold `Shift` for free movement) |
+| **External Data Exchange** | Native formats only | `.dxf` and `.csv` / `.tsv` import & export plus lossless `.shp` / `.shv` support |
+| **M1plus Integration** | Opens only the built-in editor | One-click setup as default M1plus editor (`K` key) on startup or in Settings, plus one-click restore |
+
+### Let's Build It Together
+
+Significant effort has gone into building this tool, and it will continue to receive regular updates and new capabilities to make knitwear pattern designers' lives easier. It is intentionally released without personal branding simply as **"Stoll Kalıp Editörü"** because our sole goal is helping colleagues across the industry. Instead of fragmenting or cloning the project separately, contributing together through **Issues** and **Pull Requests** in this repository benefits everyone most.
+
+### Build from Source
+
+- **Requirements:** Rust (`stable`, `x86_64-pc-windows-msvc` or `x86_64-pc-windows-gnullvm`)
+
+```powershell
+# Run unit and integration tests
+cargo test
+
+# Build release binary
+cargo build --release --bin Stoll_Kalip_Editoru
+```
+
+The compiled executable is output to `target\release\Stoll_Kalip_Editoru.exe`.
+
+### Privacy
+
+Your pattern files, file names, computer/user names, and IP addresses are never collected, stored, or shared. Network access is strictly limited to:
+- Checking the GitHub Releases API for updates.
+- An optional, once-per-day anonymous usage ping (version number and country/city level only), which can be disabled in `? -> Hakkında & Güncellemeler`.
+
+### License & Attribution (MIT)
+
+This project is open source under the **[MIT License](LICENSE)**.
+
+Anyone is free to use (including commercially), inspect, modify, and distribute this software, provided that the original copyright notice (`Copyright (c) 2026 Gökhan` / **Gökhan Yücel** — [Stoll-Kalip-Editoru](https://github.com/gokhantr/Stoll-Kalip-Editoru)) and the [MIT License](LICENSE) text are preserved as attribution.
+
+---
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
