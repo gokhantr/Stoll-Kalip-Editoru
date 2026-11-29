@@ -1,6 +1,6 @@
 ﻿# Stoll Kalıp Editörü
 
-[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v1.0.2-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
+[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v1.0.4-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(x64)-1E3A5F.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Lisans](https://img.shields.io/badge/Lisans-MIT-10B981.svg)](LICENSE)
 
@@ -23,11 +23,11 @@ En güncel taşınabilir tek `.exe` sürümünü doğrudan indirip kurulum gerek
 ## Temel Özellikler
 
 - **Tam `.shp` / `.shv` Uyumluluğu:** UTF-16LE OLE2 Compound File Binary (CFB v3) formatında tam kayıpsız okuma ve M1plus ile birebir uyumlu kayıt.
-- **İnteraktif Canlı CAD Kanvası & Dual Tablo:** Sol/sağ çizgiler ve işaretleme noktaları (`İşaretler`), anlık aynalama (`Aynalama`), kapanış kontrolü (`dX=0`) ve canlı ölçü etiketleri.
-- **Kavis & Çizgi Editörü:** Bresenham adım dağılımı, J-Eğrisi, S-Eğrisi ve serbest kullanıcı eğrisi (`.crv`) düzenleme.
-- **Kalıp Elemanları & Özellikler:** Ana kesim, yaka kesimi, delik, tiktak, açıklık, pens, remayözleme ve kenar düzeltme (8 sekmeli çizgi özellikleri).
+- **İnteraktif Canlı CAD Kanvası & Dual Tablo:** Sol/sağ çizgiler ve işaretleme noktaları (`İşaretler`), anlık aynalama (`Aynalama`), köşe sürükleme ve eleman taşımada varsayılan **eksen kilidi** (`Shift` ile serbest), `+` cetveliyle canlı ölçü alma ve `+ Satır Ekle` | `+ Bitiş Çizgisi Ekle` alt çubuğu.
+- **Gelişmiş Kavis & Çizgi Editörü:** Doğru (`/`), `J-Eğrisi` (`Yumuşak`, `Normal`, `Derin`, `Çok Derin` kavis şiddeti), `Ters J`, `S-Eğrisi`, `Çift May` / `Tek Sistem` / akıllı komşu dengelemeli `Min May`, önizleme grafiği üzerinde sağ tıkla kontrol noktası (`PCHIP` monoton spline) ekleme/sürükleme, düzenlenebilir toplam `Boy`/`En` kutuları ve açıkken ana çizimde `+` cetveli kullanımı.
+- **Kalıp Elemanları & Özellikler:** Ana kesim, yaka kesimi, delik, tiktak, açıklık, pens, remayözleme ve kenar düzeltme (8 sekmeli çizgi özellikleri, açıkken satırlar arası sekme koruma, yazılabilir + asansörlü `Yarım şekil mesafesi`, tüm asansörlerde fare tekerleği desteği).
 - **Format Dönüştürme & Yoğunluk Hesabı:** İlmek $\leftrightarrow$ Basamak dönüşümleri, 1 cm ilmek/sıra yoğunluğu değişiminde otomatik yeniden hesaplama, `.dxf` ve `.csv`/`.tsv` içe/dışa aktarma.
-- **Otomatik GitHub Güncelleme Denetimi:** Açılışta arka planda (ve `? -> Hakkında & Güncellemeler` penceresinden manuel olarak) en güncel GitHub sürümünü denetler.
+- **Otomatik GitHub Güncelleme Denetimi:** Açılışta arka planda (ve `? -> Hakkında & Güncellemeler` penceresinden manuel olarak) en güncel GitHub sürümünü denetler; hata/öneri bildirimi için doğrudan GitHub Issues bağlantısı sunar.
 
 ---
 
@@ -52,7 +52,9 @@ Derlenen çalıştırılabilir dosya `target\release\Stoll_Kalip_Editoru.exe` ko
 
 ## Gizlilik ve Veri Güvenliği
 
-Bu uygulama tamamen çevrimdışı çalışır ve hiçbir kullanıcı verisi toplamaz, saklamaz veya üçüncü taraflara göndermez (yalnızca sürüm güncelleme denetimi için GitHub Releases API'sine okuma isteği yapar).
+Kalıp dosyalarınız, dosya adlarınız, bilgisayar/kullanıcı adınız ve IP adresiniz hiçbir şekilde toplanmaz, saklanmaz veya üçüncü taraflara gönderilmez. Uygulama yalnızca:
+- Güncelleme denetimi için GitHub Releases API'sine okuma isteği yapar,
+- Günde en fazla 1 kez (ilk açılışta) anonim kullanım istatistiği olarak yalnızca sürüm numarası, ülke/şehir düzeyi ve günlük tekil özet gönderir (`? -> Hakkında & Güncellemeler` penceresinden tek tıkla kapatılabilir).
 
 ## Lisans ve Kod İmzalama
 
