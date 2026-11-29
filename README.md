@@ -152,6 +152,3 @@ This project is open source under the **[MIT License](LICENSE)**.
 
 Anyone is free to use (including commercially), inspect, modify, and distribute this software, provided that the original copyright notice (`Copyright (c) 2026 Gökhan` / **Gökhan Yücel** — [Stoll-Kalip-Editoru](https://github.com/gokhantr/Stoll-Kalip-Editoru)) and the [MIT License](LICENSE) text are preserved as attribution.
 
----
-
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
