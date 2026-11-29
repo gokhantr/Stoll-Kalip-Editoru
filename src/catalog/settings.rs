@@ -26,6 +26,9 @@ pub struct UserSettings {
     pub window_maximized: bool,
     pub always_on_top: bool,
     pub ignored_update_version: Option<String>,
+    pub telemetry_client_id: Option<String>,
+    pub last_telemetry_date: Option<String>,
+    pub telemetry_opt_out_version: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -49,6 +52,9 @@ impl Default for UserSettings {
             window_maximized: false,
             always_on_top: false,
             ignored_update_version: None,
+            telemetry_client_id: None,
+            last_telemetry_date: None,
+            telemetry_opt_out_version: None,
         }
     }
 }
@@ -164,6 +170,24 @@ impl UserSettings {
             let trimmed = ver.trim();
             if !trimmed.is_empty() {
                 out.push_str(&format!("IgnoredUpdateVersion={trimmed}\r\n"));
+            }
+        }
+        if let Some(cid) = &self.telemetry_client_id {
+            let trimmed = cid.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("TelemetryClientId={trimmed}\r\n"));
+            }
+        }
+        if let Some(dt) = &self.last_telemetry_date {
+            let trimmed = dt.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("LastTelemetryDate={trimmed}\r\n"));
+            }
+        }
+        if let Some(ver) = &self.telemetry_opt_out_version {
+            let trimmed = ver.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("TelemetryOptOutVersion={trimmed}\r\n"));
             }
         }
         out
@@ -293,6 +317,15 @@ impl UserSettings {
                     } else {
                         s.ignored_update_version = Some(v.to_string());
                     }
+                }
+                "TelemetryClientId" | "telemetry_client_id" => {
+                    s.telemetry_client_id = if v.is_empty() { None } else { Some(v.to_string()) };
+                }
+                "LastTelemetryDate" | "last_telemetry_date" => {
+                    s.last_telemetry_date = if v.is_empty() { None } else { Some(v.to_string()) };
+                }
+                "TelemetryOptOutVersion" | "telemetry_opt_out_version" => {
+                    s.telemetry_opt_out_version = if v.is_empty() { None } else { Some(v.to_string()) };
                 }
                 _ => {}
             }

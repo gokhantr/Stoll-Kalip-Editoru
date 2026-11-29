@@ -380,6 +380,54 @@ pub fn win32_combo_scope<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R
     .inner
 }
 
+/// Returns `-1` (wheel up / previous item), `+1` (wheel down / next item), or `0`
+/// when a `ComboBox` response is hovered, enabled, and no dropdown popup is open.
+/// Consumes vertical scroll delta so parent `ScrollArea`s do not scroll simultaneously.
+pub fn combo_wheel_step(ui: &Ui, resp: &egui::Response) -> i32 {
+    if !resp.hovered() || !ui.is_enabled() || ui.memory(|m| m.any_popup_open()) {
+        return 0;
+    }
+    let dy = ui.input(|i| i.raw_scroll_delta.y);
+    if dy.abs() < 0.01 {
+        return 0;
+    }
+    ui.ctx().input_mut(|i| {
+        i.raw_scroll_delta.y = 0.0;
+        i.smooth_scroll_delta.y = 0.0;
+    });
+    if dy > 0.0 {
+        -1
+    } else {
+        1
+    }
+}
+
+/// Cycles `current` through `options` on mouse wheel over a `ComboBox` response.
+/// Returns `true` if `current` changed.
+pub fn cycle_combo_on_wheel<T: PartialEq + Copy>(
+    ui: &Ui,
+    resp: &egui::Response,
+    current: &mut T,
+    options: &[T],
+) -> bool {
+    let step = combo_wheel_step(ui, resp);
+    if step == 0 || options.is_empty() {
+        return false;
+    }
+    let cur_idx = options.iter().position(|o| o == current).unwrap_or(0);
+    let next_idx = if step > 0 {
+        (cur_idx + 1).min(options.len() - 1)
+    } else {
+        cur_idx.saturating_sub(1)
+    };
+    if next_idx != cur_idx {
+        *current = options[next_idx];
+        true
+    } else {
+        false
+    }
+}
+
 /// Classic Win32 checkbox: 13×13 crisp bordered square (`#FFFFFF` + `#707070` unchecked,
 /// Windows blue `#0078D7` + crisp white checkmark when checked).
 pub fn win32_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {

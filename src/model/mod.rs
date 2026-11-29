@@ -3,7 +3,10 @@ pub mod enums;
 pub mod props;
 pub mod undo;
 
-pub use document::{FormDocument, FormHeader, Guidelines, LineSegment, OlePreservedStreams, ShapeElement};
+pub use document::{
+    compute_curve_steps_hash, CurveEditorMeta, FormDocument, FormHeader, Guidelines, LineSegment,
+    OlePreservedStreams, ShapeElement,
+};
 pub use enums::{
     CurveForm, DisplayUnit, ElementType, InputFormat, LineFunction, LineSide, PointKind,
     ShapeCutType, XReferenceAxis, YReferenceLine,

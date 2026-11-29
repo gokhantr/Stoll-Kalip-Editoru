@@ -6,9 +6,9 @@ use stoll_kalip_editoru::model::{DisplayUnit, FormDocument, LineSide, UndoStack}
 
 use crate::ui::icons::{paint_icon, IconKind};
 use crate::ui::theme::{
-    bold_font, colors, regular_font, studio_card_frame, win32_button, win32_checkbox,
-    win32_combo_scope, win32_group_box_on, win32_input_frame, win32_numeric_text_edit,
-    win32_radio,
+    bold_font, colors, cycle_combo_on_wheel, regular_font, studio_card_frame, win32_button,
+    win32_checkbox, win32_combo_scope, win32_group_box_on, win32_input_frame,
+    win32_numeric_text_edit, win32_radio,
 };
 use crate::ui::{
     shape_cut_type_label_tr, show_modal_backdrop, show_studio_modal_window, AppAction, SignMode,
@@ -443,7 +443,7 @@ pub fn show_settings_popover(
                                 ui.label(egui::RichText::new("Tür:").font(regular_font(11.0)));
                                 let cut_label = shape_cut_type_label_tr(doc.header.cut_type);
                                 let mut next_cut = doc.header.cut_type;
-                                win32_combo_scope(ui, |ui| {
+                                let combo_resp = win32_combo_scope(ui, |ui| {
                                     egui::ComboBox::from_id_salt("settings_genel_tur")
                                         .width(220.0)
                                         .selected_text(cut_label)
@@ -451,8 +451,12 @@ pub fn show_settings_popover(
                                             for &(id, lbl) in SHAPE_CUT_TYPES {
                                                 ui.selectable_value(&mut next_cut, id, lbl);
                                             }
-                                        });
+                                        })
+                                        .response
                                 });
+                                let cut_ids: Vec<i32> =
+                                    SHAPE_CUT_TYPES.iter().map(|&(id, _)| id).collect();
+                                cycle_combo_on_wheel(ui, &combo_resp, &mut next_cut, &cut_ids);
                                 if next_cut != doc.header.cut_type {
                                     undo.push("Kesim türü", doc);
                                     doc.header.cut_type = next_cut;
@@ -522,7 +526,7 @@ pub fn show_settings_popover(
                                     ui.vertical(|ui| {
                                         ui.label(egui::RichText::new("Görüntü formatı:").font(regular_font(10.5)));
                                         let mut next_unit = doc.header.display_unit;
-                                        win32_combo_scope(ui, |ui| {
+                                        let combo_resp = win32_combo_scope(ui, |ui| {
                                             egui::ComboBox::from_id_salt("settings_goruntu_formati")
                                                 .width(102.0)
                                                 .selected_text(doc.header.display_unit.label_tr())
@@ -530,8 +534,20 @@ pub fn show_settings_popover(
                                                     ui.selectable_value(&mut next_unit, DisplayUnit::Mm, "mm");
                                                     ui.selectable_value(&mut next_unit, DisplayUnit::Cm, "cm");
                                                     ui.selectable_value(&mut next_unit, DisplayUnit::Inch, "inç");
-                                                });
+                                                })
+                                                .response
                                         });
+                                        let unit_opts = [
+                                            DisplayUnit::Mm,
+                                            DisplayUnit::Cm,
+                                            DisplayUnit::Inch,
+                                        ];
+                                        cycle_combo_on_wheel(
+                                            ui,
+                                            &combo_resp,
+                                            &mut next_unit,
+                                            &unit_opts,
+                                        );
                                         if next_unit != doc.header.display_unit {
                                             undo.push("Görüntü formatı", doc);
                                             doc.header.display_unit = next_unit;
@@ -733,7 +749,7 @@ pub fn show_settings_popover(
                                     .map(|p| p.display_name.as_str())
                                     .unwrap_or("(Özel tanım yok)");
                                 let prev_i = state.selected_preset_idx;
-                                win32_combo_scope(ui, |ui| {
+                                let combo_resp = win32_combo_scope(ui, |ui| {
                                     egui::ComboBox::from_id_salt("settings_active_default_tpl")
                                         .width(210.0)
                                         .selected_text(active_lbl)
@@ -745,8 +761,16 @@ pub fn show_settings_popover(
                                                     &p.display_name,
                                                 );
                                             }
-                                        });
+                                        })
+                                        .response
                                 });
+                                let preset_indices: Vec<usize> = (0..presets.len()).collect();
+                                cycle_combo_on_wheel(
+                                    ui,
+                                    &combo_resp,
+                                    &mut state.selected_preset_idx,
+                                    &preset_indices,
+                                );
                                 if state.selected_preset_idx != prev_i {
                                     state.user_settings.default_template_index = state.selected_preset_idx;
                                     actions.push(AppAction::SaveUserSettings);

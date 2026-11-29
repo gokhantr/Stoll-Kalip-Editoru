@@ -7,8 +7,8 @@ use stoll_kalip_editoru::model::{FormDocument, InputFormat, LineSide, PointEntry
 
 use crate::ui::icons::{paint_icon, IconKind};
 use crate::ui::theme::{
-    bold_font, colors, regular_font, win32_checkbox, win32_group_box, win32_input_frame,
-    win32_numeric_text_edit,
+    bold_font, colors, cycle_combo_on_wheel, regular_font, win32_checkbox, win32_group_box,
+    win32_input_frame, win32_numeric_text_edit,
 };
 use crate::ui::{
     centered_modal_pos, marker_function_label_tr, modal_shadow, show_modal_backdrop,
@@ -201,14 +201,22 @@ impl PointMultiplyDialogState {
                                 .show(ui, |ui| {
                                     // Toplam sayı / Adet (`15744`)
                                     ui.label("Toplam sayı (Adet):");
-                                    egui::ComboBox::from_id_salt("pm_count_combo")
+                                    let count_opts = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 50];
+                                    let combo_resp = egui::ComboBox::from_id_salt("pm_count_combo")
                                         .width(84.0)
                                         .selected_text(format!("{}", self.count))
                                         .show_ui(ui, |ui| {
-                                            for n in [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 50] {
+                                            for &n in &count_opts {
                                                 ui.selectable_value(&mut self.count, n, format!("{n}"));
                                             }
-                                        });
+                                        })
+                                        .response;
+                                    cycle_combo_on_wheel(
+                                        ui,
+                                        &combo_resp,
+                                        &mut self.count,
+                                        &count_opts,
+                                    );
                                     // White sunken numeric edit box for custom count `2..=99` (commits on Enter / focus-loss so 2-digit numbers type cleanly!)
                                     if let Some(txt) = win32_numeric_text_edit(
                                         ui,
@@ -277,18 +285,26 @@ impl PointMultiplyDialogState {
 
                                     // Yön
                                     ui.label("Yön / Dağılım:");
-                                    egui::ComboBox::from_id_salt("pm_dir_combo")
+                                    let dir_opts = [
+                                        MultiplyDirection::Forward,
+                                        MultiplyDirection::Backward,
+                                        MultiplyDirection::Symmetric,
+                                    ];
+                                    let combo_resp = egui::ComboBox::from_id_salt("pm_dir_combo")
                                         .width(136.0)
                                         .selected_text(self.direction.label_tr())
                                         .show_ui(ui, |ui| {
-                                            for d in [
-                                                MultiplyDirection::Forward,
-                                                MultiplyDirection::Backward,
-                                                MultiplyDirection::Symmetric,
-                                            ] {
+                                            for &d in &dir_opts {
                                                 ui.selectable_value(&mut self.direction, d, d.label_tr());
                                             }
-                                        });
+                                        })
+                                        .response;
+                                    cycle_combo_on_wheel(
+                                        ui,
+                                        &combo_resp,
+                                        &mut self.direction,
+                                        &dir_opts,
+                                    );
                                     ui.label("");
                                     ui.end_row();
                                 });

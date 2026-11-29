@@ -81,6 +81,45 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
     parse_github_release_json(&body)
 }
 
+pub const TELEMETRY_HOST: &str = "kalipeditor-stats.gokhantr.workers.dev";
+pub const TELEMETRY_PATH: &str = "/ping";
+
+/// Irreversible daily token derived from random `client_id` + `YYYY-MM-DD` (no PII).
+pub fn compute_daily_telemetry_token(client_id: &str, day: &str) -> String {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x9e3779b97f4a7c15;
+    for b in client_id.as_bytes().iter().chain(b":").chain(day.as_bytes()) {
+        h1 ^= *b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 ^= (*b as u64).wrapping_add(0x517cc1b727220a95);
+        h2 = h2.rotate_left(7).wrapping_mul(0x9e3779b185ebca87);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
+/// Send a single anonymous daily startup ping (`token`, `version`) over native WinHTTP.
+#[cfg(windows)]
+pub fn send_daily_telemetry_ping(daily_token: &str, version: &str) -> Result<(), String> {
+    let payload = format!(
+        "{{\"token\":\"{}\",\"version\":\"{}\"}}",
+        daily_token.replace('"', ""),
+        version.replace('"', "")
+    );
+    let _ = winhttp_request_https(
+        "POST",
+        TELEMETRY_HOST,
+        TELEMETRY_PATH,
+        "Content-Type: application/json\r\n",
+        Some(payload.as_bytes()),
+    )?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn send_daily_telemetry_ping(_daily_token: &str, _version: &str) -> Result<(), String> {
+    Ok(())
+}
+
 /// Format raw Markdown release notes from GitHub's `body` field into a clean, bounded summary.
 pub fn format_release_notes_summary(body: &str, max_lines: usize, max_chars: usize) -> String {
     let normalized = body.replace("\r\n", "\n");
@@ -458,6 +497,23 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 fn winhttp_get_https(host: &str, path: &str) -> Result<String, String> {
+    winhttp_request_https(
+        "GET",
+        host,
+        path,
+        "Accept: application/vnd.github+json\r\n",
+        None,
+    )
+}
+
+#[cfg(windows)]
+fn winhttp_request_https(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &str,
+    body_bytes: Option<&[u8]>,
+) -> Result<String, String> {
     use core::ffi::c_void;
 
     type Hinternet = *mut c_void;
@@ -585,7 +641,7 @@ fn winhttp_get_https(host: &str, path: &str) -> Result<String, String> {
     }
     let connect_guard = HandleGuard(h_connect);
 
-    let verb_w = to_wide_null("GET");
+    let verb_w = to_wide_null(method);
     let path_w = to_wide_null(path);
     let h_request = unsafe {
         WinHttpOpenRequest(
@@ -603,15 +659,19 @@ fn winhttp_get_https(host: &str, path: &str) -> Result<String, String> {
     }
     let request_guard = HandleGuard(h_request);
 
-    let headers_w = to_wide_null("Accept: application/vnd.github+json\r\n");
+    let headers_w = to_wide_null(headers);
+    let (opt_ptr, opt_len) = match body_bytes {
+        Some(b) if !b.is_empty() => (b.as_ptr() as *mut c_void, b.len() as u32),
+        _ => (core::ptr::null_mut(), 0),
+    };
     let sent = unsafe {
         WinHttpSendRequest(
             request_guard.0,
             headers_w.as_ptr(),
             u32::MAX,
-            core::ptr::null_mut(),
-            0,
-            0,
+            opt_ptr,
+            opt_len,
+            opt_len,
             0,
         )
     };

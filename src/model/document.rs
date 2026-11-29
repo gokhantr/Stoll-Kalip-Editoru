@@ -162,6 +162,11 @@ pub struct LineSegment {
     #[serde(skip)]
     pub single_system_curve: bool,
 
+    /// Persisted Curve Editor formula/axis/parity metadata stored in `/StollKalipEditorMeta`
+    /// (outside `Form` so Stoll M1plus and `vecformeditor.exe` remain 100% untouched).
+    #[serde(skip)]
+    pub curve_meta: Option<CurveEditorMeta>,
+
     // Sub-sections (Line Properties tabs 2..8 + Curve steps)
     pub fade_out: Option<FadeOutProps>,
     pub narrowing: Option<NarrowingProps>,
@@ -226,6 +231,7 @@ impl Default for LineSegment {
             border_option_color: Some(255),
             border_option_inside: Some(1),
             single_system_curve: false,
+            curve_meta: None,
             fade_out: None,
             narrowing: None,
             widening: None,
@@ -248,13 +254,23 @@ impl LineSegment {
                 self.child_order.insert(0, slot);
                 return;
             }
-            // Insert before ConnectionPoints if present, to match Stoll's native order.
-            if let Some(pos) = self
-                .child_order
-                .iter()
-                .position(|s| matches!(s, KanteChildSlot::ConnectionPoints))
-            {
-                if !matches!(slot, KanteChildSlot::ConnectionPoints) {
+            // Module sections ([Ausblenden]/[Mindern]/[Zunehmen]/[Abketteln]) must precede [Punkt] and [ConnectionPoints].
+            if !matches!(
+                slot,
+                KanteChildSlot::Point(_) | KanteChildSlot::ConnectionPoints
+            ) {
+                if let Some(pos) = self.child_order.iter().position(|s| {
+                    matches!(s, KanteChildSlot::Point(_) | KanteChildSlot::ConnectionPoints)
+                }) {
+                    self.child_order.insert(pos, slot);
+                    return;
+                }
+            } else if matches!(slot, KanteChildSlot::Point(_)) {
+                if let Some(pos) = self
+                    .child_order
+                    .iter()
+                    .position(|s| matches!(s, KanteChildSlot::ConnectionPoints))
+                {
                     self.child_order.insert(pos, slot);
                     return;
                 }
@@ -273,6 +289,45 @@ impl LineSegment {
             .map(|c| CurveForm::from_id(c.function))
             .unwrap_or(CurveForm::Line)
     }
+}
+
+/// Persisted Curve Editor formula/axis/parity metadata stored in the separate
+/// `/StollKalipEditorMeta` OLE2 stream (outside `Form`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CurveEditorMeta {
+    pub form: CurveForm,
+    pub reverse_j: bool,
+    pub drive_by_height: bool,
+    pub step_x_mag: i32,
+    pub step_y_mag: i32,
+    pub even_courses: bool,
+    pub single_system: bool,
+    pub min_step_height: i32,
+    #[serde(default)]
+    pub j_depth: i32,
+    #[serde(default)]
+    pub control_points: Vec<(f64, f64)>,
+    pub steps_hash: u64,
+}
+
+/// Deterministic FNV-1a 64-bit hash of `[KurvenLinie]` steps for stale-metadata detection.
+pub fn compute_curve_steps_hash(steps: &[crate::model::CurveStep]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |v: i32| {
+        for b in v.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    feed(steps.len() as i32);
+    for s in steps {
+        feed(s.step_width);
+        feed(s.step_height);
+        feed(s.factor);
+        feed(s.group_factor);
+        feed(s.group_tag_id);
+    }
+    h
 }
 
 /// `[Element] = <idx>` — A shape part (e.g. 1: Ana Kesim, 2: Yaka Kesimi, 3: Delik, ...).

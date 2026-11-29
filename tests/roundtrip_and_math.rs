@@ -807,17 +807,17 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
     axis_doc.elements[0].offset_x_stitches = 10.0;
     axis_doc.elements[0].offset_x_mm = stitches_to_mm(10, &axis_doc.header);
     let _ = append_line(&mut axis_doc, 0, LineSide::Left);
-    // 2. Row 1 (Temel) defaults to -80 on Left side
+    // 2. Row 1 (Temel) defaults to -100 on Left side
     assert_eq!(axis_doc.elements[0].left_lines[0].function, LineFunction::BaseLine);
-    assert_eq!(axis_doc.elements[0].left_lines[0].stitches, -80);
+    assert_eq!(axis_doc.elements[0].left_lines[0].stitches, -100);
     sync_mirrored_right_lines(&mut axis_doc, 0);
-    assert_eq!(axis_doc.elements[0].right_lines[0].stitches, 80);
+    assert_eq!(axis_doc.elements[0].right_lines[0].stitches, 100);
 
     let axis_geom = evaluate_document_geometry(&axis_doc);
     assert_eq!(axis_geom.elements[0].left_segments[0].start_st.0, -10);
-    assert_eq!(axis_geom.elements[0].left_segments[0].end_st.0, -90);
+    assert_eq!(axis_geom.elements[0].left_segments[0].end_st.0, -110);
     assert_eq!(axis_geom.elements[0].right_segments[0].start_st.0, 10);
-    assert_eq!(axis_geom.elements[0].right_segments[0].end_st.0, 90);
+    assert_eq!(axis_geom.elements[0].right_segments[0].end_st.0, 110);
 
     let sec = add_element(&mut axis_doc, ElementType::Gore, Some("Tiktak".into()));
     axis_doc.elements[sec].mirrored = false;
@@ -839,7 +839,7 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
     // 3. Closing rows MUST have LineFunction::None and user_set_function == false
     let mut close_doc = FormDocument::new_default_template();
     let _ = append_line(&mut close_doc, 0, LineSide::Left);
-    assert_eq!(close_doc.elements[0].left_lines[0].stitches, -80);
+    assert_eq!(close_doc.elements[0].left_lines[0].stitches, -100);
     let side_row = append_line(&mut close_doc, 0, LineSide::Left).unwrap();
     close_doc.elements[0].left_lines[side_row].rows = 120;
     close_doc.elements[0].left_lines[side_row].stitches = 0;
@@ -847,7 +847,7 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
 
     let close_idx = update_or_append_closing_line(&mut close_doc, 0, LineSide::Left).unwrap();
     assert_eq!(close_idx, 2);
-    assert_eq!(close_doc.elements[0].left_lines[close_idx].stitches, 80);
+    assert_eq!(close_doc.elements[0].left_lines[close_idx].stitches, 100);
     assert_eq!(close_doc.elements[0].left_lines[close_idx].rows, 0);
     assert_eq!(close_doc.elements[0].left_lines[close_idx].function, LineFunction::None);
     assert!(!close_doc.elements[0].left_lines[close_idx].user_set_function);
@@ -906,6 +906,9 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
         window_maximized: true,
         always_on_top: true,
         ignored_update_version: Some("v1.0.1".to_string()),
+        telemetry_client_id: None,
+        last_telemetry_date: None,
+        telemetry_opt_out_version: None,
     };
     let ini_path = src_dir.join("settings.ini");
     settings.save_to_path(&ini_path).unwrap();
@@ -2059,4 +2062,57 @@ fn test_orj_vs_biz_closing_row_parity() {
     assert!(!form_txt.contains("LastLine = 1"), "Brand-new .shp must never emit LastLine = 1");
     assert!(form_txt.contains("DefaultZunehmen = 1"), "Closing rows must emit DefaultZunehmen = 1");
     assert!(!form_txt.contains("[ConnectionPoints]"), "Standard new .shp must not emit empty [ConnectionPoints]");
+}
+
+#[test]
+fn test_editor_meta_sidecar_preserves_by_height_and_parity() {
+    use stoll_kalip_editoru::model::{compute_curve_steps_hash, CurveEditorMeta};
+
+    let mut doc = FormDocument::new_default_template();
+    let hdr = doc.header.clone();
+    let p0 = append_line(&mut doc, 0, LineSide::Left).unwrap();
+    doc.elements[0].left_lines[p0].stitches = -100;
+    recalc_line_from_stitches_and_rows(&mut doc.elements[0].left_lines[p0], &hdr);
+
+    let p1 = append_line(&mut doc, 0, LineSide::Left).unwrap();
+    doc.elements[0].left_lines[p1].stitches = 30;
+    doc.elements[0].left_lines[p1].rows = 20;
+    let steps = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::Line,
+        total_dx: 30,
+        total_dy: 20,
+        step_x: 1,
+        step_y: 2,
+        step_drive: CurveStepDrive::ByHeight,
+        ..Default::default()
+    });
+    apply_curve_to_line(&mut doc.elements[0].left_lines[p1], &hdr, CurveForm::UserCurve, steps.clone());
+    doc.elements[0].left_lines[p1].curve_meta = Some(CurveEditorMeta {
+        form: CurveForm::Line,
+        reverse_j: false,
+        drive_by_height: true,
+        step_x_mag: 1,
+        step_y_mag: 2,
+        even_courses: false,
+        single_system: false,
+        min_step_height: 0,
+        j_depth: 0,
+        control_points: Vec::new(),
+        steps_hash: compute_curve_steps_hash(&steps),
+    });
+
+    let bytes = save_to_bytes(&doc).unwrap();
+    let rt = load_from_bytes(&bytes).unwrap();
+    let meta = rt.elements[0].left_lines[p1]
+        .curve_meta
+        .as_ref()
+        .expect("curve_meta must survive .shp OLE2 roundtrip");
+    assert!(meta.drive_by_height, "Boy basamak mode must be preserved");
+    assert_eq!(meta.step_y_mag, 2);
+    assert_eq!(meta.form, CurveForm::Line);
+
+    // Verify Form stream stays 100% pure Stoll format without any custom meta strings
+    let form_txt = serialize_form_text(&rt);
+    assert!(!form_txt.contains("StollKalipEditorMeta"));
+    assert!(!form_txt.contains("drive_by_height"));
 }

@@ -16,16 +16,15 @@ use stoll_kalip_editoru::math::{
     ensure_closing_line_for_side, evaluate_document_geometry, import_external_table_lines,
     insert_line_before, paste_insert_line, paste_insert_markers, paste_line, paste_replace_markers,
     recalc_document_for_density_change, recalc_line_from_stitches_and_rows, renumber_points,
-    snapshot_endline_distances, swap_left_right, sync_all_endline_elements,
-    sync_all_mirrored_elements, sync_mirrored_right_lines, validate_document, DocumentGeometry,
+    swap_left_right, sync_all_mirrored_elements, sync_mirrored_right_lines, validate_document, DocumentGeometry,
 };
 use stoll_kalip_editoru::model::{
     ElementType, FormDocument, FormHeader, InputFormat, LineFunction, LineSide, PointEntry,
     PointOffset, ShapeCutType, ShapeElement, UndoStack,
 };
 use stoll_kalip_editoru::updater::{
-    format_release_notes_summary, open_url_in_browser, spawn_update_check, UpdateStatus,
-    CURRENT_VERSION, GITHUB_REPO_URL,
+    compute_daily_telemetry_token, format_release_notes_summary, open_url_in_browser,
+    send_daily_telemetry_ping, spawn_update_check, UpdateStatus, CURRENT_VERSION, GITHUB_REPO_URL,
 };
 
 use crate::ui::icons::load_app_icon_64;
@@ -41,7 +40,10 @@ use crate::ui::line_props_dialog::{
 };
 use crate::ui::menu_toolbar::{show_menu_bar, show_toolbar};
 use crate::ui::point_multiply_dialog::PointMultiplyDialogState;
-use crate::ui::theme::{apply_win32_theme, bold_font, colors, configure_fonts, regular_font, win32_button};
+use crate::ui::theme::{
+    apply_win32_theme, bold_font, colors, configure_fonts, regular_font, win32_button,
+    win32_checkbox,
+};
 use crate::ui::top_panel::{show_settings_popover, show_summary_strip};
 use crate::ui::{
     show_modal_backdrop, show_studio_modal_window, AppAction, CurveEditorRequest,
@@ -89,6 +91,7 @@ pub struct KalipEditorApp {
     pub point_multiply_dlg: PointMultiplyDialogState,
     pub format_convert_dlg: FormatConvertDialogState,
     pub update_status: Arc<Mutex<UpdateStatus>>,
+    telemetry_done_day: Arc<Mutex<Option<String>>>,
     cached_geom: Option<(FormHeader, Vec<ShapeElement>, Arc<DocumentGeometry>)>,
     capture: Option<CaptureSequence>,
     last_title: String,
@@ -182,6 +185,32 @@ impl KalipEditorApp {
             ctx_upd.request_repaint();
         });
 
+        let telemetry_done_day = Arc::new(Mutex::new(None));
+        let capture = CaptureSequence::from_env();
+        if capture.is_none()
+            && state.user_settings.telemetry_opt_out_version.as_deref() != Some(CURRENT_VERSION)
+        {
+            if state.user_settings.telemetry_client_id.is_none() {
+                state.user_settings.telemetry_client_id = Some(uuid::Uuid::new_v4().to_string());
+                let _ = state.user_settings.save();
+            }
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            if state.user_settings.last_telemetry_date.as_deref() != Some(today.as_str()) {
+                if let Some(ref cid) = state.user_settings.telemetry_client_id {
+                    let token = compute_daily_telemetry_token(cid, &today);
+                    let slot = Arc::clone(&telemetry_done_day);
+                    let day_clone = today.clone();
+                    std::thread::spawn(move || {
+                        if send_daily_telemetry_ping(&token, CURRENT_VERSION).is_ok() {
+                            if let Ok(mut guard) = slot.lock() {
+                                *guard = Some(day_clone);
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
         let last_normal_window_rect = startup_placement
             .map(|p| (p.x, p.y, p.w, p.h))
             .or_else(|| {
@@ -207,8 +236,9 @@ impl KalipEditorApp {
             point_multiply_dlg: PointMultiplyDialogState::default(),
             format_convert_dlg: FormatConvertDialogState::default(),
             update_status,
+            telemetry_done_day,
             cached_geom: None,
-            capture: CaptureSequence::from_env(),
+            capture,
             last_title: String::new(),
             allow_close: false,
             pending_startup_placement: startup_placement,
@@ -876,7 +906,7 @@ impl KalipEditorApp {
                                 LineFunction::None
                             };
                             line.rows = 0;
-                            line.stitches = if side == LineSide::Left { -80 } else { 80 };
+                            line.stitches = if side == LineSide::Left { -100 } else { 100 };
                             recalc_line_from_stitches_and_rows(line, &hdr);
                         }
                         self.sync_current_if_mirrored();
@@ -892,61 +922,6 @@ impl KalipEditorApp {
                             false,
                         );
                     }
-                }
-                AppAction::QuickStartRectangle => {
-                    self.state.editing_cell = None;
-                    let side = self.state.table_mode.side();
-                    let has_base = self
-                        .doc
-                        .elements
-                        .get(self.state.selected_elem)
-                        .map(|e| element_has_base_line(e.element_type()))
-                        .unwrap_or(false);
-                    self.push_undo("Dikdörtgen kalıp taslağı");
-                    let endline_dists = snapshot_endline_distances(&self.doc);
-                    let hdr = self.doc.header.clone();
-                    let base_dx = if side == LineSide::Left { -80 } else { 80 };
-                    let first_fn = if has_base {
-                        LineFunction::BaseLine
-                    } else {
-                        LineFunction::None
-                    };
-                    let spec = [
-                        (first_fn, 0, base_dx, false),
-                        (LineFunction::None, 120, 0, false),
-                        (LineFunction::None, 0, -base_dx, true),
-                    ];
-                    for (func, r, s, is_closing) in spec {
-                        if let Some(pos) = append_line(&mut self.doc, self.state.selected_elem, side) {
-                            if let Some(line) = self.doc.elements[self.state.selected_elem]
-                                .lines_mut(side)
-                                .get_mut(pos)
-                            {
-                                line.function = func;
-                                line.rows = r;
-                                line.stitches = s;
-                                line.last_line = 0;
-                                if is_closing {
-                                    line.default_widening = 1;
-                                    line.default_used = 0;
-                                    line.comment.clear();
-                                    line.narrowing = None;
-                                    line.widening = None;
-                                    line.binding_off = None;
-                                    line.fade_out = None;
-                                    line.connection_points = None;
-                                    line.child_order.clear();
-                                }
-                                recalc_line_from_stitches_and_rows(line, &hdr);
-                            }
-                        }
-                    }
-                    sync_all_endline_elements(&mut self.doc, &endline_dists);
-                    self.sync_current_if_mirrored();
-                    auto_sync_closing_lines(&mut self.doc);
-                    self.state.select_single_row(0);
-                    self.state.focused_cell = Some((0, 3));
-                    self.state.set_status("Dikdörtgen kalıp taslağı oluşturuldu.", false);
                 }
                 AppAction::CopySelectedLines => {
                     let side = self.state.table_mode.side();
@@ -2192,12 +2167,15 @@ impl KalipEditorApp {
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                egui::RichText::new(
-                                    "UTF-16LE OLE2 CFB (.shp / .shv) • Bresenham / J-Eğrisi / S-Eğrisi • Tam kayıpsız M1plus uyumlu kayıt.",
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Bu yazılım Gökhan Yücel tarafından geliştirilmiş olup, sektörün ücretsiz ve sınırsız kullanımına sunulmuştur. Aşağıdaki butonlardan yaşadığınız hataları, eksiklikleri veya gelişmesini istediğiniz özellikleri bildirebilir, yazılımı beğendiyseniz GitHub sayfasından yıldız vererek puanlayabilirsiniz.",
+                                    )
+                                    .font(regular_font(11.0))
+                                    .color(Color32::from_rgb(0x0C, 0x4A, 0x6E)),
                                 )
-                                .font(regular_font(11.0))
-                                .color(Color32::from_rgb(0x0C, 0x4A, 0x6E)),
+                                .wrap(),
                             );
                         });
 
@@ -2354,24 +2332,47 @@ impl KalipEditorApp {
                             }
                         });
 
+                    ui.add_space(6.0);
+
+                    // Per-version anonymous telemetry opt-in/out checkbox
+                    let mut telemetry_on =
+                        self.state.user_settings.telemetry_opt_out_version.as_deref()
+                            != Some(CURRENT_VERSION);
+                    let prev_telemetry_on = telemetry_on;
+                    win32_checkbox(
+                        ui,
+                        &mut telemetry_on,
+                        "Anonim kullanım istatistiği gönder (günde 1 kez: sürüm, ülke/şehir; kişisel veri içermez)",
+                    );
+                    if telemetry_on != prev_telemetry_on {
+                        self.state.user_settings.telemetry_opt_out_version = if telemetry_on {
+                            None
+                        } else {
+                            Some(CURRENT_VERSION.to_string())
+                        };
+                        if self.capture.is_none() {
+                            let _ = self.state.user_settings.save();
+                        }
+                    }
+
                     ui.add_space(10.0);
 
-                    // Bottom bar: clickable GitHub link + Tamam
+                    // Bottom bar: GitHub / Hata Bildir buttons + Tamam
                     ui.horizontal(|ui| {
-                        let link = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(GITHUB_REPO_URL)
-                                    .font(regular_font(11.0))
-                                    .color(colors::WIN_BLUE)
-                                    .underline(),
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if win32_button(ui, "GitHub", vec2(74.0, 24.0), true)
+                            .on_hover_text(
+                                "Açılan GitHub sayfasında sağ üstteki Star (★) butonuna tıklayarak destek olabilirsiniz",
                             )
-                            .sense(egui::Sense::click()),
-                        );
-                        if link.hovered() {
-                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if link.clicked() {
+                            .clicked()
+                        {
                             open_url_in_browser(GITHUB_REPO_URL);
+                        }
+                        if win32_button(ui, "Hata / Öneri Bildir", vec2(126.0, 24.0), true)
+                            .on_hover_text("GitHub Issues sayfasında hata veya öneri paylaşın")
+                            .clicked()
+                        {
+                            open_url_in_browser(&format!("{GITHUB_REPO_URL}/issues"));
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2566,6 +2567,15 @@ impl eframe::App for KalipEditorApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_window_title(ctx);
+
+        if let Ok(mut guard) = self.telemetry_done_day.try_lock() {
+            if let Some(day) = guard.take() {
+                self.state.user_settings.last_telemetry_date = Some(day);
+                if self.capture.is_none() {
+                    let _ = self.state.user_settings.save();
+                }
+            }
+        }
 
         if self.capture.is_none() && !self.apply_startup_window_placement(ctx) {
             self.track_window_geometry(ctx);

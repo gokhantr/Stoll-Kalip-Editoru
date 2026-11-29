@@ -8,14 +8,14 @@ use stoll_kalip_editoru::math::{
     sync_mirrored_right_lines,
 };
 use stoll_kalip_editoru::model::{
-    CurveForm, FormDocument, InputFormat, KanteChildSlot, LineFunction, LineSegment, LineSide,
+    CurveForm, FormDocument, InputFormat, KanteChildSlot, LineSegment, LineSide,
     PointEntry, PointOffset, UndoStack,
 };
 
 use crate::ui::icons::{paint_icon_scaled, paint_studio_glyph, IconKind, StudioGlyph};
 use crate::ui::theme::{
-    apply_pristine_zero_guard, bold_font, bold_italic_font, colors, paint_win32_3d_button,
-    regular_font, studio_card_frame, win32_button,
+    apply_pristine_zero_guard, bold_font, bold_italic_font, colors, cycle_combo_on_wheel,
+    paint_win32_3d_button, regular_font, studio_card_frame, win32_button,
 };
 use crate::ui::{
     line_function_default_tab, line_function_grid_label_tr, marker_function_label_tr, AppAction,
@@ -348,128 +348,6 @@ pub fn show_grid_area(
         state.editing_side = eside;
         state.editing_cell = Some((er, ec, init));
         state.editing_pristine = true;
-    }
-
-    // Inline `Fonksiyon ▾` quick-select popup
-    let fn_popup_id = ui.id().with("line_fn_quick_popup");
-    if let Some((p_elem, p_side_u8, p_row, p_rect)) =
-        ui.ctx().data(|d| d.get_temp::<(usize, u8, usize, Rect)>(fn_popup_id))
-    {
-        let p_side = if p_side_u8 == 0 {
-            LineSide::Left
-        } else {
-            LineSide::Right
-        };
-        let valid = doc
-            .elements
-            .get(p_elem)
-            .and_then(|e| e.lines(p_side).get(p_row))
-            .is_some();
-        if !valid || ui.input(|i| i.key_pressed(Key::Escape)) {
-            ui.ctx().data_mut(|d| d.remove::<(usize, u8, usize, Rect)>(fn_popup_id));
-        } else {
-            let mut chosen_fn: Option<LineFunction> = None;
-            let mut open_props = false;
-            let mut close_popup = false;
-            let area_resp = egui::Area::new(ui.id().with("line_fn_quick_popup_area"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(pos2(p_rect.left(), p_rect.bottom() + 2.0))
-                .show(ui.ctx(), |ui| {
-                    Frame::NONE
-                        .fill(colors::CARD_BG)
-                        .corner_radius(CornerRadius::same(4))
-                        .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
-                        .inner_margin(Margin::same(4))
-                        .show(ui, |ui| {
-                            ui.set_min_width(142.0);
-                            let cur_fn = doc
-                                .elements
-                                .get(p_elem)
-                                .and_then(|e| e.lines(p_side).get(p_row))
-                                .map(|l| l.function)
-                                .unwrap_or(LineFunction::None);
-                            for (func, lbl) in [
-                                (LineFunction::None, "(Yok)"),
-                                (LineFunction::Narrowing, "Reglan"),
-                                (LineFunction::Widening, "Artırma"),
-                                (LineFunction::BindOff, "Remayözleme"),
-                                (LineFunction::FadeOut, "Kenar düzeltimi"),
-                            ] {
-                                if ui.selectable_label(cur_fn == func, lbl).clicked() {
-                                    chosen_fn = Some(func);
-                                    close_popup = true;
-                                }
-                            }
-                            ui.separator();
-                            if ui.button("Çizgi özellikleri...").clicked() {
-                                open_props = true;
-                                close_popup = true;
-                            }
-                        });
-                })
-                .response;
-
-            if ui.input(|i| i.pointer.any_pressed())
-                && !area_resp.hovered()
-                && !ui.rect_contains_pointer(p_rect)
-            {
-                close_popup = true;
-            }
-
-            if let Some(new_fn) = chosen_fn {
-                undo.push("Çizgi fonksiyonu", doc);
-                let mut sync_mirror = false;
-                if let Some(el) = doc.elements.get_mut(p_elem) {
-                    if let Some(line) = el.lines_mut(p_side).get_mut(p_row) {
-                        line.function = new_fn;
-                        line.user_set_function = true;
-                        match new_fn {
-                            LineFunction::Narrowing | LineFunction::NarrowingMulti => {
-                                line.narrowing.get_or_insert_with(Default::default);
-                                line.ensure_child_slot(KanteChildSlot::Narrowing);
-                            }
-                            LineFunction::Widening => {
-                                line.widening.get_or_insert_with(Default::default);
-                                line.ensure_child_slot(KanteChildSlot::Widening);
-                            }
-                            LineFunction::BindOff => {
-                                line.binding_off.get_or_insert_with(Default::default);
-                                line.ensure_child_slot(KanteChildSlot::BindingOff);
-                            }
-                            LineFunction::FadeOut => {
-                                line.fade_out.get_or_insert_with(Default::default);
-                                line.ensure_child_slot(KanteChildSlot::FadeOut);
-                            }
-                            _ => {}
-                        }
-                        doc.dirty = true;
-                    }
-                    sync_mirror = p_side == LineSide::Left && el.mirrored;
-                }
-                if sync_mirror {
-                    sync_mirrored_right_lines(doc, p_elem);
-                }
-                auto_sync_closing_lines(doc);
-            }
-
-            if open_props {
-                let func_id = doc
-                    .elements
-                    .get(p_elem)
-                    .and_then(|e| e.lines(p_side).get(p_row))
-                    .map(|l| l.function.to_id())
-                    .unwrap_or(0);
-                state.select_single_row(p_row);
-                actions.push(AppAction::OpenLineProps {
-                    line_idx: p_row,
-                    initial_tab: line_function_default_tab(func_id),
-                });
-            }
-
-            if close_popup {
-                ui.ctx().data_mut(|d| d.remove::<(usize, u8, usize, Rect)>(fn_popup_id));
-            }
-        }
     }
 }
 
@@ -1383,42 +1261,6 @@ fn show_lines_grid_for_side(
                                     Stroke::new(1.0_f32, pill_border),
                                     egui::StrokeKind::Inside,
                                 );
-                                if !read_only_mirrored && !is_base_row {
-                                    let drop_w = (17.0 * metrics.font_scale).min(inner_r.width() * 0.25);
-                                    let drop_r = Rect::from_min_max(
-                                        pos2(inner_r.right() - drop_w, inner_r.top()),
-                                        inner_r.max,
-                                    );
-                                    if ui.rect_contains_pointer(drop_r) {
-                                        painter.rect_filled(
-                                            drop_r,
-                                            CornerRadius {
-                                                nw: 0,
-                                                sw: 0,
-                                                ne: pill_cr.ne,
-                                                se: pill_cr.se,
-                                            },
-                                            colors::WIN_BLUE_FILL,
-                                        );
-                                    }
-                                    painter.line_segment(
-                                        [
-                                            pos2(drop_r.left(), inner_r.top() + 3.0),
-                                            pos2(drop_r.left(), inner_r.bottom() - 3.0),
-                                        ],
-                                        Stroke::new(0.8_f32, pill_border),
-                                    );
-                                    let dc = drop_r.center();
-                                    painter.add(egui::Shape::convex_polygon(
-                                        vec![
-                                            pos2(dc.x - 3.2, dc.y - 1.5),
-                                            pos2(dc.x + 3.2, dc.y - 1.5),
-                                            pos2(dc.x, dc.y + 2.5),
-                                        ],
-                                        colors::TEXT_SECONDARY,
-                                        Stroke::NONE,
-                                    ));
-                                }
                             } else {
                                 painter.rect_filled(cell_r, CornerRadius::ZERO, cell_bg);
                                 painter.rect_stroke(
@@ -1514,19 +1356,10 @@ fn show_lines_grid_for_side(
                                 };
                                 if col == LineCol::Function {
                                     if !text.is_empty() {
-                                        let label_r = if !read_only_mirrored && !is_base_row {
-                                            let drop_w = (17.0 * metrics.font_scale).min(cell_r.width() * 0.24);
-                                            Rect::from_min_max(
-                                                cell_r.min,
-                                                pos2((cell_r.right() - drop_w).max(cell_r.left() + 8.0), cell_r.bottom()),
-                                            )
-                                        } else {
-                                            cell_r
-                                        };
                                         painter
-                                            .with_clip_rect(label_r.shrink(3.0))
+                                            .with_clip_rect(cell_r.shrink(3.0))
                                             .text(
-                                                label_r.center(),
+                                                cell_r.center(),
                                                 Align2::CENTER_CENTER,
                                                 text,
                                                 font,
@@ -1595,20 +1428,10 @@ fn show_lines_grid_for_side(
                                         state.select_single_row(r);
                                         state.focused_cell = Some((r, vis_ci));
                                         if col == LineCol::Function && !read_only_mirrored {
-                                            let drop_w = (17.0 * metrics.font_scale).min(cell_r.width() * 0.25);
-                                            let in_drop = !is_base_row
-                                                && resp.interact_pointer_pos().is_some_and(|p| p.x >= cell_r.right() - drop_w - 2.0);
-                                            if in_drop {
-                                                let popup_id = ui.id().with("line_fn_quick_popup");
-                                                ui.ctx().data_mut(|d| {
-                                                    d.insert_temp(popup_id, (elem_idx, side as u8, r, cell_r));
-                                                });
-                                            } else {
-                                                actions.push(AppAction::OpenLineProps {
-                                                    line_idx: r,
-                                                    initial_tab: line_function_default_tab(func_id),
-                                                });
-                                            }
+                                            actions.push(AppAction::OpenLineProps {
+                                                line_idx: r,
+                                                initial_tab: line_function_default_tab(func_id),
+                                            });
                                         } else if editable {
                                             let init = format_line_cell(
                                                 line_snap,
@@ -1737,64 +1560,69 @@ fn show_lines_grid_for_side(
                                 };
                                 actions.push(AppAction::QuickStartTemel);
                             }
-                            if win32_button(
-                                ui,
-                                "+ Dikdörtgen Kalıp Taslağı",
-                                vec2(166.0 * metrics.font_scale, btn_h),
-                                true,
-                            )
-                            .clicked()
-                            {
-                                state.active_table_side = side;
-                                state.table_mode = if side == LineSide::Left {
-                                    TableMode::LeftLines
-                                } else {
-                                    TableMode::RightLines
-                                };
-                                actions.push(AppAction::QuickStartRectangle);
-                            }
                         });
                     } else if !read_only_mirrored {
                         let fy = grid_rect.top() + header_h + (row_count as f32) * row_h;
                         let footer_w = total_w.min(canvas_w);
-                        let footer_r = Rect::from_min_size(pos2(grid_rect.left(), fy), vec2(footer_w, footer_h));
+                        let half_w = (footer_w * 0.5).floor();
+                        let left_r = Rect::from_min_size(pos2(grid_rect.left(), fy), vec2(half_w, footer_h));
+                        let right_r = Rect::from_min_size(
+                            pos2(grid_rect.left() + half_w, fy),
+                            vec2((footer_w - half_w).max(1.0), footer_h),
+                        );
+
                         let f_resp = ui.interact(
-                            footer_r,
+                            left_r,
                             ui.id().with(("lines_add_footer", elem_idx, side as u8)),
                             Sense::click(),
                         );
-                        let f_bg = if f_resp.hovered() {
-                            colors::WIN_BLUE_HOVER
-                        } else {
-                            Color32::from_rgb(0xF8, 0xFA, 0xFC)
-                        };
-                        let f_txt_col = if f_resp.hovered() {
-                            colors::WIN_BLUE
-                        } else {
-                            colors::TEXT_SECONDARY
-                        };
-                        painter.rect_filled(footer_r, CornerRadius::ZERO, f_bg);
-                        painter.rect_stroke(
-                            footer_r,
-                            CornerRadius::ZERO,
-                            Stroke::new(0.8_f32, colors::BORDER_MID),
-                            egui::StrokeKind::Inside,
+                        let c_resp = ui.interact(
+                            right_r,
+                            ui.id().with(("lines_add_closing_footer", elem_idx, side as u8)),
+                            Sense::click(),
                         );
-                        painter.text(
-                            pos2(footer_r.left() + 10.0 * metrics.font_scale, footer_r.center().y),
-                            Align2::LEFT_CENTER,
-                            "+ Satır Ekle",
-                            bold_font(metrics.footer_font_sz),
-                            f_txt_col,
-                        );
-                        if f_resp.clicked() {
+
+                        for (btn_r, resp, lbl) in [
+                            (left_r, &f_resp, "+ Satır Ekle"),
+                            (right_r, &c_resp, "+ Bitiş Çizgisi Ekle"),
+                        ] {
+                            let bg = if resp.hovered() {
+                                colors::WIN_BLUE_HOVER
+                            } else {
+                                Color32::from_rgb(0xF8, 0xFA, 0xFC)
+                            };
+                            let txt_col = if resp.hovered() {
+                                colors::WIN_BLUE
+                            } else {
+                                colors::TEXT_SECONDARY
+                            };
+                            painter.rect_filled(btn_r, CornerRadius::ZERO, bg);
+                            painter.rect_stroke(
+                                btn_r,
+                                CornerRadius::ZERO,
+                                Stroke::new(0.8_f32, colors::BORDER_MID),
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.text(
+                                btn_r.center(),
+                                Align2::CENTER_CENTER,
+                                lbl,
+                                bold_font(metrics.footer_font_sz),
+                                txt_col,
+                            );
+                        }
+                        if f_resp.clicked() || c_resp.clicked() {
                             state.active_table_side = side;
                             state.table_mode = if side == LineSide::Left {
                                 TableMode::LeftLines
                             } else {
                                 TableMode::RightLines
                             };
-                            actions.push(AppAction::AppendLine);
+                            if f_resp.clicked() {
+                                actions.push(AppAction::AppendLine);
+                            } else {
+                                actions.push(AppAction::AddClosingLine);
+                            }
                         }
                     }
 
@@ -2177,18 +2005,21 @@ fn show_markers_grid_for_side(
                                         .insert(egui::TextStyle::Body, regular_font(metrics.cell_font_sz));
                                     style.spacing.interact_size.y = (row_h - 3.0).max(18.0);
                                 }
-                                egui::ComboBox::from_id_salt(("marker_kind", elem_idx, side as u8, r))
+                                let kind_opts = [0, 1, 2, 3];
+                                let combo_resp = egui::ComboBox::from_id_salt(("marker_kind", elem_idx, side as u8, r))
                                     .width(w - 4.0)
                                     .selected_text(marker_function_label_tr(kind_id))
                                     .show_ui(&mut child_ui, |ui| {
-                                        for id in [0, 1, 2, 3] {
+                                        for &id in &kind_opts {
                                             ui.selectable_value(
                                                 &mut kind_id,
                                                 id,
                                                 marker_function_label_tr(id),
                                             );
                                         }
-                                    });
+                                    })
+                                    .response;
+                                cycle_combo_on_wheel(&child_ui, &combo_resp, &mut kind_id, &kind_opts);
                                 if kind_id != pt.punkt_art_tag_id {
                                     state.active_table_side = side;
                                     state.table_mode = if side == LineSide::Left {

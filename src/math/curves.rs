@@ -61,6 +61,10 @@ pub struct CurveGenParams {
     pub reverse_j: bool,
     /// Minimum vertical step height (`0` = disabled / `-`, `1..=9` = no step may have `|step_height| < min_step_height`).
     pub min_step_height: i32,
+    /// Curvature depth for `J` / `Reverse J` (`-1` = Yumuşak, `0` = Normal (Stoll default), `1` = Derin, `2` = Çok Derin).
+    pub j_depth: i32,
+    /// Optional normalized spline control points `(u, v)` in `(0, 1) x [0, 1]` (sorted by `u`).
+    pub control_points: Vec<(f64, f64)>,
 }
 
 /// Feasibility result for `min_step_height` (`Min May`) under strict `En Basamağı` (`step_x`) preservation.
@@ -215,6 +219,8 @@ impl Default for CurveGenParams {
             step_drive: CurveStepDrive::ByWidth,
             reverse_j: false,
             min_step_height: 0,
+            j_depth: 0,
+            control_points: Vec::new(),
         }
     }
 }
@@ -675,15 +681,162 @@ fn s_curve_norm(u: f64) -> f64 {
     ((p + 0.18) / 10.18).clamp(0.0, 1.0)
 }
 
+/// Monotone cubic Hermite spline (Fritsch-Carlson PCHIP) through `(0, 0)`, sorted
+/// `control_points` in `(0, 1) x [0, 1]`, and `(1, 1)`. Never overshoots or reverses.
+pub fn eval_pchip_norm(u_raw: f64, control_points: &[(f64, f64)]) -> f64 {
+    let u = u_raw.clamp(0.0, 1.0);
+    if control_points.is_empty() {
+        return u;
+    }
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(control_points.len() + 2);
+    pts.push((0.0, 0.0));
+    let mut prev_u = 0.0f64;
+    let mut prev_v = 0.0f64;
+    for &(cu, cv) in control_points {
+        let uu = cu.clamp(prev_u + 1e-4, 0.999);
+        let vv = cv.clamp(prev_v, 1.0);
+        if uu < 0.9995 {
+            pts.push((uu, vv));
+            prev_u = uu;
+            prev_v = vv;
+        }
+    }
+    pts.push((1.0, 1.0));
+
+    let n = pts.len();
+    let mut h = Vec::with_capacity(n - 1);
+    let mut delta = Vec::with_capacity(n - 1);
+    for i in 0..(n - 1) {
+        let hi = (pts[i + 1].0 - pts[i].0).max(1e-6);
+        let di = (pts[i + 1].1 - pts[i].1) / hi;
+        h.push(hi);
+        delta.push(di);
+    }
+
+    let mut d = vec![0.0f64; n];
+    if n == 2 {
+        d[0] = delta[0];
+        d[1] = delta[0];
+    } else {
+        for k in 1..(n - 1) {
+            if delta[k - 1] * delta[k] > 0.0 {
+                let w1 = 2.0 * h[k] + h[k - 1];
+                let w2 = h[k] + 2.0 * h[k - 1];
+                d[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k]);
+            }
+        }
+        // Endpoint slopes with monotonicity clamp
+        let mut d0 = ((2.0 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1]);
+        if d0 * delta[0] <= 0.0 {
+            d0 = 0.0;
+        } else if delta[0].abs() > 1e-9 && d0.abs() > 3.0 * delta[0].abs() {
+            d0 = 3.0 * delta[0];
+        }
+        d[0] = d0;
+
+        let m = n - 2;
+        let mut dn = ((2.0 * h[m] + h[m - 1]) * delta[m] - h[m] * delta[m - 1]) / (h[m] + h[m - 1]);
+        if dn * delta[m] <= 0.0 {
+            dn = 0.0;
+        } else if delta[m].abs() > 1e-9 && dn.abs() > 3.0 * delta[m].abs() {
+            dn = 3.0 * delta[m];
+        }
+        d[n - 1] = dn;
+    }
+
+    // Locate segment
+    let mut seg = n - 2;
+    for i in 0..(n - 1) {
+        if u <= pts[i + 1].0 {
+            seg = i;
+            break;
+        }
+    }
+    let t = ((u - pts[seg].0) / h[seg]).clamp(0.0, 1.0);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    (h00 * pts[seg].1 + h10 * h[seg] * d[seg] + h01 * pts[seg + 1].1 + h11 * h[seg] * d[seg + 1])
+        .clamp(0.0, 1.0)
+}
+
+/// Normalized `J`-curve `v(t)` for `t in [0, 1]`:
+/// - `-1` (`Yumuşak`): `(t^2 + 1.5*t) / 2.5`
+/// - `0` (`Normal`, exact Stoll `formaccess.dll`): `(t^2 + 0.6*t) / 1.6`
+/// - `1` (`Derin`, Bisiklet Yaka): `(t^3 + 0.25*t) / 1.25`
+/// - `2` (`Çok Derin`): `(t^4 + 0.12*t) / 1.12`
 #[inline]
-fn eval_norm_u_for_v(curve_form: CurveForm, reverse_j: bool, v_raw: f64) -> f64 {
+fn eval_j_norm(t_raw: f64, j_depth: i32) -> f64 {
+    let t = t_raw.clamp(0.0, 1.0);
+    match j_depth.clamp(-1, 2) {
+        -1 => (t * t + 1.5 * t) / 2.5,
+        1 => (t * t * t + 0.25 * t) / 1.25,
+        2 => (t * t * t * t + 0.12 * t) / 1.12,
+        _ => (t * t + 0.6 * t) / 1.6,
+    }
+}
+
+#[inline]
+fn eval_norm_u_for_v(
+    curve_form: CurveForm,
+    reverse_j: bool,
+    j_depth: i32,
+    control_points: &[(f64, f64)],
+    v_raw: f64,
+) -> f64 {
     let v = v_raw.clamp(0.0, 1.0);
+    if !control_points.is_empty() {
+        let mut lo = 0.0f64;
+        let mut hi = 1.0f64;
+        for _ in 0..26 {
+            let mid = 0.5 * (lo + hi);
+            if eval_pchip_norm(mid, control_points) < v {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return 0.5 * (lo + hi);
+    }
     if reverse_j {
-        return (1.3 - (0.09 + 1.6 * (1.0 - v)).sqrt()).clamp(0.0, 1.0);
+        if j_depth == 0 {
+            return (1.3 - (0.09 + 1.6 * (1.0 - v)).sqrt()).clamp(0.0, 1.0);
+        }
+        let target = 1.0 - v;
+        let mut lo = 0.0f64;
+        let mut hi = 1.0f64;
+        for _ in 0..26 {
+            let mid = 0.5 * (lo + hi);
+            if eval_j_norm(mid, j_depth) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return (1.0 - 0.5 * (lo + hi)).clamp(0.0, 1.0);
     }
     match curve_form {
         CurveForm::Line | CurveForm::Step | CurveForm::UserCurve => v,
-        CurveForm::JCurve => (-0.3 + (0.09 + 1.6 * v).sqrt()).clamp(0.0, 1.0),
+        CurveForm::JCurve => {
+            if j_depth == 0 {
+                (-0.3 + (0.09 + 1.6 * v).sqrt()).clamp(0.0, 1.0)
+            } else {
+                let mut lo = 0.0f64;
+                let mut hi = 1.0f64;
+                for _ in 0..26 {
+                    let mid = 0.5 * (lo + hi);
+                    if eval_j_norm(mid, j_depth) < v {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                0.5 * (lo + hi)
+            }
+        }
         CurveForm::SCurve => {
             let mut lo = 0.0f64;
             let mut hi = 1.0f64;
@@ -747,6 +900,8 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
         let mut pairs = calc_formula_y_driven(
             params.curve_form,
             params.reverse_j,
+            params.j_depth,
+            &params.control_points,
             dx,
             dy,
             eff_step_y,
@@ -780,16 +935,18 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
     let sx = if dx < 0 { -step_x_mag } else { step_x_mag };
 
     let eval_curve = |x: f64, eff_dx: f64, eff_dy: f64| -> f64 {
-        if params.reverse_j {
-            let u = eff_dx - x;
-            let k = eff_dy / (1.6 * eff_dx * eff_dx);
-            eff_dy - (u * u + 0.6 * eff_dx * u) * k
+        if !params.control_points.is_empty() {
+            let t = (x / eff_dx).clamp(0.0, 1.0);
+            eff_dy * eval_pchip_norm(t, &params.control_points)
+        } else if params.reverse_j {
+            let t = ((eff_dx - x) / eff_dx).clamp(0.0, 1.0);
+            eff_dy * (1.0 - eval_j_norm(t, params.j_depth))
         } else {
             match params.curve_form {
                 CurveForm::Line | CurveForm::Step | CurveForm::UserCurve => x * (eff_dy / eff_dx),
                 CurveForm::JCurve => {
-                    let k = eff_dy / (1.6 * eff_dx * eff_dx);
-                    (x * x + 0.6 * eff_dx * x) * k
+                    let t = (x / eff_dx).clamp(0.0, 1.0);
+                    eff_dy * eval_j_norm(t, params.j_depth)
                 }
                 CurveForm::SCurve => {
                     let u = x * (9.28 / eff_dx);
@@ -800,21 +957,20 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
         }
     };
 
+    let first_step_guard = params.reverse_j || params.curve_form != CurveForm::Step;
+    let base_pairs =
+        calc_formula_x_driven(dx, dy, sx, first_step_guard, params.parity_mode, &eval_curve);
+
     // Strict `En Basamağı` preservation with `Min May`:
-    // NEVER merge adjacent steps or alter `step_x`. If feasible, distribute the excess height
-    // (`total_dy - num_steps * eff_min`) via the selected formula and add `eff_min` to every step.
-    // If infeasible, fall back to unmerged formula generation (and UI surfaces `check_curve_feasibility` warning).
+    // Start from the unconstrained formula (`base_pairs`), and if any shaping step
+    // violates `Min May`, lift it by borrowing `q` (`1`, or `2` in even/single-system parity)
+    // from the nearest shaping neighbor with surplus (`|py_j| - q >= req_min_j`).
+    // This keeps the original curve's shape/belly intact while guaranteeing closure and parity.
     if params.min_step_height > 0 {
         let feas = check_curve_feasibility(params);
         if feas.feasible {
-            let pairs = calc_formula_x_driven_with_min_height(
-                dx,
-                dy,
-                sx,
-                params.min_step_height,
-                params.parity_mode,
-                eval_curve,
-            );
+            let mut pairs = base_pairs;
+            lift_pairs_to_min_height(&mut pairs, params.min_step_height, params.parity_mode);
             return compress_pairs_to_steps(
                 &pairs,
                 params.narrowing_width,
@@ -824,8 +980,7 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
         }
     }
 
-    let first_step_guard = params.reverse_j || params.curve_form != CurveForm::Step;
-    let pairs = calc_formula_x_driven(dx, dy, sx, first_step_guard, params.parity_mode, eval_curve);
+    let pairs = base_pairs;
     let mut steps = compress_pairs_to_steps(
         &pairs,
         params.narrowing_width,
@@ -860,94 +1015,124 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
     steps
 }
 
-/// Distribute `dy` across exact `sx` steps while guaranteeing EVERY shaping step has
-/// `|step_height| >= eff_min` (and respects `CourseParityMode`), without ever merging or altering `step_x`.
-/// Caller must ensure `check_curve_feasibility` is feasible.
-fn calc_formula_x_driven_with_min_height<F>(
-    dx: i32,
-    dy: i32,
-    sx: i32,
+/// Lift any shaping step (`px != 0`) below `Min May` by borrowing `q` courses from the nearest
+/// shaping neighbor that has surplus (`|py_j| - q >= req_min_j`), preserving total `(dx, dy)`,
+/// exact `En basamak` (`step_x`), `CourseParityMode`, and the overall curve profile.
+fn lift_pairs_to_min_height(
+    pairs: &mut [(i32, i32)],
     min_step_height: i32,
     parity_mode: CourseParityMode,
-    eval_y: F,
-) -> Vec<(i32, i32)>
-where
-    F: Fn(f64, f64, f64) -> f64,
-{
-    let abs_dx = dx.abs();
-    let abs_sx = sx.abs();
-    let num_full = abs_dx / abs_sx;
-    let rem_x = dx - sx * num_full;
-    let num_steps = num_full + if rem_x != 0 { 1 } else { 0 };
-    let sign_y = dy.signum();
-
-    if parity_mode == CourseParityMode::SingleSystemLeftOdd {
-        let first_min = if min_step_height % 2 == 0 {
-            min_step_height + 1
-        } else {
-            min_step_height
-        };
-        let sub_min = if min_step_height % 2 != 0 {
-            min_step_height + 1
-        } else {
-            min_step_height
-        };
-        let trailing = if dy % 2 == 0 { 1 } else { 0 };
-        let target_last = dy - sign_y * trailing;
-        let base_total = sign_y * (first_min + (num_steps - 1).max(0) * sub_min);
-        let excess_dy = target_last - base_total;
-
-        let mut pairs = if excess_dy == 0 {
-            let mut p = Vec::with_capacity(num_steps as usize + 1);
-            for _ in 0..num_full {
-                p.push((sx, 0));
-            }
-            if rem_x != 0 {
-                p.push((rem_x, 0));
-            }
-            p
-        } else {
-            calc_formula_x_driven(dx, excess_dy, sx, false, CourseParityMode::EvenCourses, eval_y)
-        };
-
-        for (idx, pair) in pairs.iter_mut().enumerate() {
-            let add = if idx == 0 { first_min } else { sub_min };
-            pair.1 += sign_y * add;
-        }
-        if trailing != 0 {
-            pairs.push((0, sign_y));
-        }
-        return pairs;
+) {
+    if min_step_height <= 0 || pairs.is_empty() {
+        return;
     }
+    let total_dy: i32 = pairs.iter().map(|&(_, y)| y).sum();
+    if total_dy == 0 {
+        return;
+    }
+    let sign_y = total_dy.signum();
 
-    let even_mode = matches!(
-        parity_mode,
-        CourseParityMode::EvenCourses | CourseParityMode::SingleSystemRightEven
-    );
-    let eff_min = if even_mode && min_step_height % 2 != 0 {
-        min_step_height + 1
-    } else {
-        min_step_height
-    };
-    let excess_dy = dy - sign_y * (num_steps * eff_min);
-
-    let mut pairs = if excess_dy == 0 {
-        let mut p = Vec::with_capacity(num_steps as usize);
-        for _ in 0..num_full {
-            p.push((sx, 0));
+    let (first_min, sub_min, quantum) = match parity_mode {
+        CourseParityMode::SingleSystemLeftOdd => {
+            let fm = if min_step_height % 2 == 0 {
+                min_step_height + 1
+            } else {
+                min_step_height
+            };
+            let sm = if min_step_height % 2 != 0 {
+                min_step_height + 1
+            } else {
+                min_step_height
+            };
+            (fm, sm, 2)
         }
-        if rem_x != 0 {
-            p.push((rem_x, 0));
+        CourseParityMode::EvenCourses | CourseParityMode::SingleSystemRightEven => {
+            let em = if min_step_height % 2 != 0 {
+                min_step_height + 1
+            } else {
+                min_step_height
+            };
+            (em, em, 2)
         }
-        p
-    } else {
-        calc_formula_x_driven(dx, excess_dy, sx, false, parity_mode, eval_y)
+        CourseParityMode::Any => (min_step_height, min_step_height, 1),
     };
 
-    for pair in &mut pairs {
-        pair.1 += sign_y * eff_min;
+    let shaping_indices: Vec<usize> = pairs
+        .iter()
+        .enumerate()
+        .filter(|&(_, &(px, _))| px != 0)
+        .map(|(idx, _)| idx)
+        .collect();
+    if shaping_indices.is_empty() {
+        return;
     }
-    pairs
+
+    let req_min_at_pos = |pos: usize| -> i32 {
+        if pos == 0 {
+            first_min
+        } else {
+            sub_min
+        }
+    };
+
+    for pos_i in 0..shaping_indices.len() {
+        let idx_i = shaping_indices[pos_i];
+        let req_i = req_min_at_pos(pos_i);
+        while pairs[idx_i].1.abs() < req_i {
+            // Two-tier nearest-neighbor search:
+            // Tier 1: prefer the nearest donor with `surplus >= 2 * quantum` so it stays
+            //         strictly above `req_min` instead of flattening an adjacent step into
+            //         a long run of `Min May` steps (e.g. borrowing 1 from a `3` instead of
+            //         turning a neighboring `2` into `1`).
+            // Tier 2: fall back to any nearest donor with `surplus >= quantum`.
+            let max_dist = shaping_indices.len();
+            let mut best_donor: Option<usize> = None;
+            for min_surplus in [2 * quantum, quantum] {
+                for dist in 1..max_dist {
+                    let mut candidates = [None, None];
+                    if pos_i >= dist {
+                        let p_left = pos_i - dist;
+                        let idx_l = shaping_indices[p_left];
+                        let surplus_l = pairs[idx_l].1.abs() - req_min_at_pos(p_left);
+                        if surplus_l >= min_surplus {
+                            candidates[0] = Some((idx_l, surplus_l));
+                        }
+                    }
+                    if pos_i + dist < shaping_indices.len() {
+                        let p_right = pos_i + dist;
+                        let idx_r = shaping_indices[p_right];
+                        let surplus_r = pairs[idx_r].1.abs() - req_min_at_pos(p_right);
+                        if surplus_r >= min_surplus {
+                            candidates[1] = Some((idx_r, surplus_r));
+                        }
+                    }
+                    match (candidates[0], candidates[1]) {
+                        (Some((il, sl)), Some((ir, sr))) => {
+                            best_donor = Some(if sl >= sr { il } else { ir });
+                            break;
+                        }
+                        (Some((il, _)), None) => {
+                            best_donor = Some(il);
+                            break;
+                        }
+                        (None, Some((ir, _))) => {
+                            best_donor = Some(ir);
+                            break;
+                        }
+                        (None, None) => {}
+                    }
+                }
+                if best_donor.is_some() {
+                    break;
+                }
+            }
+            let Some(donor_idx) = best_donor else {
+                break;
+            };
+            pairs[idx_i].1 += sign_y * quantum;
+            pairs[donor_idx].1 -= sign_y * quantum;
+        }
+    }
 }
 
 /// Shared X-driven stepping loop matching `formaccess.dll` (`CalcFormula_Line`, `_J`, `_S`, `_RevJ`),
@@ -1119,6 +1304,8 @@ where
 fn calc_formula_y_driven(
     curve_form: CurveForm,
     reverse_j: bool,
+    j_depth: i32,
+    control_points: &[(f64, f64)],
     dx: i32,
     dy: i32,
     step_y: i32,
@@ -1155,7 +1342,10 @@ fn calc_formula_y_driven(
                 dx
             } else {
                 let v = (y_i as f64) / (target_last_shaping as f64);
-                stoll_round((dx as f64) * eval_norm_u_for_v(curve_form, reverse_j, v))
+                stoll_round(
+                    (dx as f64)
+                        * eval_norm_u_for_v(curve_form, reverse_j, j_depth, control_points, v),
+                )
             };
             let mut delta_x = x_i - cur_x;
             if dx >= 0 && delta_x < 0 {
@@ -1201,7 +1391,9 @@ fn calc_formula_y_driven(
             dx
         } else {
             let v = (y_i as f64) / (dy as f64);
-            stoll_round((dx as f64) * eval_norm_u_for_v(curve_form, reverse_j, v))
+            stoll_round(
+                (dx as f64) * eval_norm_u_for_v(curve_form, reverse_j, j_depth, control_points, v),
+            )
         };
         let mut delta_x = x_i - cur_x;
         if dx >= 0 && delta_x < 0 {
@@ -1435,27 +1627,27 @@ pub fn detect_curve_formula_from_steps(
     }
     let mode_dx = dx_counts
         .into_iter()
-        .max_by_key(|&(k, cnt)| (cnt, -(k as isize)))
+        .max_by_key(|&(k, cnt)| (cnt, k))
         .map(|(k, _)| k)
         .unwrap_or(1);
     let mode_dy = dy_counts
         .into_iter()
-        .max_by_key(|&(k, cnt)| (cnt, -(k as isize)))
+        .max_by_key(|&(k, cnt)| (cnt, k))
         .map(|(k, _)| k)
         .unwrap_or(1);
 
     let mut sx_cands = Vec::new();
+    push_uniq(&mut sx_cands, mode_dx);
     if let Some(&(dx0, _)) = deltas.iter().find(|&&(dx, _)| dx != 0) {
         push_uniq(&mut sx_cands, dx0.abs());
     }
-    push_uniq(&mut sx_cands, mode_dx);
     push_uniq(&mut sx_cands, 1);
 
     let mut sy_cands = Vec::new();
+    push_uniq(&mut sy_cands, mode_dy);
     if let Some(&(_, dy0)) = deltas.iter().find(|&&(_, dy)| dy != 0) {
         push_uniq(&mut sy_cands, dy0.abs());
     }
-    push_uniq(&mut sy_cands, mode_dy);
     push_uniq(&mut sy_cands, 1);
     push_uniq(&mut sy_cands, 2);
 
@@ -1608,6 +1800,8 @@ pub fn detect_curve_formula_from_steps(
                                 step_drive: drive,
                                 reverse_j: rev_j,
                                 min_step_height: mh,
+                                j_depth: 0,
+                                control_points: Vec::new(),
                             });
                             let cand_deltas = expand_curve_steps(&cand_steps);
                             if cand_deltas == deltas {
@@ -1658,6 +1852,8 @@ pub fn detect_curve_formula_from_steps(
                         step_drive: drive,
                         reverse_j: rev_j,
                         min_step_height: mh,
+                        j_depth: 0,
+                        control_points: Vec::new(),
                     });
                     let cand_deltas = expand_curve_steps(&cand_steps);
                     if cand_deltas.len() == deltas.len()

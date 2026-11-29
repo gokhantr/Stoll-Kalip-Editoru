@@ -237,11 +237,31 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                 return;
             }
             let (nw, ww, fw) = crate::math::curves::extract_curve_module_widths(line);
-            let detected = crate::math::curves::detect_curve_formula_from_steps(
-                curve,
-                side,
-                line.single_system_curve,
-            );
+            let meta_match = line
+                .curve_meta
+                .as_ref()
+                .filter(|m| crate::model::compute_curve_steps_hash(&curve.steps) == m.steps_hash)
+                .map(|m| crate::math::curves::DetectedCurveFormula {
+                    form: m.form,
+                    reverse_j: m.reverse_j,
+                    step_drive: if m.drive_by_height {
+                        crate::math::curves::CurveStepDrive::ByHeight
+                    } else {
+                        crate::math::curves::CurveStepDrive::ByWidth
+                    },
+                    step_x_mag: m.step_x_mag,
+                    step_y_mag: m.step_y_mag,
+                    even_courses: m.even_courses,
+                    single_system: m.single_system,
+                    min_step_height: m.min_step_height,
+                });
+            let detected = meta_match.or_else(|| {
+                crate::math::curves::detect_curve_formula_from_steps(
+                    curve,
+                    side,
+                    line.single_system_curve,
+                )
+            });
             let (new_steps, save_form_id) = if let Some(det) = detected {
                 let parity_mode = if det.single_system || line.single_system_curve {
                     match side {
@@ -277,12 +297,26 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                         step_drive: det.step_drive,
                         reverse_j: det.reverse_j,
                         min_step_height: det.min_step_height,
+                        j_depth: line.curve_meta.as_ref().map(|m| m.j_depth).unwrap_or(0),
+                        control_points: line
+                            .curve_meta
+                            .as_ref()
+                            .map(|m| m.control_points.clone())
+                            .unwrap_or_default(),
                     },
                 );
+                let j_depth = line.curve_meta.as_ref().map(|m| m.j_depth).unwrap_or(0);
+                let has_ctrl = line
+                    .curve_meta
+                    .as_ref()
+                    .map(|m| !m.control_points.is_empty())
+                    .unwrap_or(false);
                 let is_custom = det.reverse_j
                     || det.even_courses
                     || det.single_system
                     || det.min_step_height > 0
+                    || j_depth != 0
+                    || has_ctrl
                     || det.step_drive == crate::math::curves::CurveStepDrive::ByHeight
                     || det.step_x_mag != 1;
                 let fid = if is_custom {
@@ -304,6 +338,10 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                     s.index = (i + 1) as i32;
                     s.tag_id = s.index;
                     s.raw.original_header = Some(format!("[KurvenLinie] = {}", s.index));
+                }
+                let new_hash = crate::model::compute_curve_steps_hash(&c.steps);
+                if let Some(ref mut meta) = line.curve_meta {
+                    meta.steps_hash = new_hash;
                 }
             }
             // Stoll zeroes step fields when [Kurve] is active

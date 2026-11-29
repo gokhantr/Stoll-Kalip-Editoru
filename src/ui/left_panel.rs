@@ -11,8 +11,8 @@ use stoll_kalip_editoru::model::{
 
 use crate::ui::menu_toolbar::paint_shape_thumbnail;
 use crate::ui::theme::{
-    bold_font, colors, regular_font, studio_card_frame, win32_button, win32_checkbox,
-    win32_combo_scope, win32_input_frame, win32_numeric_text_edit, win32_radio,
+    bold_font, colors, cycle_combo_on_wheel, regular_font, studio_card_frame, win32_button,
+    win32_checkbox, win32_combo_scope, win32_input_frame, win32_numeric_text_edit, win32_radio,
 };
 use crate::ui::{
     element_art_label_tr, AppAction, TableMode, UiState, SECONDARY_ELEMENT_TYPES,
@@ -294,7 +294,6 @@ pub fn show_elements_strip(
                 let hdr = doc.header.clone();
                 let (dist_from_top_rows, dist_from_top_mm) =
                     element_distance_from_top(doc, elem_idx);
-                let mut pending_start_width: Option<f64> = None;
                 let mut pending_offset_x: Option<f64> = None;
                 let mut pending_offset_x_base: Option<f64> = None;
                 let mut pending_y_bottom: Option<f64> = None;
@@ -309,18 +308,17 @@ pub fn show_elements_strip(
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 8.0;
 
-                        // ── Row A: Tür | Ad | Başlama eni | (Primary: Yarım şekil mesafesi) ──
+                        // ── Row A: Tür | Ad | (Primary: Yarım şekil mesafesi) ──
                         let row_avail = ui.available_width();
                         let compact_row = !is_secondary && row_avail < 525.0;
                         let tur_w = if compact_row { 96.0 } else { 110.0 };
                         let name_w = if is_secondary {
-                            (row_avail - 290.0).clamp(72.0, 150.0)
+                            (row_avail - 200.0).clamp(72.0, 180.0)
                         } else if compact_row {
-                            62.0
-                        } else {
                             82.0
+                        } else {
+                            110.0
                         };
-                        let sw_w = if compact_row { 40.0 } else { 46.0 };
 
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(if compact_row { 4.0 } else { 6.0 }, 4.0);
@@ -341,7 +339,7 @@ pub fn show_elements_strip(
                                 });
                             } else {
                                 let mut art_id = el.art_tag_id;
-                                win32_combo_scope(ui, |ui| {
+                                let combo_resp = win32_combo_scope(ui, |ui| {
                                     egui::ComboBox::from_id_salt("studio_elem_tur_secondary")
                                         .width(tur_w)
                                         .selected_text(cur_lbl)
@@ -349,8 +347,12 @@ pub fn show_elements_strip(
                                             for &(id, lbl) in SECONDARY_ELEMENT_TYPES {
                                                 ui.selectable_value(&mut art_id, id, lbl);
                                             }
-                                        });
+                                        })
+                                        .response
                                 });
+                                let art_ids: Vec<i32> =
+                                    SECONDARY_ELEMENT_TYPES.iter().map(|&(id, _)| id).collect();
+                                cycle_combo_on_wheel(ui, &combo_resp, &mut art_id, &art_ids);
                                 if art_id != el.art_tag_id {
                                     pending_art_tag = Some(art_id);
                                 }
@@ -399,40 +401,6 @@ pub fn show_elements_strip(
                                 }
                             }
 
-                            ui.label(
-                                egui::RichText::new("Başlama eni:")
-                                    .font(regular_font(10.5))
-                                    .color(colors::TEXT_SECONDARY),
-                            );
-                            let sw_disp = if is_mm_mode {
-                                format!("{:.1}", el.start_width)
-                            } else {
-                                format!("{:.0}", el.start_width)
-                            };
-                            let sw_enabled = !matches!(
-                                el.element_type(),
-                                ElementType::Neckline
-                                    | ElementType::Armhole
-                                    | ElementType::Opening
-                                    | ElementType::Hole
-                            );
-                            if let Some(txt) = win32_numeric_text_edit(
-                                ui,
-                                ("studio_start_width", elem_idx),
-                                sw_disp,
-                                sw_w,
-                                sw_enabled,
-                            ) {
-                                if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                                    if v.is_finite() {
-                                        let clamped = v.max(0.0);
-                                        if (clamped - el.start_width).abs() > 1e-6 {
-                                            pending_start_width = Some(clamped);
-                                        }
-                                    }
-                                }
-                            }
-
                             if !is_secondary {
                                 ui.label(
                                     egui::RichText::new("Yarım şekil mesafesi:")
@@ -440,16 +408,90 @@ pub fn show_elements_strip(
                                         .color(colors::TEXT_SECONDARY),
                                 );
                                 let mut dh = el.distance_halves;
-                                win32_combo_scope(ui, |ui| {
-                                    egui::ComboBox::from_id_salt("studio_yarim_sekil_mesafe")
-                                        .width(42.0)
-                                        .selected_text(dh.to_string())
-                                        .show_ui(ui, |ui| {
-                                            for v in [0, 1, 2, 4, 6, 8, 10, 12, 16, 20] {
-                                                ui.selectable_value(&mut dh, v, v.to_string());
+                                let dh_opts = [0, 1, 2, 4, 6, 8, 10, 12, 16, 20];
+                                let popup_id = ui.make_persistent_id(("studio_yarim_sekil_popup", elem_idx));
+                                let mem_id = ui.make_persistent_id(("studio_yarim_sekil_buf", elem_idx));
+                                let mut buf: String = ui
+                                    .ctx()
+                                    .data_mut(|d| d.get_temp::<String>(mem_id))
+                                    .unwrap_or_else(|| dh.to_string());
+                                let frame_resp = win32_input_frame(true).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.horizontal(|ui| {
+                                        let te_id = ui.id().with(("studio_yarim_sekil_te", elem_idx));
+                                        let had_focus = ui.ctx().memory(|m| m.has_focus(te_id));
+                                        let enter_before =
+                                            had_focus && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let te_out = egui::TextEdit::singleline(&mut buf)
+                                            .id(te_id)
+                                            .font(regular_font(10.5))
+                                            .horizontal_align(Align::RIGHT)
+                                            .frame(false)
+                                            .desired_width(34.0)
+                                            .show(ui);
+                                        let te_resp = te_out.response;
+                                        if te_resp.gained_focus() {
+                                            let mut st = te_out.state;
+                                            let len = buf.chars().count();
+                                            st.cursor.set_char_range(Some(
+                                                egui::text::CCursorRange::two(
+                                                    egui::text::CCursor::new(0),
+                                                    egui::text::CCursor::new(len),
+                                                ),
+                                            ));
+                                            st.store(ui.ctx(), te_resp.id);
+                                        }
+                                        let esc = te_resp.has_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                        if esc {
+                                            ui.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                            te_resp.surrender_focus();
+                                        } else if enter_before || te_resp.lost_focus() {
+                                            if let Ok(v) = buf.trim().parse::<i32>() {
+                                                dh = v.clamp(0, 99);
                                             }
-                                        });
+                                            ui.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                            if enter_before {
+                                                te_resp.surrender_focus();
+                                            }
+                                        } else if te_resp.has_focus() {
+                                            ui.ctx().data_mut(|d| d.insert_temp(mem_id, buf));
+                                        } else {
+                                            ui.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                        }
+
+                                        let arrow_btn = ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new("▾")
+                                                    .font(regular_font(9.5))
+                                                    .color(colors::TEXT_BLACK),
+                                            )
+                                            .fill(Color32::from_rgb(0xF1, 0xF5, 0xF9))
+                                            .stroke(Stroke::new(0.5_f32, colors::BORDER_MID))
+                                            .corner_radius(CornerRadius::ZERO)
+                                            .min_size(vec2(16.0, 16.0)),
+                                        );
+                                        if arrow_btn.clicked() {
+                                            ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                        }
+                                    });
                                 });
+                                cycle_combo_on_wheel(ui, &frame_resp.response, &mut dh, &dh_opts);
+                                egui::popup_below_widget(
+                                    ui,
+                                    popup_id,
+                                    &frame_resp.response,
+                                    egui::PopupCloseBehavior::CloseOnClick,
+                                    |ui| {
+                                        ui.set_min_width(52.0);
+                                        for &v in &dh_opts {
+                                            if ui.selectable_label(dh == v, v.to_string()).clicked() {
+                                                dh = v;
+                                                ui.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                            }
+                                        }
+                                    },
+                                );
                                 if dh != el.distance_halves {
                                     pending_dist_halves = Some(dh);
                                 }
@@ -733,13 +775,6 @@ pub fn show_elements_strip(
                     }
                 }
 
-                if let Some(v) = pending_start_width {
-                    undo.push("Başlama eni", doc);
-                    if let Some(el) = doc.elements.get_mut(elem_idx) {
-                        el.start_width = v.max(0.0);
-                        doc.dirty = true;
-                    }
-                }
                 if let Some(v) = pending_offset_x {
                     undo.push("Orta eksen", doc);
                     if let Some(el) = doc.elements.get_mut(elem_idx) {

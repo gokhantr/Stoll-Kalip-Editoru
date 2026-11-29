@@ -13,7 +13,7 @@ use stoll_kalip_editoru::model::{
     ElementType, FormDocument, LineSegment, LineSide, UndoStack, YReferenceLine,
 };
 
-use crate::ui::theme::{bold_font, regular_font};
+use crate::ui::theme::{bold_font, colors, regular_font};
 use crate::ui::{
     line_function_default_tab, line_function_grid_label_tr, CurveEditorRequest, LinePropsRequest,
     TableMode, UiState,
@@ -67,6 +67,49 @@ struct HoverTarget {
     kind: HandleKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Resolves orthogonal axis lock during vertex or element dragging:
+/// - Default (`!free_2d`): locks to `Horizontal` or `Vertical` once pointer moves >= 5 px
+///   from drag start (resets if returned within 3 px so the user can re-pick without releasing).
+/// - Holding `Shift` (`free_2d == true`) unlocks free 2D movement.
+fn resolve_axis_locked_delta(
+    delta_px: egui::Vec2,
+    locked_axis: &mut Option<DragAxis>,
+    free_2d: bool,
+) -> (egui::Vec2, &'static str) {
+    if free_2d {
+        *locked_axis = None;
+        return (delta_px, " [Serbest]");
+    }
+    let ax = delta_px.x.abs();
+    let ay = delta_px.y.abs();
+    if ax.max(ay) < 3.0 {
+        *locked_axis = None;
+    } else if locked_axis.is_none() && ax.max(ay) >= 5.0 {
+        *locked_axis = Some(if ax >= ay {
+            DragAxis::Horizontal
+        } else {
+            DragAxis::Vertical
+        });
+    }
+    let active = locked_axis.unwrap_or_else(|| {
+        if ax >= ay {
+            DragAxis::Horizontal
+        } else {
+            DragAxis::Vertical
+        }
+    });
+    match active {
+        DragAxis::Horizontal => (egui::vec2(delta_px.x, 0.0), " [Yatay Kilit]"),
+        DragAxis::Vertical => (egui::vec2(0.0, delta_px.y), " [Dikey Kilit]"),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct DragState {
     elem_idx: usize,
@@ -74,6 +117,21 @@ struct DragState {
     line_idx: usize,
     orig_line: LineSegment,
     start_pointer_pos: Pos2,
+    locked_axis: Option<DragAxis>,
+    undo_pushed: bool,
+}
+
+#[derive(Debug, Clone)]
+struct MovingElemState {
+    elem_idx: usize,
+    side_sign: i32,
+    dragging: bool,
+    start_pointer_pos: Pos2,
+    locked_axis: Option<DragAxis>,
+    orig_offset_x_st: f64,
+    orig_offset_x_mm: f64,
+    orig_offset_y_rows: f64,
+    orig_offset_y_mm: f64,
     undo_pushed: bool,
 }
 
@@ -90,6 +148,8 @@ pub struct CadCanvasState {
     pub show_mirror_axis: bool,
     hovered_target: Option<HoverTarget>,
     drag_state: Option<DragState>,
+    moving_elem: Option<MovingElemState>,
+    context_target_elem: Option<(usize, i32)>,
     measure_world: Option<((f64, f64), (f64, f64))>,
     dragging_measure_end: Option<usize>,
     crosshair_world: Option<(f64, f64)>,
@@ -107,6 +167,8 @@ impl Default for CadCanvasState {
             show_mirror_axis: true,
             hovered_target: None,
             drag_state: None,
+            moving_elem: None,
+            context_target_elem: None,
             measure_world: None,
             dragging_measure_end: None,
             crosshair_world: None,
@@ -127,6 +189,7 @@ impl CadCanvasState {
 
     pub fn clear_drag(&mut self) {
         self.drag_state = None;
+        self.moving_elem = None;
         self.hovered_target = None;
         self.dragging_measure_end = None;
         self.dragging_crosshair = false;
@@ -288,7 +351,8 @@ impl CadCanvasState {
         }
 
         // ── 2. Pre-project segments once + Hit-Testing for Vertex Handles, Midpoints, and Edges ──
-        let modal_open = state.any_modal_open();
+        let modal_open = state.any_modal_open_except_curve();
+        let read_only_measure = state.curve_editor_req.is_some();
         let projected_elems: Vec<(Vec<Vec<Pos2>>, Vec<Vec<Pos2>>)> = geom
             .elements
             .iter()
@@ -407,6 +471,48 @@ impl CadCanvasState {
             self.crosshair_world = None;
             self.dragging_crosshair = false;
             self.drag_state = None;
+            self.moving_elem = None;
+        }
+        if let Some(ref mv) = self.moving_elem {
+            if mv.elem_idx == 0 || mv.elem_idx >= doc.elements.len() {
+                self.moving_elem = None;
+            }
+        }
+
+        if !modal_open && response.secondary_clicked() {
+            self.context_target_elem = response.interact_pointer_pos().and_then(|p| {
+                let (wx_mm, wy_mm) = screen_to_world_mm(p);
+                let mut found: Option<usize> = None;
+                for (ei, eg) in geom.elements.iter().enumerate().skip(1) {
+                    if eg.hidden {
+                        continue;
+                    }
+                    if build_element_polygons_mm(eg, false)
+                        .into_iter()
+                        .any(|poly| poly.len() >= 3 && point_in_poly_mm(wx_mm, wy_mm, &poly))
+                    {
+                        found = Some(ei);
+                        break;
+                    }
+                }
+                if found.is_none() {
+                    if let Some(t) = self.hovered_target {
+                        if t.elem_idx >= 1 {
+                            found = Some(t.elem_idx);
+                        }
+                    }
+                }
+                found.map(|ei| {
+                    let el = &doc.elements[ei];
+                    let base_x_mm = if doc.header.input_format == stoll_kalip_editoru::model::InputFormat::Mm {
+                        el.offset_x_mm_base
+                    } else {
+                        stoll_kalip_editoru::math::stitches_to_mm(el.offset_x_stitches_base.round() as i32, &doc.header)
+                    };
+                    let sign = if el.mirrored && wx_mm < base_x_mm { -1 } else { 1 };
+                    (ei, sign)
+                })
+            });
         }
 
         // Check hover over crosshair center handle or measure ruler endpoints
@@ -464,6 +570,21 @@ impl CadCanvasState {
                     self.dragging_measure_end = Some(1);
                 }
             } else if let Some(p0) = press_pos {
+                // Priority 0: Active Eleman Taşı mode
+                if let Some(ref mut mv) = self.moving_elem {
+                    if let Some(el) = doc.elements.get(mv.elem_idx) {
+                        mv.dragging = true;
+                        mv.start_pointer_pos = p0;
+                        mv.locked_axis = None;
+                        mv.orig_offset_x_st = el.offset_x_stitches;
+                        mv.orig_offset_x_mm = el.offset_x_mm;
+                        mv.orig_offset_y_rows = el.offset_y_rows;
+                        mv.orig_offset_y_mm = el.offset_y_mm;
+                        mv.undo_pushed = false;
+                        state.selected_elem = mv.elem_idx;
+                        state.editing_cell = None;
+                    }
+                } else {
                 // Priority 1: Drag crosshair center handle
                 if let Some((cx, cy)) = self.crosshair_world {
                     if p0.distance(world_to_screen(cx, cy)) <= 12.0 {
@@ -482,8 +603,8 @@ impl CadCanvasState {
                         }
                     }
                 }
-                // Priority 3: Vertex / midpoint handle drag
-                if !self.dragging_crosshair && self.dragging_measure_end.is_none() {
+                // Priority 3: Vertex / midpoint handle drag (disabled while Curve Editor is open)
+                if !read_only_measure && !self.dragging_crosshair && self.dragging_measure_end.is_none() {
                     if let Some(target) = self.hovered_target {
                         if matches!(target.kind, HandleKind::VertexEnd | HandleKind::Midpoint) {
                             let is_mirrored = doc
@@ -507,6 +628,7 @@ impl CadCanvasState {
                                     line_idx: target.line_idx,
                                     orig_line: line.clone(),
                                     start_pointer_pos: p0,
+                                    locked_axis: None,
                                     undo_pushed: false,
                                 });
                                 state.selected_elem = target.elem_idx;
@@ -522,13 +644,95 @@ impl CadCanvasState {
                         }
                     }
                 }
+                }
             }
         }
 
         let mut active_drag_pill: Option<(Pos2, String)> = None;
 
         if response.dragged_by(PointerButton::Primary) {
-            if self.dragging_crosshair {
+            if let Some(ref mut mv) = self.moving_elem.as_mut().filter(|m| m.dragging) {
+                if let Some(cur_pos) = response.interact_pointer_pos() {
+                    let raw_delta_px = cur_pos - mv.start_pointer_pos;
+                    let (eff_delta_px, lock_hint) =
+                        resolve_axis_locked_delta(raw_delta_px, &mut mv.locked_axis, shift_held);
+                    let dx_mm = (eff_delta_px.x as f64) / scale;
+                    let dy_mm = -(eff_delta_px.y as f64) / scale;
+
+                    let hdr = doc.header.clone();
+                    let is_mm_mode = hdr.input_format == stoll_kalip_editoru::model::InputFormat::Mm;
+                    let dx_st = mm_to_stitches(dx_mm, &hdr);
+                    let dy_st = mm_to_rows(dy_mm, &hdr);
+
+                    let basic_h_rows: i32 = doc
+                        .basic_element()
+                        .map(|e| e.left_lines.iter().map(|l| l.rows).sum())
+                        .unwrap_or(0);
+                    let el_h_rows: i32 = doc
+                        .elements
+                        .get(mv.elem_idx)
+                        .map(|e| e.left_lines.iter().map(|l| l.rows).sum())
+                        .unwrap_or(0);
+                    let max_y_rows = (basic_h_rows - el_h_rows).max(0) as f64;
+
+                    let new_x_st = (mv.orig_offset_x_st + (mv.side_sign * dx_st) as f64).round();
+                    let new_x_mm = if is_mm_mode {
+                        stoll_kalip_editoru::math::round2(mv.orig_offset_x_mm + (mv.side_sign as f64) * dx_mm)
+                    } else {
+                        stoll_kalip_editoru::math::round2(stitches_to_mm(new_x_st as i32, &hdr))
+                    };
+                    let new_y_rows = (mv.orig_offset_y_rows + dy_st as f64)
+                        .round()
+                        .clamp(0.0, max_y_rows);
+                    let new_y_mm = if is_mm_mode {
+                        stoll_kalip_editoru::math::round2(rows_to_mm(new_y_rows as i32, &hdr))
+                    } else {
+                        mv.orig_offset_y_mm
+                    };
+
+                    if let Some(el) = doc.elements.get(mv.elem_idx) {
+                        let changed = (el.offset_x_stitches - new_x_st).abs() > 1e-6
+                            || (el.offset_y_rows - new_y_rows).abs() > 1e-6
+                            || (is_mm_mode
+                                && ((el.offset_x_mm - new_x_mm).abs() > 1e-6
+                                    || (el.offset_y_mm - new_y_mm).abs() > 1e-6));
+                        if changed {
+                            if !mv.undo_pushed {
+                                undo.push("Eleman taşı", doc);
+                                mv.undo_pushed = true;
+                            }
+                            if let Some(el_mut) = doc.elements.get_mut(mv.elem_idx) {
+                                el_mut.offset_x_stitches = new_x_st;
+                                el_mut.offset_x_mm = new_x_mm;
+                                el_mut.offset_y_rows = new_y_rows;
+                                if is_mm_mode {
+                                    el_mut.offset_y_mm = new_y_mm;
+                                }
+                            }
+                            doc_mutated = true;
+                        }
+                    }
+
+                    if let Some(el) = doc.elements.get(mv.elem_idx) {
+                        let (dist_top_rows, _) = element_distance_from_top(doc, mv.elem_idx);
+                        let y_lbl = match el.y_ref_line {
+                            YReferenceLine::EndLine => format!("Bitiş çizgisi: {:.0} may", dist_top_rows),
+                            YReferenceLine::BaseLine => format!("Zemin çizgi: {:.0} may", el.offset_y_rows),
+                        };
+                        active_drag_pill = Some((
+                            cur_pos,
+                            format!(
+                                "Eleman {} Taşı{} | Orta eksen: {:.0} iğne | {}",
+                                mv.elem_idx + 1,
+                                lock_hint,
+                                el.offset_x_stitches,
+                                y_lbl
+                            ),
+                        ));
+                    }
+                }
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            } else if self.dragging_crosshair {
                 if let Some(hp) = response.interact_pointer_pos() {
                     let w = screen_to_world_mm(hp);
                     let only_elem = (!state.all_elements_selected).then_some(state.selected_elem);
@@ -545,21 +749,6 @@ impl CadCanvasState {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             } else if let Some(ref mut ds) = self.drag_state {
                 if let Some(cur_pos) = response.interact_pointer_pos() {
-                    let delta_px = cur_pos - ds.start_pointer_pos;
-                    let mut dx_mm = (delta_px.x as f64) / scale;
-                    let mut dy_mm = -(delta_px.y as f64) / scale;
-
-                    if shift_held {
-                        if delta_px.x.abs() >= delta_px.y.abs() {
-                            dy_mm = 0.0;
-                        } else {
-                            dx_mm = 0.0;
-                        }
-                    }
-
-                    let dx_st = mm_to_stitches(dx_mm, &doc.header);
-                    let dy_st = mm_to_rows(dy_mm, &doc.header);
-
                     let is_mirrored = doc
                         .elements
                         .get(ds.elem_idx)
@@ -570,12 +759,6 @@ impl CadCanvasState {
                     } else {
                         ds.side
                     };
-                    let dx_st = if is_mirrored && ds.side == LineSide::Right {
-                        -dx_st
-                    } else {
-                        dx_st
-                    };
-
                     let is_base_row = doc
                         .elements
                         .get(ds.elem_idx)
@@ -584,6 +767,25 @@ impl CadCanvasState {
                     let is_orig_closing =
                         ds.orig_line.rows == 0 && ds.orig_line.default_widening == 1;
                     let lock_rows = is_base_row || is_orig_closing;
+                    if lock_rows && !shift_held {
+                        ds.locked_axis = Some(DragAxis::Horizontal);
+                    }
+
+                    let raw_delta_px = cur_pos - ds.start_pointer_pos;
+                    let (eff_delta_px, lock_hint) =
+                        resolve_axis_locked_delta(raw_delta_px, &mut ds.locked_axis, shift_held);
+                    let dx_mm = (eff_delta_px.x as f64) / scale;
+                    let dy_mm = -(eff_delta_px.y as f64) / scale;
+
+                    let dx_st = mm_to_stitches(dx_mm, &doc.header);
+                    let dy_st = mm_to_rows(dy_mm, &doc.header);
+
+                    let dx_st = if is_mirrored && ds.side == LineSide::Right {
+                        -dx_st
+                    } else {
+                        dx_st
+                    };
+
                     let new_stitches = ds.orig_line.stitches + dx_st;
                     let new_rows = if lock_rows {
                         ds.orig_line.rows
@@ -659,7 +861,6 @@ impl CadCanvasState {
                         };
                         let w_cm = stitches_to_mm(line.stitches, &header_copy) / 10.0;
                         let h_cm = rows_to_mm(line.rows, &header_copy) / 10.0;
-                        let lock_hint = if shift_held { " [Eksen Kilit]" } else { "" };
                         pill_label = Some(format!(
                             "Satır {}{}{} | Boy: {} may ({:.1} cm) | En: {:+} iğne ({:+.1} cm)",
                             ds.line_idx + 1,
@@ -699,12 +900,17 @@ impl CadCanvasState {
 
         if response.drag_stopped() {
             self.drag_state = None;
+            if let Some(ref mut mv) = self.moving_elem {
+                mv.dragging = false;
+            }
             self.dragging_crosshair = false;
             self.dragging_measure_end = None;
         }
 
         if response.hovered() && self.drag_state.is_none() && !self.dragging_crosshair && self.dragging_measure_end.is_none() {
-            if shift_held {
+            if self.moving_elem.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::AllScroll);
+            } else if shift_held {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             } else if hover_crosshair_center || hover_measure_end.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -1114,9 +1320,79 @@ impl CadCanvasState {
         // ── 9. Top-Left Overlay Strip + Top-Right Live Cursor Readout ────────────
         self.paint_top_overlay_strip(ui, rect, doc, state, hover_pos, &screen_to_world_mm);
 
+        if let Some(ref mv) = self.moving_elem {
+            let banner_w = 360.0_f32.min(rect.width() - 24.0);
+            let banner_r = Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + 56.0),
+                vec2(banner_w, 26.0),
+            );
+            ui.painter().rect_filled(banner_r, CornerRadius::same(6), colors::WIN_BLUE_FILL);
+            ui.painter().rect_stroke(
+                banner_r,
+                CornerRadius::same(6),
+                Stroke::new(1.0_f32, colors::WIN_BLUE),
+                StrokeKind::Inside,
+            );
+            let mut finish_move = false;
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(banner_r.shrink2(vec2(8.0, 2.0)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            child.label(
+                egui::RichText::new(format!(
+                    "Taşıma Modu: Eleman {} — Sürükle (Shift: Eksen kilidi)",
+                    mv.elem_idx + 1
+                ))
+                .font(bold_font(10.5))
+                .color(colors::TEXT_BLACK),
+            );
+            child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Bitir").clicked() {
+                    finish_move = true;
+                }
+            });
+            if finish_move {
+                self.moving_elem = None;
+            }
+        }
+
         // ── 10. Right-Click Context Menu ─────────────────────────────────────────
         response.context_menu(|ui| {
             ui.set_min_width(210.0);
+            if let Some((ei, side_sign)) = self.context_target_elem {
+                if ei >= 1 && ei < doc.elements.len() {
+                    let el_name = doc.elements[ei].name.clone();
+                    let lbl = if el_name.is_empty() {
+                        format!("Eleman {} — Taşı (Yatay / Dikey)", ei + 1)
+                    } else {
+                        format!("Eleman {} ({}) — Taşı (Yatay / Dikey)", ei + 1, el_name)
+                    };
+                    if ui.button(lbl).clicked() {
+                        let el = &doc.elements[ei];
+                        self.moving_elem = Some(MovingElemState {
+                            elem_idx: ei,
+                            side_sign,
+                            dragging: false,
+                            start_pointer_pos: Pos2::ZERO,
+                            locked_axis: None,
+                            orig_offset_x_st: el.offset_x_stitches,
+                            orig_offset_x_mm: el.offset_x_mm,
+                            orig_offset_y_rows: el.offset_y_rows,
+                            orig_offset_y_mm: el.offset_y_mm,
+                            undo_pushed: false,
+                        });
+                        state.selected_elem = ei;
+                        self.crosshair_world = None;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                }
+            }
+            if self.moving_elem.is_some() && ui.button("Taşımayı bitir (Esc)").clicked() {
+                self.moving_elem = None;
+                ui.close_menu();
+            }
             if ui.button("Sığdır (Görünümü Sıfırla)").clicked() {
                 self.reset_view();
                 ui.close_menu();
@@ -1270,7 +1546,10 @@ fn paint_cad_dimensions(
     let (min_x_mm, max_x_mm, min_y_mm, max_y_mm) = eg.bounds;
     let total_h_rows = eg.total_height_rows;
     let total_h_cm = eg.total_height_mm / 10.0;
-    let poly = build_element_polygon_mm(eg);
+    let poly = build_element_polygons_mm(eg, eg.element_index == 0)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
 
     let dim_stroke = Stroke::new(1.2_f32, studio::DIM_LINE);
     let mut placed_dim_rects: Vec<Rect> = Vec::new();
@@ -1415,11 +1694,12 @@ fn compute_crosshair_spans(
 ) -> Option<((f64, f64), (f64, f64))> {
     if let Some(ei) = only_elem {
         let eg = geom.elements.get(ei).filter(|e| !e.hidden)?;
-        let poly = build_element_polygon_mm(eg);
-        if poly.len() >= 3 && point_in_poly_mm(cx_mm, cy_mm, &poly) {
-            let hx = horizontal_span_at_y(cx_mm, cy_mm, &poly)?;
-            let vy = vertical_span_at_x(cx_mm, cy_mm, &poly)?;
-            return Some((hx, vy));
+        for poly in build_element_polygons_mm(eg, ei == 0) {
+            if poly.len() >= 3 && point_in_poly_mm(cx_mm, cy_mm, &poly) {
+                let hx = horizontal_span_at_y(cx_mm, cy_mm, &poly)?;
+                let vy = vertical_span_at_x(cx_mm, cy_mm, &poly)?;
+                return Some((hx, vy));
+            }
         }
         return None;
     }
@@ -1429,17 +1709,18 @@ fn compute_crosshair_spans(
         if eg.hidden {
             continue;
         }
-        let poly = build_element_polygon_mm(eg);
-        if poly.len() >= 3 && point_in_poly_mm(cx_mm, cy_mm, &poly) {
-            let hx = horizontal_span_at_y(cx_mm, cy_mm, &poly)?;
-            let vy = vertical_span_at_x(cx_mm, cy_mm, &poly)?;
-            return Some((hx, vy));
+        for poly in build_element_polygons_mm(eg, false) {
+            if poly.len() >= 3 && point_in_poly_mm(cx_mm, cy_mm, &poly) {
+                let hx = horizontal_span_at_y(cx_mm, cy_mm, &poly)?;
+                let vy = vertical_span_at_x(cx_mm, cy_mm, &poly)?;
+                return Some((hx, vy));
+            }
         }
     }
 
     // 2. Otherwise check primary Element 0 and clip against any secondary element boundaries
     let eg0 = geom.elements.first().filter(|e| !e.hidden)?;
-    let poly0 = build_element_polygon_mm(eg0);
+    let poly0 = build_element_polygons_mm(eg0, true).into_iter().next()?;
     if poly0.len() < 3 || !point_in_poly_mm(cx_mm, cy_mm, &poly0) {
         return None;
     }
@@ -1450,22 +1731,23 @@ fn compute_crosshair_spans(
         if sec_eg.hidden {
             continue;
         }
-        let sec_poly = build_element_polygon_mm(sec_eg);
-        if sec_poly.len() < 3 {
-            continue;
-        }
-        for x in ray_crossings_horizontal(cy_mm, &sec_poly) {
-            if x >= x_left && x < cx_mm {
-                x_left = x_left.max(x);
-            } else if x > cx_mm && x <= x_right {
-                x_right = x_right.min(x);
+        for sec_poly in build_element_polygons_mm(sec_eg, false) {
+            if sec_poly.len() < 3 {
+                continue;
             }
-        }
-        for y in ray_crossings_vertical(cx_mm, &sec_poly) {
-            if y >= y_bot && y < cy_mm {
-                y_bot = y_bot.max(y);
-            } else if y > cy_mm && y <= y_top {
-                y_top = y_top.min(y);
+            for x in ray_crossings_horizontal(cy_mm, &sec_poly) {
+                if x >= x_left && x < cx_mm {
+                    x_left = x_left.max(x);
+                } else if x > cx_mm && x <= x_right {
+                    x_right = x_right.min(x);
+                }
+            }
+            for y in ray_crossings_vertical(cx_mm, &sec_poly) {
+                if y >= y_bot && y < cy_mm {
+                    y_bot = y_bot.max(y);
+                } else if y > cy_mm && y <= y_top {
+                    y_top = y_top.min(y);
+                }
             }
         }
     }
@@ -1562,7 +1844,38 @@ fn paint_inside_crosshair_ruler(
     );
 }
 
-fn build_element_polygon_mm(eg: &stoll_kalip_editoru::math::ElementGeometry) -> Vec<(f64, f64)> {
+fn build_element_polygons_mm(
+    eg: &stoll_kalip_editoru::math::ElementGeometry,
+    is_primary: bool,
+) -> Vec<Vec<(f64, f64)>> {
+    if eg.left_polyline.is_empty() && eg.right_polyline.is_empty() {
+        return Vec::new();
+    }
+    if !is_primary {
+        if let (Some(lf), Some(ll), Some(rf), Some(rl)) = (
+            eg.left_polyline.first(),
+            eg.left_polyline.last(),
+            eg.right_polyline.first(),
+            eg.right_polyline.last(),
+        ) {
+            let start_gap = (lf.x - rf.x).hypot(lf.y - rf.y);
+            let end_gap = (ll.x - rl.x).hypot(ll.y - rl.y);
+            // Off-axis secondary elements (e.g. shifted Holes/Gores with AbstandX > 0)
+            // consist of two disconnected left/right loops rather than one spanning polygon.
+            if start_gap > 0.5 && end_gap > 0.5 {
+                let mut polys = Vec::new();
+                if eg.left_polyline.len() >= 3 {
+                    polys.push(eg.left_polyline.iter().map(|p| (p.x, p.y)).collect());
+                }
+                if eg.right_polyline.len() >= 3 {
+                    polys.push(eg.right_polyline.iter().map(|p| (p.x, p.y)).collect());
+                }
+                if !polys.is_empty() {
+                    return polys;
+                }
+            }
+        }
+    }
     if eg.left_polyline.is_empty() || eg.right_polyline.is_empty() {
         return Vec::new();
     }
@@ -1570,7 +1883,7 @@ fn build_element_polygon_mm(eg: &stoll_kalip_editoru::math::ElementGeometry) -> 
     for p in eg.right_polyline.iter().rev() {
         poly.push((p.x, p.y));
     }
-    poly
+    vec![poly]
 }
 
 fn point_in_poly_mm(x: f64, y: f64, poly: &[(f64, f64)]) -> bool {

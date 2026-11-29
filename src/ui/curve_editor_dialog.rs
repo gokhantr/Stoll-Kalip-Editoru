@@ -13,14 +13,15 @@ use stoll_kalip_editoru::math::{
     sync_mirrored_right_lines, CourseParityMode, CurveGenParams, CurveStepDrive,
 };
 use stoll_kalip_editoru::model::{
-    CurveData, CurveForm, CurveStep, ElementType, FormDocument, Guidelines, KanteChildSlot,
-    LineFunction, LineSegment, LineSide, UndoStack, YReferenceLine,
+    compute_curve_steps_hash, CurveData, CurveEditorMeta, CurveForm, CurveStep, ElementType,
+    FormDocument, Guidelines, KanteChildSlot, LineFunction, LineSegment, LineSide, UndoStack,
+    YReferenceLine,
 };
 
 use crate::ui::icons::{paint_icon, IconKind};
 use crate::ui::theme::{
-    apply_pristine_zero_guard, bold_font, colors, regular_font, win32_button, win32_checkbox,
-    win32_combo_scope, win32_numeric_text_edit, win32_radio,
+    apply_pristine_zero_guard, bold_font, colors, cycle_combo_on_wheel, regular_font, win32_button,
+    win32_checkbox, win32_combo_scope, win32_numeric_text_edit, win32_radio,
 };
 use crate::ui::{CurveEditorRequest, LinePropsRequest, UiState};
 
@@ -66,6 +67,11 @@ pub struct CurveEditorDialogState {
     pub single_system: bool,
     /// `Min May` (`0` = `-` disabled, `1..=9` = minimum vertical step height).
     pub min_step_height: i32,
+    /// `J` / `Ters J` curvature depth (`-1` = Yumuşak, `0` = Normal, `1` = Derin, `2` = Çok Derin).
+    pub j_depth: i32,
+    /// Interactive normalized spline control points `(u, v)` in `(0, 1) x [0, 1]`.
+    pub control_points: Vec<(f64, f64)>,
+    dragging_ctrl_idx: Option<usize>,
     orig_single_system: bool,
     /// Preserved step-level module widths `(MindernBreite, ZunehmenBreite, AusblendenBreite)`.
     pub default_widths: (i32, i32, i32),
@@ -119,6 +125,9 @@ impl Default for CurveEditorDialogState {
             even_courses: false,
             single_system: false,
             min_step_height: 0,
+            j_depth: 0,
+            control_points: Vec::new(),
+            dragging_ctrl_idx: None,
             orig_single_system: false,
             default_widths: (0, 0, 0),
             selected_steps: Vec::new(),
@@ -178,7 +187,9 @@ impl CurveEditorDialogState {
             || self.single_system
             || self.min_step_height > 0
             || self.step_axis_mode == StepAxisMode::Height
-            || self.step_x_mag != 1;
+            || self.step_x_mag != 1
+            || (self.j_depth != 0
+                && (self.curve_form == CurveForm::JCurve || self.reverse_j_active));
         if uses_custom_stepping {
             CurveForm::UserCurve
         } else {
@@ -353,7 +364,41 @@ impl CurveEditorDialogState {
         )
     }
 
-    fn apply_detected_formula_state(&mut self, c: &CurveData, side: LineSide, single_sys_hint: bool) {
+    fn apply_detected_formula_state(
+        &mut self,
+        c: &CurveData,
+        side: LineSide,
+        single_sys_hint: bool,
+        saved_meta: Option<&CurveEditorMeta>,
+    ) {
+        if let Some(m) = saved_meta {
+            if compute_curve_steps_hash(&self.steps) == m.steps_hash {
+                self.curve_form = m.form;
+                self.active_formula = if m.form == CurveForm::UserCurve && !m.reverse_j {
+                    None
+                } else {
+                    Some(m.form)
+                };
+                self.reverse_j_active = m.reverse_j;
+                self.step_axis_mode = if m.drive_by_height {
+                    StepAxisMode::Height
+                } else {
+                    StepAxisMode::Width
+                };
+                self.step_x_mag = m.step_x_mag.clamp(1, 99);
+                self.step_y_mag = m.step_y_mag.clamp(1, 99);
+                self.even_courses = m.even_courses;
+                self.single_system = m.single_system || single_sys_hint;
+                self.min_step_height = m.min_step_height.clamp(0, 9);
+                self.j_depth = m.j_depth.clamp(-1, 2);
+                self.control_points = m.control_points.clone();
+                self.dragging_ctrl_idx = None;
+                return;
+            }
+        }
+        self.j_depth = 0;
+        self.control_points.clear();
+        self.dragging_ctrl_idx = None;
         if let Some(det) = detect_curve_formula_from_steps(c, side, single_sys_hint) {
             self.curve_form = det.form;
             self.active_formula = Some(det.form);
@@ -373,12 +418,17 @@ impl CurveEditorDialogState {
             self.reverse_j_active = false;
             self.even_courses = detect_even_courses_from_steps(&self.steps, single_sys_hint);
             self.step_y_mag = if self.even_courses { 2 } else { 1 };
-            self.step_x_mag = self
-                .steps
-                .iter()
-                .find(|s| s.step_width != 0)
-                .map(|s| s.step_width.abs())
-                .unwrap_or(1)
+            let mut dx_counts: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
+            for s in &self.steps {
+                if s.step_width != 0 {
+                    *dx_counts.entry(s.step_width.abs()).or_insert(0) += s.factor.max(1);
+                }
+            }
+            self.step_x_mag = dx_counts
+                .into_iter()
+                .max_by_key(|&(k, cnt)| (cnt, k))
+                .map(|(k, _)| k)
+                .unwrap_or(self.step_x_mag.max(1))
                 .clamp(1, 99);
         }
     }
@@ -465,7 +515,12 @@ impl CurveEditorDialogState {
                     self.has_chosen_formula = true;
                     self.steps = c.steps.clone();
                     normalize_curve_groups(&mut self.steps);
-                    self.apply_detected_formula_state(c, req.side, line.single_system_curve);
+                    self.apply_detected_formula_state(
+                        c,
+                        req.side,
+                        line.single_system_curve,
+                        line.curve_meta.as_ref(),
+                    );
                 } else {
                     self.had_initial_curve = false;
                     self.has_chosen_formula = false;
@@ -500,6 +555,8 @@ impl CurveEditorDialogState {
                         step_drive: self.step_drive(),
                         reverse_j: false,
                         min_step_height: self.min_step_height,
+                        j_depth: self.j_depth,
+                        control_points: self.control_points.clone(),
                     });
                 }
                 self.orig_form = self.effective_stoll_curve_form();
@@ -634,13 +691,13 @@ impl CurveEditorDialogState {
                                         ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
                                         let closure_h = 28.0_f32;
                                         let table_h = (body_h - closure_h - 4.0).max(120.0);
-                                        self.show_step_table(ui, left_w, table_h);
+                                        self.show_step_table(ui, left_w, table_h, req.side);
                                         self.show_closure_bar(ui, left_w, closure_h);
                                     },
                                 );
 
                                 // Right Pane: Live 2D Staircase Curve Canvas (`#F4F6FA`)
-                                self.show_curve_plot(ui, vec2(right_w, body_h));
+                                self.show_curve_plot(ui, vec2(right_w, body_h), req.side);
                             },
                         );
 
@@ -776,6 +833,7 @@ impl CurveEditorDialogState {
                                         &loaded,
                                         side,
                                         self.single_system,
+                                        None,
                                     );
                                     self.table_gen = self.table_gen.wrapping_add(1);
                                     self.selected_steps.clear();
@@ -851,6 +909,8 @@ impl CurveEditorDialogState {
                             && self.active_formula == Some(CurveForm::Line),
                     ) {
                         self.editing_cell = None;
+                        self.control_points.clear();
+                        self.dragging_ctrl_idx = None;
                         self.has_chosen_formula = true;
                         self.reverse_j_active = false;
                         self.curve_form = CurveForm::Line;
@@ -867,6 +927,8 @@ impl CurveEditorDialogState {
                             && self.active_formula == Some(CurveForm::JCurve),
                     ) {
                         self.editing_cell = None;
+                        self.control_points.clear();
+                        self.dragging_ctrl_idx = None;
                         self.has_chosen_formula = true;
                         self.reverse_j_active = false;
                         self.curve_form = CurveForm::JCurve;
@@ -883,6 +945,8 @@ impl CurveEditorDialogState {
                             && self.active_formula == Some(CurveForm::SCurve),
                     ) {
                         self.editing_cell = None;
+                        self.control_points.clear();
+                        self.dragging_ctrl_idx = None;
                         self.has_chosen_formula = true;
                         self.reverse_j_active = false;
                         self.curve_form = CurveForm::SCurve;
@@ -899,6 +963,8 @@ impl CurveEditorDialogState {
                             && self.active_formula == Some(CurveForm::JCurve),
                     ) {
                         self.editing_cell = None;
+                        self.control_points.clear();
+                        self.dragging_ctrl_idx = None;
                         self.has_chosen_formula = true;
                         self.reverse_j_active = true;
                         self.curve_form = CurveForm::JCurve;
@@ -930,30 +996,42 @@ impl CurveEditorDialogState {
                         false,
                     ) {
                         self.flush_active_edit();
-                        let mut gf_map = std::collections::HashMap::new();
-                        for s in &self.steps {
-                            if s.group_tag_id > 0 && s.group_factor > 1 {
-                                gf_map.insert(s.group_tag_id, s.group_factor);
-                            }
-                        }
-                        self.steps.reverse();
-                        for s in &mut self.steps {
-                            if s.group_tag_id > 0 {
-                                if let Some(&gf) = gf_map.get(&s.group_tag_id) {
-                                    s.group_factor = gf;
+                        if self.active_formula == Some(CurveForm::JCurve) {
+                            self.has_chosen_formula = true;
+                            self.reverse_j_active = !self.reverse_j_active;
+                            self.regenerate_formula(side);
+                        } else {
+                            let saved_step_x = self.step_x_mag;
+                            let saved_step_y = self.step_y_mag;
+                            let mut gf_map = std::collections::HashMap::new();
+                            for s in &self.steps {
+                                if s.group_tag_id > 0 && s.group_factor > 1 {
+                                    gf_map.insert(s.group_tag_id, s.group_factor);
                                 }
                             }
+                            self.steps.reverse();
+                            for s in &mut self.steps {
+                                if s.group_tag_id > 0 {
+                                    if let Some(&gf) = gf_map.get(&s.group_tag_id) {
+                                        s.group_factor = gf;
+                                    }
+                                }
+                            }
+                            normalize_curve_groups(&mut self.steps);
+                            self.renumber_local_steps();
+                            self.table_gen = self.table_gen.wrapping_add(1);
+                            self.has_chosen_formula = true;
+                            let tmp = CurveData {
+                                function: CurveForm::UserCurve.to_id(),
+                                steps: self.steps.clone(),
+                                raw: Default::default(),
+                            };
+                            self.apply_detected_formula_state(&tmp, side, self.single_system, None);
+                            if self.active_formula.is_none() {
+                                self.step_x_mag = saved_step_x;
+                                self.step_y_mag = saved_step_y;
+                            }
                         }
-                        normalize_curve_groups(&mut self.steps);
-                        self.renumber_local_steps();
-                        self.table_gen = self.table_gen.wrapping_add(1);
-                        self.has_chosen_formula = true;
-                        let tmp = CurveData {
-                            function: CurveForm::UserCurve.to_id(),
-                            steps: self.steps.clone(),
-                            raw: Default::default(),
-                        };
-                        self.apply_detected_formula_state(&tmp, side, self.single_system);
                     }
 
                     // Horizontal Flip (`Enine`): negates `step_width` signs and adapts `target_dx`
@@ -965,6 +1043,8 @@ impl CurveEditorDialogState {
                         false,
                     ) {
                         self.flush_active_edit();
+                        let saved_step_x = self.step_x_mag;
+                        let saved_step_y = self.step_y_mag;
                         for s in &mut self.steps {
                             s.step_width = -s.step_width;
                         }
@@ -972,12 +1052,18 @@ impl CurveEditorDialogState {
                         self.renumber_local_steps();
                         self.table_gen = self.table_gen.wrapping_add(1);
                         self.has_chosen_formula = true;
-                        let tmp = CurveData {
-                            function: self.curve_form.to_id(),
-                            steps: self.steps.clone(),
-                            raw: Default::default(),
-                        };
-                        self.apply_detected_formula_state(&tmp, side, self.single_system);
+                        if self.active_formula.is_none() {
+                            let tmp = CurveData {
+                                function: self.curve_form.to_id(),
+                                steps: self.steps.clone(),
+                                raw: Default::default(),
+                            };
+                            self.apply_detected_formula_state(&tmp, side, self.single_system, None);
+                            if self.active_formula.is_none() {
+                                self.step_x_mag = saved_step_x;
+                                self.step_y_mag = saved_step_y;
+                            }
+                        }
                     }
 
                     ui.separator();
@@ -1213,7 +1299,7 @@ impl CurveEditorDialogState {
                             } else {
                                 self.min_step_height.to_string()
                             };
-                            win32_combo_scope(ui, |ui| {
+                            let combo_resp = win32_combo_scope(ui, |ui| {
                                 egui::ComboBox::from_id_salt(("curve_min_may", self.open_gen))
                                     .width(42.0)
                                     .selected_text(sel_txt)
@@ -1226,10 +1312,59 @@ impl CurveEditorDialogState {
                                                 m.to_string(),
                                             );
                                         }
-                                    });
+                                    })
+                                    .response
                             });
+                            let min_may_opts = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+                            cycle_combo_on_wheel(
+                                ui,
+                                &combo_resp,
+                                &mut self.min_step_height,
+                                &min_may_opts,
+                            );
                             if self.min_step_height != prev_min {
                                 regen = true;
+                            }
+
+                            if self.active_formula == Some(CurveForm::JCurve)
+                                || self.reverse_j_active
+                            {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new("Kavis:").font(regular_font(11.0)));
+                                let prev_depth = self.j_depth;
+                                let j_depth_label = |d: i32| -> &'static str {
+                                    match d {
+                                        -1 => "Yumuşak",
+                                        1 => "Derin",
+                                        2 => "Çok Derin",
+                                        _ => "Normal",
+                                    }
+                                };
+                                let j_opts = [-1, 0, 1, 2];
+                                let combo_resp = win32_combo_scope(ui, |ui| {
+                                    egui::ComboBox::from_id_salt((
+                                        "curve_j_depth",
+                                        self.open_gen,
+                                    ))
+                                    .width(74.0)
+                                    .selected_text(j_depth_label(self.j_depth))
+                                    .show_ui(ui, |ui| {
+                                        for &d in &j_opts {
+                                            ui.selectable_value(
+                                                &mut self.j_depth,
+                                                d,
+                                                j_depth_label(d),
+                                            );
+                                        }
+                                    })
+                                    .response
+                                });
+                                cycle_combo_on_wheel(ui, &combo_resp, &mut self.j_depth, &j_opts);
+                                if self.j_depth != prev_depth {
+                                    regen = true;
+                                }
                             }
                         });
 
@@ -1254,11 +1389,10 @@ impl CurveEditorDialogState {
             });
     }
 
-    fn show_step_table(&mut self, ui: &mut Ui, width: f32, height: f32) {
+    fn show_step_table(&mut self, ui: &mut Ui, width: f32, height: f32, side: LineSide) {
         let is_widening = self.is_widening;
         let open_gen = self.open_gen;
         let table_gen = self.table_gen;
-        let row_count = self.steps.len();
 
         let w_hdr = if is_widening { "En\n+++" } else { "En\n---" };
         let col_specs: [(&str, f32); 8] = [
@@ -1282,9 +1416,6 @@ impl CurveEditorDialogState {
         let header_font_sz = 11.5 * font_scale;
         let cell_font_sz = 13.0 * font_scale;
         let gutter_font_sz = 11.5 * font_scale;
-
-        // Compute totals for the pinned summary row directly beneath column headers
-        let (sum_dx, sum_dy) = curve_steps_sum_slice(&self.steps);
 
         // Keyboard navigation when no cell TextEdit is active and toolbar input doesn't have focus
         let mut scroll_target = self.handle_step_table_keyboard(ui);
@@ -1357,9 +1488,11 @@ impl CurveEditorDialogState {
                             hx += cw;
                         }
 
-                        // Totals Summary Row directly under headers (matches Stoll Screenshot 2)
+                        // Totals Summary Row background & divider first, then editable Boy/En boxes
                         let sum_y = top_rect.top() + header_h;
                         let mut sx = top_rect.left();
+                        let mut boy_rect: Option<Rect> = None;
+                        let mut en_rect: Option<Rect> = None;
                         for ci in 0..8 {
                             let cw = col_widths[ci];
                             let cell_r = Rect::from_min_size(pos2(sx, sum_y), vec2(cw, summary_h));
@@ -1376,21 +1509,9 @@ impl CurveEditorDialogState {
                                 StrokeKind::Inside,
                             );
                             if ci == 3 {
-                                top_painter.text(
-                                    pos2(cell_r.right() - 6.0, cell_r.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    sum_dy.to_string(),
-                                    bold_font(cell_font_sz),
-                                    colors::TEXT_BLACK,
-                                );
+                                boy_rect = Some(cell_r);
                             } else if ci == 4 {
-                                top_painter.text(
-                                    pos2(cell_r.right() - 6.0, cell_r.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    sum_dx.to_string(),
-                                    bold_font(cell_font_sz),
-                                    colors::TEXT_BLACK,
-                                );
+                                en_rect = Some(cell_r);
                             }
                             sx += cw;
                         }
@@ -1402,6 +1523,126 @@ impl CurveEditorDialogState {
                             ],
                             Stroke::new(1.2_f32, colors::BORDER_DARK),
                         );
+                        let mut pending_target_change = false;
+                        let mut clear_table_focus_after = false;
+                        let summary_font = bold_font(cell_font_sz + 1.5);
+                        let boy_te_id = ui.id().with(("curve_summary_target_dy_te", open_gen));
+                        let en_te_id = ui.id().with(("curve_summary_target_dx_te", open_gen));
+                        let mut render_summary_num_box =
+                            |cell_r: Rect,
+                             salt: &str,
+                             te_id: egui::Id,
+                             cur_val: i32,
+                             next_focus_id: Option<egui::Id>|
+                             -> Option<i32> {
+                                let mut out_val = None;
+                                let mem_id = ui.make_persistent_id((salt, open_gen));
+                                let mut buf: String = ui
+                                    .ctx()
+                                    .data_mut(|d| d.get_temp::<String>(mem_id))
+                                    .unwrap_or_else(|| cur_val.to_string());
+                                let had_focus_before = ui.ctx().memory(|m| m.has_focus(te_id));
+                                let enter_before = had_focus_before
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                                let right_tab_before = had_focus_before
+                                    && next_focus_id.is_some()
+                                    && ui.input_mut(|i| {
+                                        i.consume_key(egui::Modifiers::NONE, Key::ArrowRight)
+                                            || i.consume_key(egui::Modifiers::NONE, Key::Tab)
+                                    });
+                                let mut child = ui.new_child(
+                                    egui::UiBuilder::new().max_rect(cell_r.shrink2(vec2(2.0, 1.5))),
+                                );
+                                let te_out = crate::ui::theme::win32_input_frame(true)
+                                    .show(&mut child, |ui| {
+                                        egui::TextEdit::singleline(&mut buf)
+                                            .id(te_id)
+                                            .font(summary_font.clone())
+                                            .horizontal_align(egui::Align::RIGHT)
+                                            .vertical_align(egui::Align::Center)
+                                            .frame(false)
+                                            .desired_width((cell_r.width() - 10.0).max(20.0))
+                                            .show(ui)
+                                    })
+                                    .inner;
+                                let resp = te_out.response;
+                                let mut te_state = te_out.state;
+                                if resp.gained_focus() {
+                                    let len = buf.chars().count();
+                                    te_state.cursor.set_char_range(Some(
+                                        egui::text::CCursorRange::two(
+                                            egui::text::CCursor::new(0),
+                                            egui::text::CCursor::new(len),
+                                        ),
+                                    ));
+                                    te_state.store(child.ctx(), resp.id);
+                                }
+                                let esc =
+                                    resp.has_focus() && child.input(|i| i.key_pressed(Key::Escape));
+                                if esc {
+                                    child.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                    resp.surrender_focus();
+                                } else if enter_before || right_tab_before || resp.lost_focus() {
+                                    if let Ok(v) = buf.trim().parse::<i32>() {
+                                        out_val = Some(v.clamp(-9999, 9999));
+                                    }
+                                    child.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                    if enter_before || right_tab_before {
+                                        if let Some(next_id) = next_focus_id {
+                                            child.ctx().memory_mut(|m| m.request_focus(next_id));
+                                        } else {
+                                            resp.surrender_focus();
+                                            clear_table_focus_after = true;
+                                        }
+                                    }
+                                } else if resp.has_focus() {
+                                    child.ctx().data_mut(|d| d.insert_temp(mem_id, buf));
+                                } else {
+                                    child.ctx().data_mut(|d| d.remove::<String>(mem_id));
+                                }
+                                out_val
+                            };
+                        if let Some(cell_r) = boy_rect {
+                            if let Some(nv) = render_summary_num_box(
+                                cell_r,
+                                "curve_summary_target_dy",
+                                boy_te_id,
+                                self.target_dy,
+                                Some(en_te_id),
+                            ) {
+                                if nv != self.target_dy {
+                                    self.target_dy = nv;
+                                    pending_target_change = true;
+                                }
+                            }
+                        }
+                        if let Some(cell_r) = en_rect {
+                            if let Some(nv) = render_summary_num_box(
+                                cell_r,
+                                "curve_summary_target_dx",
+                                en_te_id,
+                                self.target_dx,
+                                None,
+                            ) {
+                                if nv != self.target_dx {
+                                    self.target_dx = nv;
+                                    pending_target_change = true;
+                                }
+                            }
+                        }
+                        if pending_target_change {
+                            self.apply_target_size_change(side);
+                            if clear_table_focus_after {
+                                self.focused_cell = None;
+                                self.selected_steps.clear();
+                            }
+                        } else if clear_table_focus_after {
+                            self.focused_cell = None;
+                            self.selected_steps.clear();
+                        }
+
+                        // Compute row_count AFTER both keyboard handling and summary target edits
+                        let row_count = self.steps.len();
 
                         // ── Scrollable Data Rows ───────────────────────────────
                         let scroll_h = (inner_h - header_h - summary_h).max(40.0);
@@ -1679,6 +1920,7 @@ impl CurveEditorDialogState {
             self.editing_cell = None;
             self.editing_pristine = false;
             ui.ctx().data_mut(|d| d.remove::<(u64, usize, usize)>(edit_init_id));
+            let row_count = self.steps.len();
             if pending_start_edit.is_none() && row_count > 0 {
                 let pending_scroll_id = ui.id().with(("curve_pending_scroll", open_gen));
                 match move_kind {
@@ -1975,7 +2217,7 @@ impl CurveEditorDialogState {
         );
     }
 
-    fn show_curve_plot(&mut self, ui: &mut Ui, size: egui::Vec2) {
+    fn show_curve_plot(&mut self, ui: &mut Ui, size: egui::Vec2, side: LineSide) {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
 
@@ -1988,7 +2230,7 @@ impl CurveEditorDialogState {
             StrokeKind::Inside,
         );
 
-        // Zoom & Pan on plot (cursor-centered zoom + drag pan)
+        // Zoom on plot (cursor-centered zoom)
         let inner_probe = rect.shrink(28.0);
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2003,12 +2245,6 @@ impl CurveEditorDialogState {
                 }
                 self.plot_zoom = new_zoom;
             }
-        }
-        if resp.dragged_by(PointerButton::Middle)
-            || resp.dragged_by(PointerButton::Secondary)
-            || resp.dragged_by(PointerButton::Primary)
-        {
-            self.plot_pan += resp.drag_delta();
         }
         if resp.double_clicked() {
             self.plot_zoom = 1.0;
@@ -2129,6 +2365,158 @@ impl CurveEditorDialogState {
                 scy - ((wy - wcy) * scale) as f32,
             )
         };
+        let from_screen = |sp: Pos2| -> (f64, f64) {
+            (
+                wcx + ((sp.x - scx) as f64) / scale,
+                wcy - ((sp.y - scy) as f64) / scale,
+            )
+        };
+
+        // Interactive spline control points: hit-test, left-drag, right-click add/remove, else pan
+        let mut hovered_ctrl: Option<usize> = None;
+        if let Some(hp) = resp.hover_pos() {
+            if self.target_dx != 0 && self.target_dy != 0 {
+                let mut best: Option<(f32, usize)> = None;
+                for (ci, &(u, v)) in self.control_points.iter().enumerate() {
+                    let sp = to_screen(u * self.target_dx as f64, v * self.target_dy as f64);
+                    let d = hp.distance(sp);
+                    if d <= 11.0 && best.map(|(b, _)| d < b).unwrap_or(true) {
+                        best = Some((d, ci));
+                    }
+                }
+                hovered_ctrl = best.map(|(_, ci)| ci);
+            }
+        }
+        if resp.drag_started_by(PointerButton::Primary) {
+            if let Some(ci) = hovered_ctrl {
+                self.dragging_ctrl_idx = Some(ci);
+            }
+        }
+        if let Some(ci) = self.dragging_ctrl_idx {
+            if resp.dragged_by(PointerButton::Primary) {
+                if let Some(cp) = resp.interact_pointer_pos() {
+                    if ci < self.control_points.len() && self.target_dx != 0 && self.target_dy != 0 {
+                        let (wx, wy) = from_screen(cp);
+                        let min_u = if ci == 0 {
+                            0.02
+                        } else {
+                            self.control_points[ci - 1].0 + 0.015
+                        };
+                        let max_u = if ci + 1 >= self.control_points.len() {
+                            0.98
+                        } else {
+                            self.control_points[ci + 1].0 - 0.015
+                        };
+                        let min_v = if ci == 0 {
+                            0.0
+                        } else {
+                            self.control_points[ci - 1].1
+                        };
+                        let max_v = if ci + 1 >= self.control_points.len() {
+                            1.0
+                        } else {
+                            self.control_points[ci + 1].1
+                        };
+                        let u = (wx / self.target_dx as f64).clamp(min_u, max_u.max(min_u));
+                        let v = (wy / self.target_dy as f64).clamp(min_v, max_v.max(min_v));
+                        self.control_points[ci] = (u, v);
+                        self.has_chosen_formula = true;
+                        self.reverse_j_active = false;
+                        self.curve_form = CurveForm::UserCurve;
+                        self.active_formula = Some(CurveForm::UserCurve);
+                        self.regenerate_formula(side);
+                    }
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            if resp.drag_stopped() {
+                self.dragging_ctrl_idx = None;
+            }
+        } else {
+            if resp.dragged_by(PointerButton::Middle)
+                || resp.dragged_by(PointerButton::Secondary)
+                || (resp.dragged_by(PointerButton::Primary) && hovered_ctrl.is_none())
+            {
+                self.plot_pan += resp.drag_delta();
+            }
+            if hovered_ctrl.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+        }
+        if resp.secondary_clicked() && self.target_dx != 0 && self.target_dy != 0 {
+            let click_ctrl = resp.interact_pointer_pos().and_then(|cp| {
+                let mut best: Option<(f32, usize)> = None;
+                for (ci, &(u, v)) in self.control_points.iter().enumerate() {
+                    let sp = to_screen(u * self.target_dx as f64, v * self.target_dy as f64);
+                    let d = cp.distance(sp);
+                    if d <= 13.0 && best.map(|(b, _)| d < b).unwrap_or(true) {
+                        best = Some((d, ci));
+                    }
+                }
+                best.map(|(_, ci)| ci)
+            }).or(hovered_ctrl);
+            if let Some(ci) = click_ctrl {
+                self.control_points.remove(ci);
+                self.dragging_ctrl_idx = None;
+                if !self.control_points.is_empty() {
+                    self.regenerate_formula(side);
+                } else {
+                    self.active_formula = None;
+                    self.curve_form = CurveForm::UserCurve;
+                }
+            } else if let Some(hp) = resp.interact_pointer_pos() {
+                let near_step = step_paths.iter().any(|(_, pts)| {
+                    let spts: Vec<Pos2> = pts.iter().map(|&(x, y)| to_screen(x, y)).collect();
+                    dist_to_poly(hp, &spts) <= 14.0
+                });
+                let near_guide = if !self.control_points.is_empty() {
+                    let gpts: Vec<Pos2> = (0..=64)
+                        .map(|k| {
+                            let u = k as f64 / 64.0;
+                            let v = stoll_kalip_editoru::math::curves::eval_pchip_norm(
+                                u,
+                                &self.control_points,
+                            );
+                            to_screen(u * self.target_dx as f64, v * self.target_dy as f64)
+                        })
+                        .collect();
+                    dist_to_poly(hp, &gpts) <= 14.0
+                } else {
+                    false
+                };
+                if !near_step && !near_guide {
+                    // Only allow adding control points on or near the curve itself
+                } else {
+                    let (wx, wy) = from_screen(hp);
+                    let mut u = (wx / self.target_dx as f64).clamp(0.03, 0.97);
+                    let mut v = (wy / self.target_dy as f64).clamp(0.0, 1.0);
+                    // Avoid colliding with an existing control point's u
+                    if self.control_points.iter().all(|&(eu, _)| (eu - u).abs() >= 0.015) {
+                        let ins = self
+                            .control_points
+                            .partition_point(|&(eu, _)| eu < u);
+                        let min_v = if ins == 0 {
+                            0.0
+                        } else {
+                            self.control_points[ins - 1].1
+                        };
+                        let max_v = if ins >= self.control_points.len() {
+                            1.0
+                        } else {
+                            self.control_points[ins].1
+                        };
+                        u = u.clamp(
+                            if ins == 0 { 0.02 } else { self.control_points[ins - 1].0 + 0.015 },
+                            if ins >= self.control_points.len() { 0.98 } else { self.control_points[ins].0 - 0.015 },
+                        );
+                        v = v.clamp(min_v, max_v.max(min_v));
+                        self.control_points.insert(ins, (u, v));
+                        // Keep the current curve form intact while placing points;
+                        // PCHIP regeneration runs once the user drags a point.
+                    }
+                }
+            }
+        }
 
         // Subtle gridlines
         let g_step = ((span_x.max(span_y)) / 6.0).ceil().max(1.0);
@@ -2200,6 +2588,34 @@ impl CurveEditorDialogState {
             }
         }
 
+        // Optional smooth PCHIP guide curve & interactive control points
+        if !self.control_points.is_empty() && self.target_dx != 0 && self.target_dy != 0 {
+            let mut guide_pts = Vec::with_capacity(65);
+            for k in 0..=64 {
+                let u = k as f64 / 64.0;
+                let v = stoll_kalip_editoru::math::curves::eval_pchip_norm(u, &self.control_points);
+                guide_pts.push(to_screen(
+                    u * self.target_dx as f64,
+                    v * self.target_dy as f64,
+                ));
+            }
+            painter.add(egui::Shape::line(
+                guide_pts,
+                Stroke::new(1.5_f32, Color32::from_rgb(0x3B, 0x82, 0xF6)),
+            ));
+            for (ci, &(u, v)) in self.control_points.iter().enumerate() {
+                let sp = to_screen(u * self.target_dx as f64, v * self.target_dy as f64);
+                let active = self.dragging_ctrl_idx == Some(ci) || hovered_ctrl == Some(ci);
+                let stroke_col = if active {
+                    colors::SELECTED_LINE_RED
+                } else {
+                    colors::WIN_BLUE
+                };
+                painter.circle_filled(sp, 5.5, Color32::WHITE);
+                painter.circle_stroke(sp, 5.5, Stroke::new(2.0_f32, stroke_col));
+            }
+        }
+
         // Top-left caption badge
         let title_txt = format!("{} ({} basamak)", self.active_curve_label(), self.steps.len());
         painter.text(
@@ -2210,7 +2626,38 @@ impl CurveEditorDialogState {
             colors::TEXT_BLACK,
         );
 
-        // Bottom-left endpoint readout
+        // Top-right "Noktaları temizle" button when spline control points are active
+        if !self.control_points.is_empty() {
+            let clr_rect = Rect::from_min_size(pos2(rect.right() - 104.0, rect.top() + 4.0), vec2(98.0, 18.0));
+            let clr_resp = ui.interact(clr_rect, ui.id().with("curve_clear_ctrl_pts"), egui::Sense::click());
+            let bg = if clr_resp.hovered() {
+                Color32::from_rgb(0xFE, 0xE2, 0xE2)
+            } else {
+                Color32::WHITE
+            };
+            painter.rect_filled(clr_rect, CornerRadius::same(2), bg);
+            painter.rect_stroke(
+                clr_rect,
+                CornerRadius::same(2),
+                Stroke::new(1.0_f32, colors::BORDER_MID),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                clr_rect.center(),
+                Align2::CENTER_CENTER,
+                "Noktaları temizle",
+                regular_font(9.5),
+                colors::TEXT_BLACK,
+            );
+            if clr_resp.clicked() {
+                self.control_points.clear();
+                self.dragging_ctrl_idx = None;
+                self.active_formula = None;
+                self.curve_form = CurveForm::UserCurve;
+            }
+        }
+
+        // Bottom-left endpoint readout + bottom-right hint
         painter.text(
             pos2(rect.left() + 6.0, rect.bottom() - 5.0),
             Align2::LEFT_BOTTOM,
@@ -2218,6 +2665,16 @@ impl CurveEditorDialogState {
             regular_font(10.0),
             colors::TEXT_SECONDARY,
         );
+        painter.text(
+            pos2(rect.right() - 6.0, rect.bottom() - 5.0),
+            Align2::RIGHT_BOTTOM,
+            "Sağ tık: nokta ekle/sil • Sürükle: kavis",
+            regular_font(9.5),
+            colors::TEXT_SECONDARY,
+        );
+        if hovered_ctrl.is_some() {
+            resp.on_hover_text("Sürükle: kavis ayarla • Sağ tık: bu noktayı sil");
+        }
     }
 
     fn parity_mode(&self, side: LineSide) -> CourseParityMode {
@@ -2237,6 +2694,23 @@ impl CurveEditorDialogState {
         match self.step_axis_mode {
             StepAxisMode::Width => CurveStepDrive::ByWidth,
             StepAxisMode::Height => CurveStepDrive::ByHeight,
+        }
+    }
+
+    fn apply_target_size_change(&mut self, side: LineSide) {
+        if self.active_formula.is_some() || !self.control_points.is_empty() {
+            self.has_chosen_formula = true;
+            self.regenerate_formula(side);
+        } else if !self.steps.is_empty() {
+            let tmp = CurveData {
+                function: CurveForm::UserCurve.to_id(),
+                steps: self.steps.clone(),
+                raw: Default::default(),
+            };
+            self.steps = resample_user_curve(&tmp, self.target_dx, self.target_dy);
+            self.renumber_local_steps();
+            self.table_gen = self.table_gen.wrapping_add(1);
+            self.has_chosen_formula = true;
         }
     }
 
@@ -2271,6 +2745,8 @@ impl CurveEditorDialogState {
             step_drive: self.step_drive(),
             reverse_j: self.reverse_j_active,
             min_step_height: self.min_step_height,
+            j_depth: self.j_depth,
+            control_points: self.control_points.clone(),
         };
         let feas = check_curve_feasibility(&params);
         if !feas.feasible {
@@ -2384,12 +2860,8 @@ impl CurveEditorDialogState {
     fn new_default_step(&self) -> CurveStep {
         let (nw, ww, fw) = self.default_widths;
         CurveStep {
-            step_width: if self.target_dx < 0 {
-                -self.step_x_mag
-            } else {
-                self.step_x_mag
-            },
-            step_height: 2,
+            step_width: 0,
+            step_height: 0,
             factor: 1,
             narrowing_width: nw,
             widening_width: ww,
@@ -2441,6 +2913,7 @@ impl CurveEditorDialogState {
                 line.single_system_curve = self.single_system;
                 if self.steps.is_empty() {
                     line.curve = None;
+                    line.curve_meta = None;
                     line.kurven_form = 0;
                     line.child_order
                         .retain(|s| !matches!(s, KanteChildSlot::Curve));
@@ -2506,6 +2979,19 @@ impl CurveEditorDialogState {
                             }
                         }
                         self.steps = cv.steps.clone();
+                        line.curve_meta = Some(CurveEditorMeta {
+                            form: self.curve_form,
+                            reverse_j: self.reverse_j_active,
+                            drive_by_height: self.step_axis_mode == StepAxisMode::Height,
+                            step_x_mag: self.step_x_mag,
+                            step_y_mag: self.step_y_mag,
+                            even_courses: self.even_courses,
+                            single_system: self.single_system,
+                            min_step_height: self.min_step_height,
+                            j_depth: self.j_depth,
+                            control_points: self.control_points.clone(),
+                            steps_hash: compute_curve_steps_hash(&cv.steps),
+                        });
                     }
                     self.target_dx = line.stitches;
                     self.target_dy = line.rows;

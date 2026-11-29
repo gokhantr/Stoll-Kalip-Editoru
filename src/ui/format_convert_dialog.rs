@@ -9,7 +9,8 @@ use stoll_kalip_editoru::model::{DisplayUnit, FormDocument, FormHeader, InputFor
 
 use crate::ui::icons::{paint_icon, IconKind};
 use crate::ui::theme::{
-    bold_font, colors, regular_font, win32_checkbox, win32_group_box, win32_input_frame,
+    bold_font, colors, cycle_combo_on_wheel, regular_font, win32_checkbox, win32_group_box,
+    win32_input_frame,
 };
 use crate::ui::{
     centered_modal_pos, modal_shadow, show_modal_backdrop, FormatConvertRequest, UiState,
@@ -125,22 +126,30 @@ impl FormatConvertDialogState {
                                 ui.label(
                                     egui::RichText::new("Hedef format:").font(bold_font(11.0)),
                                 );
-                                egui::ComboBox::from_id_salt("fc_target_fmt")
+                                let fmt_opts = [
+                                    InputFormat::Steps,
+                                    InputFormat::Stitches,
+                                    InputFormat::Mm,
+                                ];
+                                let combo_resp = egui::ComboBox::from_id_salt("fc_target_fmt")
                                     .width(150.0)
                                     .selected_text(format_option_label(self.target_format))
                                     .show_ui(ui, |ui| {
-                                        for fmt in [
-                                            InputFormat::Steps,
-                                            InputFormat::Stitches,
-                                            InputFormat::Mm,
-                                        ] {
+                                        for &fmt in &fmt_opts {
                                             ui.selectable_value(
                                                 &mut self.target_format,
                                                 fmt,
                                                 format_option_label(fmt),
                                             );
                                         }
-                                    });
+                                    })
+                                    .response;
+                                cycle_combo_on_wheel(
+                                    ui,
+                                    &combo_resp,
+                                    &mut self.target_format,
+                                    &fmt_opts,
+                                );
                             });
 
                             ui.add_space(4.0);
@@ -206,20 +215,26 @@ impl FormatConvertDialogState {
                                 });
                                 ui.add_space(8.0);
                                 ui.label("Görüntü:");
-                                egui::ComboBox::from_id_salt("fc_disp_unit")
+                                let unit_opts = [DisplayUnit::Mm, DisplayUnit::Cm, DisplayUnit::Inch];
+                                let combo_resp = egui::ComboBox::from_id_salt("fc_disp_unit")
                                     .width(62.0)
                                     .selected_text(self.display_unit.label_tr())
                                     .show_ui(ui, |ui| {
-                                        for u in
-                                            [DisplayUnit::Mm, DisplayUnit::Cm, DisplayUnit::Inch]
-                                        {
+                                        for &u in &unit_opts {
                                             ui.selectable_value(
                                                 &mut self.display_unit,
                                                 u,
                                                 u.label_tr(),
                                             );
                                         }
-                                    });
+                                    })
+                                    .response;
+                                cycle_combo_on_wheel(
+                                    ui,
+                                    &combo_resp,
+                                    &mut self.display_unit,
+                                    &unit_opts,
+                                );
                             });
 
                             ui.add_space(3.0);

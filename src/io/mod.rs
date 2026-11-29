@@ -16,6 +16,7 @@ use crate::model::{FormDocument, OlePreservedStreams};
 pub const STREAM_FORM: &str = "/Form";
 pub const STREAM_MUSTER_BITMAP: &str = "/MusterBitmap";
 pub const STREAM_SUMMARY_INFO: &str = "/\x05SummaryInformation";
+pub const STREAM_EDITOR_META: &str = "/StollKalipEditorMeta";
 
 #[derive(Debug, Error)]
 pub enum IoError {
@@ -43,6 +44,7 @@ pub fn load_from_bytes(bytes: &[u8]) -> Result<FormDocument, IoError> {
     let mut comp = cfb::CompoundFile::open(cursor).map_err(|e| IoError::Ole(e.to_string()))?;
 
     let mut form_bytes: Option<Vec<u8>> = None;
+    let mut editor_meta_bytes: Option<Vec<u8>> = None;
     let mut ole = OlePreservedStreams::default();
 
     let stream_paths: Vec<String> = comp
@@ -65,6 +67,8 @@ pub fn load_from_bytes(bytes: &[u8]) -> Result<FormDocument, IoError> {
             ole.muster_bitmap = Some(data);
         } else if norm == "/\x05SummaryInformation" || norm == "\x05SummaryInformation" {
             ole.summary_info = Some(data);
+        } else if norm == STREAM_EDITOR_META || norm == "StollKalipEditorMeta" {
+            editor_meta_bytes = Some(data);
         } else {
             ole.extra_streams.push((norm, data));
         }
@@ -76,7 +80,11 @@ pub fn load_from_bytes(bytes: &[u8]) -> Result<FormDocument, IoError> {
     ole.form_had_bom = had_bom;
     ole.form_trailing_newline = trailing_newline;
 
-    parse_form_text(&text, ole).map_err(IoError::Parse)
+    let mut doc = parse_form_text(&text, ole).map_err(IoError::Parse)?;
+    if let Some(meta_raw) = editor_meta_bytes {
+        apply_editor_meta_bytes(&mut doc, &meta_raw);
+    }
+    Ok(doc)
 }
 
 /// Save options controlling `MusterBitmap` regeneration vs verbatim preservation.
@@ -185,6 +193,14 @@ pub fn save_to_bytes_with_options(
             .create_stream(sp)
             .map_err(|e| IoError::Ole(e.to_string()))?;
         s.write_all(data)?;
+    }
+
+    // 5. Write `/StollKalipEditorMeta` sidecar stream if any line has curve metadata
+    if let Some(meta_bytes) = serialize_editor_meta_bytes(doc) {
+        let mut s = comp
+            .create_stream(STREAM_EDITOR_META)
+            .map_err(|e| IoError::Ole(e.to_string()))?;
+        s.write_all(&meta_bytes)?;
     }
 
     comp.flush().map_err(|e| IoError::Ole(e.to_string()))?;
@@ -493,4 +509,164 @@ pub fn parse_dxf_contour(text: &str, name: &str) -> Result<FormDocument, IoError
     }
     doc.dirty = true;
     Ok(doc)
+}
+
+/// Serialize per-line Curve Editor metadata into a compact UTF-8 text block for `/StollKalipEditorMeta`.
+fn serialize_editor_meta_bytes(doc: &FormDocument) -> Option<Vec<u8>> {
+    use crate::model::compute_curve_steps_hash;
+
+    let mut lines = Vec::new();
+    for (ei, el) in doc.elements.iter().enumerate() {
+        for (side_ch, side_lines) in [('L', &el.left_lines), ('R', &el.right_lines)] {
+            for (li, line) in side_lines.iter().enumerate() {
+                let Some(ref curve) = line.curve else {
+                    continue;
+                };
+                if curve.steps.is_empty() {
+                    continue;
+                }
+                if let Some(ref m) = line.curve_meta {
+                    let hash = compute_curve_steps_hash(&curve.steps);
+                    let ctrl_str = m
+                        .control_points
+                        .iter()
+                        .map(|&(u, v)| format!("{u:.5}:{v:.5}"))
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    lines.push(format!(
+                        "E{ei}:{side_ch}:{li}={},{},{},{},{},{},{},{},{hash},{},{}",
+                        m.form.to_id(),
+                        u8::from(m.reverse_j),
+                        u8::from(m.drive_by_height),
+                        m.step_x_mag,
+                        m.step_y_mag,
+                        u8::from(m.even_courses),
+                        u8::from(m.single_system || line.single_system_curve),
+                        m.min_step_height,
+                        m.j_depth,
+                        ctrl_str,
+                    ));
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        let mut out = String::from("v=1\n");
+        for l in lines {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        Some(out.into_bytes())
+    }
+}
+
+/// Parse `/StollKalipEditorMeta` and attach `curve_meta` to matching lines whose step hash still matches.
+fn apply_editor_meta_bytes(doc: &mut FormDocument, raw: &[u8]) {
+    use crate::model::{compute_curve_steps_hash, CurveEditorMeta, CurveForm};
+
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return;
+    };
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line == "v=1" {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let mut parts_l = lhs.split(':');
+        let (Some(e_str), Some(side_str), Some(li_str)) =
+            (parts_l.next(), parts_l.next(), parts_l.next())
+        else {
+            continue;
+        };
+        let Ok(ei) = e_str.trim_start_matches('E').parse::<usize>() else {
+            continue;
+        };
+        let Ok(li) = li_str.parse::<usize>() else {
+            continue;
+        };
+        let vals: Vec<&str> = rhs.split(',').collect();
+        if vals.len() < 9 {
+            continue;
+        }
+        let (
+            Ok(form_id),
+            Ok(rev_j),
+            Ok(by_h),
+            Ok(sx),
+            Ok(sy),
+            Ok(ev),
+            Ok(ss),
+            Ok(min_h),
+            Ok(hash),
+        ) = (
+            vals[0].parse::<i32>(),
+            vals[1].parse::<u8>(),
+            vals[2].parse::<u8>(),
+            vals[3].parse::<i32>(),
+            vals[4].parse::<i32>(),
+            vals[5].parse::<u8>(),
+            vals[6].parse::<u8>(),
+            vals[7].parse::<i32>(),
+            vals[8].parse::<u64>(),
+        )
+        else {
+            continue;
+        };
+
+        let Some(el) = doc.elements.get_mut(ei) else {
+            continue;
+        };
+        let target_lines = match side_str {
+            "L" => &mut el.left_lines,
+            "R" => &mut el.right_lines,
+            _ => continue,
+        };
+        let Some(seg) = target_lines.get_mut(li) else {
+            continue;
+        };
+        let Some(ref curve) = seg.curve else {
+            continue;
+        };
+        if compute_curve_steps_hash(&curve.steps) != hash {
+            continue;
+        }
+        let j_depth = vals
+            .get(9)
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0)
+            .clamp(-1, 2);
+        let control_points: Vec<(f64, f64)> = vals
+            .get(10)
+            .map(|s| {
+                s.split(';')
+                    .filter_map(|pair| {
+                        let (us, vs) = pair.split_once(':')?;
+                        let u = us.parse::<f64>().ok()?.clamp(0.01, 0.99);
+                        let v = vs.parse::<f64>().ok()?.clamp(0.0, 1.0);
+                        Some((u, v))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let single_sys = ss != 0;
+        seg.single_system_curve = single_sys;
+        seg.curve_meta = Some(CurveEditorMeta {
+            form: CurveForm::from_id(form_id),
+            reverse_j: rev_j != 0,
+            drive_by_height: by_h != 0,
+            step_x_mag: sx.clamp(1, 99),
+            step_y_mag: sy.clamp(1, 99),
+            even_courses: ev != 0,
+            single_system: single_sys,
+            min_step_height: min_h.clamp(0, 9),
+            j_depth,
+            control_points,
+            steps_hash: hash,
+        });
+    }
 }

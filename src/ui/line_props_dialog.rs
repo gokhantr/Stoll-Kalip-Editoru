@@ -19,8 +19,8 @@ use stoll_kalip_editoru::model::{
 
 use crate::ui::icons::{paint_icon, IconKind};
 use crate::ui::theme::{
-    bold_font, colors, regular_font, win32_button, win32_checkbox, win32_combo_scope,
-    win32_group_box_on, win32_numeric_text_edit, win32_radio,
+    bold_font, colors, combo_wheel_step, cycle_combo_on_wheel, regular_font, win32_button,
+    win32_checkbox, win32_combo_scope, win32_group_box_on, win32_numeric_text_edit, win32_radio,
 };
 use crate::ui::{
     centered_modal_pos, modal_shadow, show_modal_backdrop, LinePropsRequest, UiState,
@@ -173,10 +173,11 @@ impl LinePropsDialogState {
             .map(|e| e.is_base_line_row(req.side, req.line_idx))
             .unwrap_or(false);
 
-        // Initialize working clone whenever a new request opens (preserving active tab if switching rows while open!)
+        // Initialize working clone whenever a new request opens.
+        // If the dialog is already open and the user clicks another row's Function button,
+        // keep the current tab when it is enabled on the new row; otherwise use `initial_tab`.
+        let was_already_open = self.active_req.is_some();
         if self.active_req != Some(req) {
-            let was_already_open = self.active_req.is_some();
-            let prev_tab = self.active_tab;
             if let Some(line) = doc
                 .elements
                 .get(req.elem_idx)
@@ -185,19 +186,17 @@ impl LinePropsDialogState {
                 self.original = line.clone();
                 self.working = line.clone();
                 self.active_req = Some(req);
-                let prev_tab_enabled = match prev_tab {
-                    0 | 4 | 5 | 6 => true,
-                    1 | 2 | 3 => !is_base_line,
-                    7 => is_kw,
-                    _ => false,
-                };
-                self.active_tab = if was_already_open && prev_tab_enabled {
-                    prev_tab
-                } else if req.initial_tab == 7 && !is_kw {
-                    0
-                } else {
-                    req.initial_tab.min(7)
-                };
+                let (cur_tab_enabled, _) =
+                    self.tab_visual_state(self.active_tab, is_kw, is_base_line);
+                if !(was_already_open && cur_tab_enabled) {
+                    self.active_tab = if req.initial_tab == 7 && !is_kw {
+                        0
+                    } else if (1..=3).contains(&req.initial_tab) && is_base_line {
+                        0
+                    } else {
+                        req.initial_tab.min(7)
+                    };
+                }
                 self.selected_struct = [0; 6];
                 self.reglan_delayed = line
                     .narrowing
@@ -324,43 +323,48 @@ impl LinePropsDialogState {
                                 bottom: 10,
                             })
                             .show(ui, |ui| {
-                                ui.set_min_width(518.0);
-                                ui.set_min_height(378.0);
+                                ui.allocate_ui_with_layout(
+                                    vec2(518.0, 448.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_min_size(vec2(518.0, 448.0));
 
-                                match self.active_tab {
-                                    0 => self.show_tab_genel(ui, is_kw, elem_art_id, is_base_line),
-                                    1 => self.show_tab_reglan(
-                                        ui,
-                                        ctx,
-                                        catalog,
-                                        &doc_ext_modules,
-                                        is_kw,
-                                        elem_art_id,
-                                    ),
-                                    2 => self.show_tab_artirma(ui, ctx, catalog, &doc_ext_modules, is_kw),
-                                    3 => self.show_tab_remayozleme(ui, ctx, catalog, &doc_ext_modules, is_kw),
-                                    4 => self.show_tab_kenar_duzeltme(ui, ctx, catalog, &doc_ext_modules),
-                                    5 => self.show_tab_point(
-                                        ui,
-                                        ctx,
-                                        catalog,
-                                        &doc_ext_modules,
-                                        0,
-                                        PreviewCategory::PointStart,
-                                        elem_art_id,
-                                    ),
-                                    6 => self.show_tab_point(
-                                        ui,
-                                        ctx,
-                                        catalog,
-                                        &doc_ext_modules,
-                                        1,
-                                        PreviewCategory::PointEnd,
-                                        elem_art_id,
-                                    ),
-                                    7 => self.show_tab_baglantilar(ui),
-                                    _ => {}
-                                }
+                                        match self.active_tab {
+                                            0 => self.show_tab_genel(ui, is_kw, elem_art_id, is_base_line),
+                                            1 => self.show_tab_reglan(
+                                                ui,
+                                                ctx,
+                                                catalog,
+                                                &doc_ext_modules,
+                                                is_kw,
+                                                elem_art_id,
+                                            ),
+                                            2 => self.show_tab_artirma(ui, ctx, catalog, &doc_ext_modules),
+                                            3 => self.show_tab_remayozleme(ui, ctx, catalog, &doc_ext_modules),
+                                            4 => self.show_tab_kenar_duzeltme(ui, ctx, catalog, &doc_ext_modules),
+                                            5 => self.show_tab_point(
+                                                ui,
+                                                ctx,
+                                                catalog,
+                                                &doc_ext_modules,
+                                                0,
+                                                PreviewCategory::PointStart,
+                                                elem_art_id,
+                                            ),
+                                            6 => self.show_tab_point(
+                                                ui,
+                                                ctx,
+                                                catalog,
+                                                &doc_ext_modules,
+                                                1,
+                                                PreviewCategory::PointEnd,
+                                                elem_art_id,
+                                            ),
+                                            7 => self.show_tab_baglantilar(ui),
+                                            _ => {}
+                                        }
+                                    },
+                                );
                             });
 
                         ui.add_space(8.0);
@@ -533,59 +537,60 @@ impl LinePropsDialogState {
     ) {
         let cur_lbl = self.working.function.label_tr();
         ui.add_enabled_ui(!is_base_line, |ui| {
-            win32_combo_scope(ui, |ui| {
+            let mut funcs: Vec<(LineFunction, &str)> = vec![
+                (LineFunction::None, "(Yok)"),
+                (LineFunction::Narrowing, "Reglan"),
+                (LineFunction::Widening, "Artırma"),
+                (LineFunction::BindOff, "Remayözleme"),
+                (LineFunction::FadeOut, "Kenar düzeltimi"),
+            ];
+            if is_kw {
+                funcs.push((LineFunction::NarrowingMulti, "Reglan M"));
+            }
+            let prev_func = self.working.function;
+            let combo_resp = win32_combo_scope(ui, |ui| {
                 egui::ComboBox::from_id_salt(id_salt)
                     .width(width)
                     .selected_text(if cur_lbl.is_empty() { "(Yok)" } else { cur_lbl })
                     .show_ui(ui, |ui| {
-                        let mut funcs: Vec<(LineFunction, &str)> = vec![
-                            (LineFunction::None, "(Yok)"),
-                            (LineFunction::Narrowing, "Reglan"),
-                            (LineFunction::Widening, "Artırma"),
-                            (LineFunction::BindOff, "Remayözleme"),
-                            (LineFunction::FadeOut, "Kenar düzeltimi"),
-                        ];
-                        if is_kw {
-                            funcs.push((LineFunction::NarrowingMulti, "Reglan M"));
+                        for &(func, lbl) in &funcs {
+                            ui.selectable_value(&mut self.working.function, func, lbl);
                         }
-                        for (func, lbl) in funcs {
-                            if ui
-                                .selectable_value(&mut self.working.function, func, lbl)
-                                .changed()
-                            {
-                                self.working.user_set_function = true;
-                                match func {
-                                    LineFunction::Narrowing | LineFunction::NarrowingMulti => {
-                                        self.working.narrowing.get_or_insert_with(Default::default);
-                                        self.working.ensure_child_slot(KanteChildSlot::Narrowing);
-                                    }
-                                    LineFunction::Widening => {
-                                        self.working.widening.get_or_insert_with(Default::default);
-                                        self.working.ensure_child_slot(KanteChildSlot::Widening);
-                                    }
-                                    LineFunction::BindOff => {
-                                        self.working.binding_off.get_or_insert_with(Default::default);
-                                        self.working.ensure_child_slot(KanteChildSlot::BindingOff);
-                                    }
-                                    LineFunction::FadeOut => {
-                                        self.working.fade_out.get_or_insert_with(Default::default);
-                                        self.working.ensure_child_slot(KanteChildSlot::FadeOut);
-                                    }
-                                    _ => {}
-                                }
-                                if (1..=3).contains(&self.active_tab) {
-                                    self.active_tab = match func {
-                                        LineFunction::Narrowing | LineFunction::NarrowingMulti => 1,
-                                        LineFunction::Widening => 2,
-                                        LineFunction::BindOff => 3,
-                                        LineFunction::FadeOut => 4,
-                                        _ => 0,
-                                    };
-                                }
-                            }
-                        }
-                    });
+                    })
+                    .response
             });
+            let func_opts: Vec<LineFunction> = funcs.iter().map(|&(f, _)| f).collect();
+            cycle_combo_on_wheel(ui, &combo_resp, &mut self.working.function, &func_opts);
+            if self.working.function != prev_func {
+                let func = self.working.function;
+                self.working.user_set_function = true;
+                match func {
+                    LineFunction::Narrowing | LineFunction::NarrowingMulti => {
+                        self.working.narrowing.get_or_insert_with(Default::default);
+                        self.working.ensure_child_slot(KanteChildSlot::Narrowing);
+                    }
+                    LineFunction::Widening => {
+                        self.working.widening.get_or_insert_with(Default::default);
+                        self.working.ensure_child_slot(KanteChildSlot::Widening);
+                    }
+                    LineFunction::BindOff => {
+                        self.working.binding_off.get_or_insert_with(Default::default);
+                        self.working.ensure_child_slot(KanteChildSlot::BindingOff);
+                    }
+                    LineFunction::FadeOut => {
+                        self.working.fade_out.get_or_insert_with(Default::default);
+                        self.working.ensure_child_slot(KanteChildSlot::FadeOut);
+                    }
+                    _ => {}
+                }
+                self.active_tab = match func {
+                    LineFunction::Narrowing | LineFunction::NarrowingMulti => 1,
+                    LineFunction::Widening => 2,
+                    LineFunction::BindOff => 3,
+                    LineFunction::FadeOut => 4,
+                    _ => 0,
+                };
+            }
         });
     }
 
@@ -843,6 +848,18 @@ impl LinePropsDialogState {
         };
 
         let mut width = get_or_default_module(&props.modules, struct_id, for_all).width;
+        if width == 0 {
+            if let Some(step_w) = self
+                .working
+                .curve
+                .as_ref()
+                .and_then(|c| c.steps.first())
+                .map(|s| s.narrowing_width)
+                .filter(|&w| w > 0)
+            {
+                width = step_w;
+            }
+        }
         let mut bo_limit =
             get_or_default_module(&props.modules, struct_id, for_all).bind_off_limit;
         let mut width_changed = false;
@@ -967,11 +984,6 @@ impl LinePropsDialogState {
                     ui.separator();
                     ui.add_space(3.0);
                     win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Fonksiyon:");
-                        self.show_function_selector(ui, "lp_reglan_fn", 110.0, is_kw, false);
-                    });
                 });
             });
             // Crisp vertical divider matching `222038.png`
@@ -1133,6 +1145,9 @@ impl LinePropsDialogState {
             || ((for_all_flag || is_multi) && !props.modules.iter().any(|m| m.module_art_id == final_id))
         {
             let m = get_or_insert_module(&mut props.modules, final_id);
+            if m.width == 0 && width > 0 {
+                m.width = width;
+            }
             if nar_pos_changed {
                 m.narrowing_position = nar_pos;
             }
@@ -1161,7 +1176,6 @@ impl LinePropsDialogState {
         ctx: &egui::Context,
         catalog: &StollCatalog,
         choices: &[(String, String)],
-        is_kw: bool,
     ) {
         let mut props = self.working.widening.clone().unwrap_or_default();
         let before_props = props.clone();
@@ -1174,6 +1188,18 @@ impl LinePropsDialogState {
         };
         let active_id = cur_struct as i32;
         let mut width = get_or_default_module(&props.modules, active_id, for_all_flag).width;
+        if width == 0 {
+            if let Some(step_w) = self
+                .working
+                .curve
+                .as_ref()
+                .and_then(|c| c.steps.first())
+                .map(|s| s.widening_width)
+                .filter(|&w| w > 0)
+            {
+                width = step_w;
+            }
+        }
         let mut width_changed = false;
 
         ui.horizontal(|ui| {
@@ -1205,11 +1231,6 @@ impl LinePropsDialogState {
                 ui.vertical(|ui| {
                     ui.set_width(half_w - 6.0);
                     win32_checkbox(ui, &mut props.execute_immediately, "Artırmayı hemen uygula");
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Fonksiyon:");
-                        self.show_function_selector(ui, "lp_artirma_fn", 110.0, is_kw, false);
-                    });
                 });
                 div_x = ui.cursor().left() + 2.0;
                 ui.add_space(10.0);
@@ -1275,6 +1296,9 @@ impl LinePropsDialogState {
             || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
         {
             let m = get_or_insert_module(&mut props.modules, final_id);
+            if m.width == 0 && width > 0 {
+                m.width = width;
+            }
             if nar_pos_changed {
                 m.narrowing_position = nar_pos;
             }
@@ -1296,7 +1320,6 @@ impl LinePropsDialogState {
         ctx: &egui::Context,
         catalog: &StollCatalog,
         choices: &[(String, String)],
-        is_kw: bool,
     ) {
         let mut props = self.working.binding_off.clone().unwrap_or_default();
         let before_props = props.clone();
@@ -1304,9 +1327,6 @@ impl LinePropsDialogState {
         win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
             ui.horizontal(|ui| {
                 win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
-                ui.add_space(28.0);
-                ui.label("Fonksiyon:");
-                self.show_function_selector(ui, "lp_remayoz_fn", 110.0, is_kw, false);
             });
         });
 
@@ -1526,7 +1546,12 @@ impl LinePropsDialogState {
                 cur_kind.label_tr()
             };
             ui.add_enabled_ui(pt_func_enabled, |ui| {
-                win32_combo_scope(ui, |ui| {
+                let kind_opts = [
+                    PointKind::Normal.to_id(),
+                    PointKind::TopLeftNeck.to_id(),
+                    PointKind::Hole.to_id(),
+                ];
+                let combo_resp = win32_combo_scope(ui, |ui| {
                     egui::ComboBox::from_id_salt(format!("lp_pt_func_{point_slot}"))
                         .width(210.0)
                         .selected_text(cur_label)
@@ -1543,8 +1568,15 @@ impl LinePropsDialogState {
                                     lbl,
                                 );
                             }
-                        });
+                        })
+                        .response
                 });
+                cycle_combo_on_wheel(
+                    ui,
+                    &combo_resp,
+                    &mut pt_copy.punkt_art_tag_id,
+                    &kind_opts,
+                );
             });
         });
 
@@ -1880,7 +1912,7 @@ impl LinePropsDialogState {
                     let bo_types = ["Modül", "RA"];
                     let prev_bo = **bo_idx;
                     let cur_bo = bo_types.get(prev_bo).copied().unwrap_or("Modül");
-                    win32_combo_scope(ui, |ui| {
+                    let combo_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt(format!("lp_bo_type_{id_tag}"))
                             .width(210.0)
                             .selected_text(cur_bo)
@@ -1888,8 +1920,10 @@ impl LinePropsDialogState {
                                 for (i, &lbl) in bo_types.iter().enumerate() {
                                     ui.selectable_value(*bo_idx, i, lbl);
                                 }
-                            });
+                            })
+                            .response
                     });
+                    cycle_combo_on_wheel(ui, &combo_resp, *bo_idx, &[0, 1]);
                     if **bo_idx != prev_bo {
                         active_category = if **bo_idx == 1 {
                             PreviewCategory::BindOffCa
@@ -1964,7 +1998,7 @@ impl LinePropsDialogState {
                     self.cached_cat_choices = Some((cache_key, built.clone()));
                     built
                 };
-                win32_combo_scope(ui, |ui| {
+                let combo_resp = win32_combo_scope(ui, |ui| {
                     egui::ComboBox::from_id_salt(format!(
                         "lp_mod_combo_{id_tag}_{}_{}_{}",
                         effective_struct_id,
@@ -1992,8 +2026,34 @@ impl LinePropsDialogState {
                                 guid_changed = true;
                             }
                         }
-                    });
+                    })
+                    .response
                 });
+                let wheel_step = combo_wheel_step(ui, &combo_resp);
+                if wheel_step != 0 {
+                    let cur_pos = if cur_guid.is_empty() || cur_guid.eq_ignore_ascii_case(ZERO_GUID) {
+                        0
+                    } else {
+                        cat_choices
+                            .iter()
+                            .position(|(g, _)| g.eq_ignore_ascii_case(cur_guid))
+                            .map(|i| i + 1)
+                            .unwrap_or(0)
+                    };
+                    let next_pos = if wheel_step > 0 {
+                        (cur_pos + 1).min(cat_choices.len())
+                    } else {
+                        cur_pos.saturating_sub(1)
+                    };
+                    if next_pos != cur_pos {
+                        *cur_guid = if next_pos == 0 {
+                            ZERO_GUID.to_string()
+                        } else {
+                            cat_choices[next_pos - 1].0.clone()
+                        };
+                        guid_changed = true;
+                    }
+                }
 
                 ui.add_space(8.0);
 
@@ -2274,7 +2334,7 @@ fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
     } else {
         format!("{}", *idx)
     };
-    win32_combo_scope(ui, |ui| {
+    let combo_resp = win32_combo_scope(ui, |ui| {
         egui::ComboBox::from_id_salt(id_salt)
             .width(44.0)
             .selected_text(label)
@@ -2283,8 +2343,11 @@ fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
                 for n in 1..=20 {
                     ui.selectable_value(idx, n, format!("{n}"));
                 }
-            });
+            })
+            .response
     });
+    let idx_opts: Vec<i32> = (0..=20).collect();
+    cycle_combo_on_wheel(ui, &combo_resp, idx, &idx_opts);
 }
 
 fn np_tenths_edit(ui: &mut Ui, id_salt: &str, val_x100: &mut i32) {
@@ -3012,7 +3075,7 @@ impl NecklinePropsDialogState {
                                                 built
                                             };
 
-                                            win32_combo_scope(ui, |ui| {
+                                            let combo_resp = win32_combo_scope(ui, |ui| {
                                                 egui::ComboBox::from_id_salt(format!(
                                                     "neck_mod_combo_{eff_struct}"
                                                 ))
@@ -3040,8 +3103,38 @@ impl NecklinePropsDialogState {
                                                             guid_changed = true;
                                                         }
                                                     }
-                                                });
+                                                })
+                                                .response
                                             });
+                                            let wheel_step = combo_wheel_step(ui, &combo_resp);
+                                            if wheel_step != 0 {
+                                                let cur_pos = if cur_guid.is_empty()
+                                                    || cur_guid.eq_ignore_ascii_case(ZERO_GUID)
+                                                {
+                                                    0
+                                                } else {
+                                                    cat_choices
+                                                        .iter()
+                                                        .position(|(g, _)| {
+                                                            g.eq_ignore_ascii_case(&cur_guid)
+                                                        })
+                                                        .map(|i| i + 1)
+                                                        .unwrap_or(0)
+                                                };
+                                                let next_pos = if wheel_step > 0 {
+                                                    (cur_pos + 1).min(cat_choices.len())
+                                                } else {
+                                                    cur_pos.saturating_sub(1)
+                                                };
+                                                if next_pos != cur_pos {
+                                                    cur_guid = if next_pos == 0 {
+                                                        ZERO_GUID.to_string()
+                                                    } else {
+                                                        cat_choices[next_pos - 1].0.clone()
+                                                    };
+                                                    guid_changed = true;
+                                                }
+                                            }
 
                                             ui.add_space(8.0);
 

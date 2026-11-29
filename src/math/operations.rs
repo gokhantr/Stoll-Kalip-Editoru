@@ -93,7 +93,7 @@ pub fn insert_line_before(
     };
     if pos == 0 && has_base {
         new_line.rows = 0;
-        new_line.stitches = if side == LineSide::Left { -80 } else { 80 };
+        new_line.stitches = if side == LineSide::Left { -100 } else { 100 };
         recalc_line_from_stitches_and_rows(&mut new_line, &hdr);
     }
     new_line.index = (pos + 1) as i32;
@@ -503,6 +503,9 @@ pub fn sync_mirrored_right_lines(doc: &mut FormDocument, elem_idx: usize) {
                     s.step_width = -s.step_width;
                 }
             }
+            if let Some(ref mut meta) = r.curve_meta {
+                meta.steps_hash = crate::model::compute_curve_steps_hash(&c.steps);
+            }
         }
         for (j, pt) in r.points.iter_mut().enumerate() {
             if let Some(&tid) = line_pt_tag_ids.get(i).and_then(|v| v.get(j)) {
@@ -732,6 +735,8 @@ pub fn apply_directives_to_lines(
                             step_drive: drive,
                             reverse_j,
                             min_step_height: min_h,
+                            j_depth: 0,
+                            control_points: Vec::new(),
                         });
                         let custom = reverse_j
                             || parity_mode != CourseParityMode::Any

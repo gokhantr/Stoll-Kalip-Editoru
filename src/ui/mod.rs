@@ -268,8 +268,11 @@ impl UiState {
     }
 
     pub fn any_modal_open(&self) -> bool {
+        self.curve_editor_req.is_some() || self.any_modal_open_except_curve()
+    }
+
+    pub fn any_modal_open_except_curve(&self) -> bool {
         self.line_props_req.is_some()
-            || self.curve_editor_req.is_some()
             || self.point_multiply_req.is_some()
             || self.format_convert_req.is_some()
             || self.about_open
@@ -328,7 +331,6 @@ pub enum AppAction {
     InsertLineBefore,
     AddClosingLine,
     QuickStartTemel,
-    QuickStartRectangle,
     CopySelectedLines,
     PasteReplaceLines,
     PasteInsertLines,
