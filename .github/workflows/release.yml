@@ -49,6 +49,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            target/x86_64-pc-windows-msvc/release/Stoll_Kalip_Editoru_*.exe
             target/x86_64-pc-windows-msvc/release/Stoll_Kalip_Editoru_*.zip
           generate_release_notes: true
