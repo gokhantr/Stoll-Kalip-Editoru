@@ -261,10 +261,14 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
             if h.external_local_modules.is_empty() && raw_guid_count == 0 {
                 // Preserve Stoll orphan `NameExterneLokaleModule = N` when no GUID pairs existed
                 push_kv(out, k, orig_v);
-            } else if let Some(m) = h.external_local_modules.get(ext_name_idx) {
-                push_kv(out, k, &m.name);
-                ext_name_idx += 1;
+            } else if raw_guid_count > 0 {
+                if let Some(m) = h.external_local_modules.get(ext_name_idx) {
+                    push_kv(out, k, &m.name);
+                    ext_name_idx += 1;
+                }
             }
+            // If raw_guid_count == 0 && !external_local_modules.is_empty(), skip the orphan
+            // Name slot so all (Guid, Name) pairs are emitted cleanly together below.
             continue;
         }
         let v = match k.as_str() {

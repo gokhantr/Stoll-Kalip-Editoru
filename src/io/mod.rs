@@ -109,6 +109,126 @@ pub fn save_file(doc: &FormDocument, path: impl AsRef<Path>) -> Result<(), IoErr
     save_file_with_options(doc, path, SaveOptions::default())
 }
 
+/// Prepare a `FormDocument` for saving (update header name, regenerate GUIDs on Save As,
+/// clear `write_protected` before writing, close open closed-contour elements, enforce
+/// monotonic line `TagID`s, and validate), write atomically to `path`, and commit the
+/// updated state back into `doc` ONLY if writing succeeds.
+pub fn prepare_and_save_doc(
+    doc: &mut FormDocument,
+    path: impl AsRef<Path>,
+    save_as: bool,
+) -> Result<crate::math::ValidationReport, IoError> {
+    let path_ref = path.as_ref();
+    let mut to_save = doc.clone();
+
+    if let Some(stem) = path_ref.file_stem().and_then(|s| s.to_str()) {
+        if !stem.is_empty() {
+            to_save.header.name = stem.to_string();
+        }
+    }
+    if save_as {
+        // Farklı Kaydet: M1plus deseninde kaynak kalıpla TagId/GuidId çakışmasını önlemek için yeni kimlik üret.
+        to_save.header.tag_id =
+            format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
+        for el in &mut to_save.elements {
+            el.guid_id = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
+        }
+    }
+
+    // Clear write_protected BEFORE writing so a Save As copy of a read-only pattern is writable on disk.
+    to_save.header.write_protected = false;
+    // Auto-close any open closed-contour elements before saving
+    crate::math::ensure_all_closing_lines(&mut to_save);
+    // Ensure TagIDs are strictly monotonic within every side (matching 100% of Stoll files)
+    to_save.ensure_monotonic_line_tag_ids();
+
+    let report = crate::math::validate_document(&to_save);
+    save_file(&to_save, path_ref)?;
+
+    to_save.file_path = Some(path_ref.to_path_buf());
+    to_save.dirty = false;
+    *doc = to_save;
+    Ok(report)
+}
+
+/// Atomically write `bytes` to `path` by writing to a sibling temporary file,
+/// flushing to disk (`sync_all`), and replacing the target via Win32 `MoveFileExW`
+/// (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). If any step fails, the
+/// temporary file is cleaned up and the existing target file remains intact.
+fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("stoll_form");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{fname}.tmp.{pid}.{nanos}"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(IoError::Io(e));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        extern "system" {
+            fn MoveFileExW(
+                lp_existing_file_name: *const u16,
+                lp_new_file_name: *const u16,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let src: Vec<u16> = tmp_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src.as_ptr(),
+                dst.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(IoError::Io(err));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(IoError::Io(e));
+        }
+        Ok(())
+    }
+}
+
 /// Save a `FormDocument` to disk with custom `SaveOptions`.
 pub fn save_file_with_options(
     doc: &FormDocument,
@@ -127,9 +247,7 @@ pub fn save_file_with_options(
     } else {
         save_to_bytes_with_options(doc, options)?
     };
-    let mut f = File::create(path_ref)?;
-    f.write_all(&bytes)?;
-    Ok(())
+    write_bytes_atomically(path_ref, &bytes)
 }
 
 /// Serialize a `FormDocument` to an in-memory OLE2 Compound File byte vector.
@@ -244,9 +362,7 @@ pub fn save_form_curve_to_bytes(curve: &crate::model::CurveData) -> Result<Vec<u
 /// Save a standalone curve (`[Kurve]` + `[KurvenLinie]` blocks) to a Stoll `.FormCurve` OLE2 CFB v3 file.
 pub fn save_form_curve(path: impl AsRef<Path>, curve: &crate::model::CurveData) -> Result<(), IoError> {
     let bytes = save_form_curve_to_bytes(curve)?;
-    let mut f = File::create(path.as_ref())?;
-    f.write_all(&bytes)?;
-    Ok(())
+    write_bytes_atomically(path.as_ref(), &bytes)
 }
 
 /// Load a standalone Stoll `.FormCurve` OLE2 CFB v3 file from disk into `CurveData`.

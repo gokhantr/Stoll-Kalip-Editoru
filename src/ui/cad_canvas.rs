@@ -479,6 +479,94 @@ impl CadCanvasState {
             }
         }
 
+        // Keyboard arrow-key nudging while Eleman Taşı mode is active (consumed before grid_table)
+        if !modal_open && !ui.ctx().wants_keyboard_input() && self.moving_elem.is_some() {
+            let (dx_dir, dy_dir, finish_enter) = ui.ctx().input_mut(|i| {
+                let mods = if i.modifiers.shift {
+                    egui::Modifiers::SHIFT
+                } else {
+                    egui::Modifiers::NONE
+                };
+                let mut dx = 0i32;
+                let mut dy = 0i32;
+                if i.consume_key(mods, egui::Key::ArrowLeft) {
+                    dx -= 1;
+                }
+                if i.consume_key(mods, egui::Key::ArrowRight) {
+                    dx += 1;
+                }
+                if i.consume_key(mods, egui::Key::ArrowUp) {
+                    dy += 1;
+                }
+                if i.consume_key(mods, egui::Key::ArrowDown) {
+                    dy -= 1;
+                }
+                let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                (dx, dy, enter)
+            });
+
+            if finish_enter {
+                self.moving_elem = None;
+            } else if dx_dir != 0 || dy_dir != 0 {
+                let step = if shift_held { 10 } else { 1 };
+                let dx_st = dx_dir * step;
+                let dy_rows = dy_dir * step;
+                if let Some(ref mut mv) = self.moving_elem {
+                    let hdr = doc.header.clone();
+                    let is_mm_mode =
+                        hdr.input_format == stoll_kalip_editoru::model::InputFormat::Mm;
+                    let basic_h_rows: i32 = doc
+                        .basic_element()
+                        .map(|e| e.left_lines.iter().map(|l| l.rows).sum())
+                        .unwrap_or(0);
+                    let el_h_rows: i32 = doc
+                        .elements
+                        .get(mv.elem_idx)
+                        .map(|e| e.left_lines.iter().map(|l| l.rows).sum())
+                        .unwrap_or(0);
+                    let max_y_rows = (basic_h_rows - el_h_rows).max(0) as f64;
+
+                    if let Some(el) = doc.elements.get(mv.elem_idx) {
+                        let new_x_st =
+                            (el.offset_x_stitches + (mv.side_sign * dx_st) as f64).round();
+                        let new_x_mm =
+                            stoll_kalip_editoru::math::round2(stitches_to_mm(new_x_st as i32, &hdr));
+                        let new_y_rows =
+                            (el.offset_y_rows + dy_rows as f64).round().clamp(0.0, max_y_rows);
+                        let new_y_mm = if is_mm_mode {
+                            stoll_kalip_editoru::math::round2(rows_to_mm(new_y_rows as i32, &hdr))
+                        } else {
+                            el.offset_y_mm
+                        };
+                        let changed = (el.offset_x_stitches - new_x_st).abs() > 1e-6
+                            || (el.offset_y_rows - new_y_rows).abs() > 1e-6
+                            || (is_mm_mode
+                                && ((el.offset_x_mm - new_x_mm).abs() > 1e-6
+                                    || (el.offset_y_mm - new_y_mm).abs() > 1e-6));
+                        if changed {
+                            if !mv.undo_pushed {
+                                undo.push("Eleman taşı", doc);
+                                mv.undo_pushed = true;
+                            }
+                            if let Some(el_mut) = doc.elements.get_mut(mv.elem_idx) {
+                                el_mut.offset_x_stitches = new_x_st;
+                                el_mut.offset_x_mm = new_x_mm;
+                                el_mut.offset_y_rows = new_y_rows;
+                                if is_mm_mode {
+                                    el_mut.offset_y_mm = new_y_mm;
+                                }
+                            }
+                            mv.orig_offset_x_st = new_x_st;
+                            mv.orig_offset_x_mm = new_x_mm;
+                            mv.orig_offset_y_rows = new_y_rows;
+                            mv.orig_offset_y_mm = new_y_mm;
+                            doc_mutated = true;
+                        }
+                    }
+                }
+            }
+        }
+
         if !modal_open && response.secondary_clicked() {
             self.context_target_elem = response.interact_pointer_pos().and_then(|p| {
                 let (wx_mm, wy_mm) = screen_to_world_mm(p);
@@ -1337,7 +1425,7 @@ impl CadCanvasState {
         self.paint_top_overlay_strip(ui, rect, doc, state, hover_pos, &screen_to_world_mm);
 
         if let Some(ref mv) = self.moving_elem {
-            let banner_w = 360.0_f32.min(rect.width() - 24.0);
+            let banner_w = 500.0_f32.min(rect.width() - 24.0);
             let banner_r = Rect::from_center_size(
                 pos2(rect.center().x, rect.top() + 56.0),
                 vec2(banner_w, 26.0),
@@ -1355,10 +1443,23 @@ impl CadCanvasState {
                     .max_rect(banner_r.shrink2(vec2(8.0, 2.0)))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
+            let pos_hint = doc
+                .elements
+                .get(mv.elem_idx)
+                .map(|el| {
+                    let (dist_top, _) = element_distance_from_top(doc, mv.elem_idx);
+                    let y_val = match el.y_ref_line {
+                        YReferenceLine::EndLine => format!("Bitiş:{:.0}", dist_top),
+                        YReferenceLine::BaseLine => format!("Zemin:{:.0}", el.offset_y_rows),
+                    };
+                    format!("  [X:{:.0} | {}]", el.offset_x_stitches, y_val)
+                })
+                .unwrap_or_default();
             child.label(
                 egui::RichText::new(format!(
-                    "Taşıma Modu: Eleman {} — Sürükle (Shift: Eksen kilidi)",
-                    mv.elem_idx + 1
+                    "Taşıma: Eleman {} — Sürükle / Ok tuşları (Shift: ±10){}",
+                    mv.elem_idx + 1,
+                    pos_hint
                 ))
                 .font(bold_font(10.5))
                 .color(colors::TEXT_BLACK),

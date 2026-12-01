@@ -69,6 +69,60 @@ pub fn show_elements_strip(
                         .font(bold_font(11.5))
                         .color(colors::TEXT_BLACK),
                 );
+                if elem_count > 1 {
+                    let all_active = state.all_elements_selected;
+                    let (btn_rect, btn_resp) =
+                        ui.allocate_exact_size(vec2(24.0, 20.0), Sense::click());
+                    let bg = if all_active {
+                        colors::WIN_BLUE_FILL
+                    } else if btn_resp.hovered() {
+                        colors::WIN_BLUE_HOVER
+                    } else {
+                        colors::CARD_BG
+                    };
+                    let stroke_col = if all_active || btn_resp.hovered() {
+                        colors::WIN_BLUE
+                    } else {
+                        colors::BORDER_MID
+                    };
+                    ui.painter().rect(
+                        btn_rect,
+                        CornerRadius::same(3),
+                        bg,
+                        Stroke::new(1.0_f32, stroke_col),
+                        StrokeKind::Inside,
+                    );
+                    // Crisp minimal eye icon (represents "Show all elements")
+                    let c = btn_rect.center();
+                    let icon_col = if all_active {
+                        colors::WIN_BLUE
+                    } else {
+                        colors::TEXT_BLACK
+                    };
+                    let eye_pts_top = [
+                        egui::pos2(c.x - 6.5, c.y),
+                        egui::pos2(c.x - 3.0, c.y - 3.8),
+                        egui::pos2(c.x + 3.0, c.y - 3.8),
+                        egui::pos2(c.x + 6.5, c.y),
+                    ];
+                    let eye_pts_bot = [
+                        egui::pos2(c.x - 6.5, c.y),
+                        egui::pos2(c.x - 3.0, c.y + 3.8),
+                        egui::pos2(c.x + 3.0, c.y + 3.8),
+                        egui::pos2(c.x + 6.5, c.y),
+                    ];
+                    ui.painter()
+                        .add(egui::Shape::line(eye_pts_top.to_vec(), Stroke::new(1.3_f32, icon_col)));
+                    ui.painter()
+                        .add(egui::Shape::line(eye_pts_bot.to_vec(), Stroke::new(1.3_f32, icon_col)));
+                    ui.painter().circle_filled(c, 2.0, icon_col);
+                    if btn_resp
+                        .on_hover_text("Tüm elemanları çizimde göster")
+                        .clicked()
+                    {
+                        state.all_elements_selected = true;
+                    }
+                }
                 if win32_button(ui, "+ Ekle", vec2(52.0, 20.0), true).clicked() {
                     actions.push(AppAction::AddElement);
                 }

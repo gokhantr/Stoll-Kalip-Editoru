@@ -7,19 +7,21 @@ use stoll_kalip_editoru::model::{FormDocument, InputFormat, LineSide, UndoStack}
 use crate::ui::grid_table::flush_active_grid_edit;
 use crate::ui::icons::{paint_icon, paint_studio_glyph, IconKind, StudioGlyph};
 use crate::ui::theme::{bold_font, colors, regular_font, win32_numeric_text_edit};
-use crate::ui::{AppAction, SignMode, TableMode, UiState};
+use crate::ui::{AppAction, OpenDocSummary, SignMode, TableMode, UiState};
 
-/// Render the top Menu Bar (`Dosya`, `Görünüm`, `Çizgiler-Giriş`, `Tablolar`, `?`)
-/// matching `MENU 10800` in `bin\tr\vecformeditor.exe` 1:1.
+/// Render the top Menu Bar (`Dosya`, `Düzenle`, `Görünüm`, `Çizgiler-Giriş`, `Tablolar`, `Pencere`, `?`).
 pub fn show_menu_bar(
     ui: &mut Ui,
     doc: &mut FormDocument,
     undo: &mut UndoStack,
     state: &mut UiState,
+    open_docs: &[OpenDocSummary],
+    compare_active: bool,
     actions: &mut Vec<AppAction>,
 ) {
-    let can_undo = undo.can_undo();
-    let can_redo = undo.can_redo();
+    let editable = !compare_active;
+    let can_undo = editable && undo.can_undo();
+    let can_redo = editable && undo.can_redo();
     let elem = doc.elements.get(state.selected_elem);
     let mirrored = elem.map(|e| e.mirrored).unwrap_or(true);
 
@@ -50,32 +52,38 @@ pub fn show_menu_bar(
                         actions.push(AppAction::OpenShp);
                         ui.close_menu();
                     }
+                    if menu_item(ui, "Kalıpları Karşılaştır (Hayalet) ...", "", true) {
+                        actions.push(AppAction::OpenCompareDialog);
+                        ui.close_menu();
+                    }
                     ui.separator();
 
-                    ui.menu_button("Veri al ...", |ui| {
-                        if ui.button(".dxf-kesimi ...").clicked() {
-                            actions.push(AppAction::ImportDxf);
-                            ui.close_menu();
-                        }
-                        if ui.button("Harici tablo (.csv / .tsv) ...").clicked() {
-                            actions.push(AppAction::ImportExternalTable);
-                            ui.close_menu();
-                        }
-                        let _ = menu_item(ui, ".shpx-kesimi ...", "", false);
-                        let _ = menu_item(ui, ".GKS ölçülendirme kalıbı ...", "", false);
-                    });
+                    ui.add_enabled_ui(editable, |ui| {
+                        ui.menu_button("Veri al ...", |ui| {
+                            if ui.button(".dxf-kesimi ...").clicked() {
+                                actions.push(AppAction::ImportDxf);
+                                ui.close_menu();
+                            }
+                            if ui.button("Harici tablo (.csv / .tsv) ...").clicked() {
+                                actions.push(AppAction::ImportExternalTable);
+                                ui.close_menu();
+                            }
+                            let _ = menu_item(ui, ".shpx-kesimi ...", "", false);
+                            let _ = menu_item(ui, ".GKS ölçülendirme kalıbı ...", "", false);
+                        });
 
-                    ui.menu_button("Veri aktar ...", |ui| {
-                        if ui.button(".shp/.shv M1-Formatında").clicked() {
-                            actions.push(AppAction::SaveAs);
-                            ui.close_menu();
-                        }
-                        if ui.button("Çizgi tablosu (.csv) ...").clicked() {
-                            actions.push(AppAction::ExportCsvTable);
-                            ui.close_menu();
-                        }
-                        let _ = menu_item(ui, ".shpx-kesimi ...", "", false);
-                        let _ = menu_item(ui, ".ssf ...", "", false);
+                        ui.menu_button("Veri aktar ...", |ui| {
+                            if ui.button(".shp/.shv M1-Formatında").clicked() {
+                                actions.push(AppAction::SaveAs);
+                                ui.close_menu();
+                            }
+                            if ui.button("Çizgi tablosu (.csv) ...").clicked() {
+                                actions.push(AppAction::ExportCsvTable);
+                                ui.close_menu();
+                            }
+                            let _ = menu_item(ui, ".shpx-kesimi ...", "", false);
+                            let _ = menu_item(ui, ".ssf ...", "", false);
+                        });
                     });
                     ui.separator();
 
@@ -109,34 +117,41 @@ pub fn show_menu_bar(
                     });
                     ui.separator();
 
-                    ui.menu_button("çevrim ve giriş formatı ...", |ui| {
-                        let fmt = doc.header.input_format;
-                        if ui
-                            .add_enabled(fmt != InputFormat::Steps, egui::Button::new("İlmekler => Basamaklar"))
-                            .clicked()
-                        {
-                            actions.push(AppAction::ConvertFormat(InputFormat::Steps));
-                            ui.close_menu();
-                        }
-                        if ui
-                            .add_enabled(fmt != InputFormat::Stitches, egui::Button::new("Basamaklar => İlmekler"))
-                            .clicked()
-                        {
-                            actions.push(AppAction::ConvertFormat(InputFormat::Stitches));
-                            ui.close_menu();
-                        }
+                    ui.add_enabled_ui(editable, |ui| {
+                        ui.menu_button("çevrim ve giriş formatı ...", |ui| {
+                            let fmt = doc.header.input_format;
+                            if ui
+                                .add_enabled(fmt != InputFormat::Steps, egui::Button::new("İlmekler => Basamaklar"))
+                                .clicked()
+                            {
+                                actions.push(AppAction::ConvertFormat(InputFormat::Steps));
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(fmt != InputFormat::Stitches, egui::Button::new("Basamaklar => İlmekler"))
+                                .clicked()
+                            {
+                                actions.push(AppAction::ConvertFormat(InputFormat::Stitches));
+                                ui.close_menu();
+                            }
+                        });
                     });
                     ui.separator();
 
-                    if menu_item(ui, "Kaydet", "Ctrl+S", true) {
+                    if menu_item(ui, "Kaydet", "Ctrl+S", editable) {
                         actions.push(AppAction::Save);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Adıyla kaydet...", "F12", true) {
+                    let any_dirty = open_docs.iter().any(|d| d.dirty);
+                    if menu_item(ui, "Tümünü Kaydet", "Ctrl+Shift+S", any_dirty) {
+                        actions.push(AppAction::SaveAll);
+                        ui.close_menu();
+                    }
+                    if menu_item(ui, "Adıyla kaydet...", "F12", editable) {
                         actions.push(AppAction::SaveAs);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Yeniden hesapla ve adıyla kayıt et...", "", true) {
+                    if menu_item(ui, "Yeniden hesapla ve adıyla kayıt et...", "", editable) {
                         actions.push(AppAction::RecalcSaveAs);
                         ui.close_menu();
                     }
@@ -146,11 +161,11 @@ pub fn show_menu_bar(
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Sayfa görünümü", "", true) {
+                    if menu_item(ui, "Sayfa görünümü", "", editable) {
                         actions.push(AppAction::ShowPrintPreview);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Yazdır...", "", true) {
+                    if menu_item(ui, "Yazdır...", "", editable) {
                         actions.push(AppAction::PrintDocument);
                         ui.close_menu();
                     }
@@ -180,6 +195,10 @@ pub fn show_menu_bar(
                     }
                     ui.separator();
 
+                    if menu_item(ui, "Kapat", "Ctrl+W", true) {
+                        actions.push(AppAction::CloseActiveDoc);
+                        ui.close_menu();
+                    }
                     if menu_item(ui, "Bitir", "Alt+F4", true) {
                         actions.push(AppAction::Exit);
                         ui.close_menu();
@@ -220,7 +239,7 @@ pub fn show_menu_bar(
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Kopyala", "Ctrl+C", has_sel) {
+                    if menu_item(ui, "Kopyala", "Ctrl+C", editable && has_sel) {
                         actions.push(if in_markers {
                             AppAction::CopySelectedMarkers
                         } else {
@@ -228,7 +247,7 @@ pub fn show_menu_bar(
                         });
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Ekle+Yapıştır", "Ctrl+Shift+V", has_copied) {
+                    if menu_item(ui, "Ekle+Yapıştır", "Ctrl+Shift+V", editable && has_copied) {
                         actions.push(if in_markers {
                             AppAction::PasteInsertMarkers
                         } else {
@@ -236,7 +255,7 @@ pub fn show_menu_bar(
                         });
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Üzerine Yapıştır", "Ctrl+V", has_copied) {
+                    if menu_item(ui, "Üzerine Yapıştır", "Ctrl+V", editable && has_copied) {
                         actions.push(if in_markers {
                             AppAction::PasteReplaceMarkers
                         } else {
@@ -245,7 +264,7 @@ pub fn show_menu_bar(
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Seçili Satırı Sil", "Delete", can_del) {
+                    if menu_item(ui, "Seçili Satırı Sil", "Delete", editable && can_del) {
                         actions.push(if in_markers {
                             AppAction::DeleteSelectedMarker
                         } else {
@@ -332,37 +351,39 @@ pub fn show_menu_bar(
                         ui.close_menu();
                     }
                     ui.separator();
-                    let mut tip_a = doc.header.hand_knitting_method;
-                    if ui
-                        .checkbox(&mut tip_a, "Kalıb örnekleri için tip A")
-                        .changed()
-                    {
-                        undo.push("Kalıb örnekleri için tip A", doc);
-                        doc.header.hand_knitting_method = tip_a;
-                        doc.dirty = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    ui.menu_button("Başlama", |ui| {
-                        let mut fst = doc.header.form_start_type;
+                    ui.add_enabled_ui(editable, |ui| {
+                        let mut tip_a = doc.header.hand_knitting_method;
                         if ui
-                            .radio_value(&mut fst, 1, "Önce arttır sonra ör")
+                            .checkbox(&mut tip_a, "Kalıb örnekleri için tip A")
                             .changed()
                         {
-                            undo.push("Başlama tipi", doc);
-                            doc.header.form_start_type = fst;
+                            undo.push("Kalıb örnekleri için tip A", doc);
+                            doc.header.hand_knitting_method = tip_a;
                             doc.dirty = true;
                             ui.close_menu();
                         }
-                        if ui
-                            .radio_value(&mut fst, 2, "Önce ör sonra arttır")
-                            .changed()
-                        {
-                            undo.push("Başlama tipi", doc);
-                            doc.header.form_start_type = fst;
-                            doc.dirty = true;
-                            ui.close_menu();
-                        }
+                        ui.separator();
+                        ui.menu_button("Başlama", |ui| {
+                            let mut fst = doc.header.form_start_type;
+                            if ui
+                                .radio_value(&mut fst, 1, "Önce arttır sonra ör")
+                                .changed()
+                            {
+                                undo.push("Başlama tipi", doc);
+                                doc.header.form_start_type = fst;
+                                doc.dirty = true;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .radio_value(&mut fst, 2, "Önce ör sonra arttır")
+                                .changed()
+                            {
+                                undo.push("Başlama tipi", doc);
+                                doc.header.form_start_type = fst;
+                                doc.dirty = true;
+                                ui.close_menu();
+                            }
+                        });
                     });
                 });
 
@@ -451,6 +472,46 @@ pub fn show_menu_bar(
                     }
                 });
 
+                // ── Pencere (Çoklu açık kalıp yönetimi) ────────────────────────
+                let win_title = if open_docs.len() > 1 {
+                    format!("Pencere ({})", open_docs.len())
+                } else {
+                    "Pencere".to_string()
+                };
+                ui.menu_button(win_title, |ui| {
+                    ui.set_min_width(270.0);
+                    let multi = open_docs.len() > 1;
+                    let any_dirty = open_docs.iter().any(|d| d.dirty);
+                    if menu_item(ui, "Sonraki Kalıp", "Ctrl+Tab", multi) {
+                        actions.push(AppAction::NextDoc);
+                        ui.close_menu();
+                    }
+                    if menu_item(ui, "Önceki Kalıp", "Ctrl+Shift+Tab", multi) {
+                        actions.push(AppAction::PrevDoc);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if menu_item(ui, "Tümünü Kaydet", "Ctrl+Shift+S", any_dirty) {
+                        actions.push(AppAction::SaveAll);
+                        ui.close_menu();
+                    }
+                    if menu_item(ui, "Aktif Kalıbı Kapat", "Ctrl+W", true) {
+                        actions.push(AppAction::CloseActiveDoc);
+                        ui.close_menu();
+                    }
+                    if !open_docs.is_empty() {
+                        ui.separator();
+                        for (idx, d) in open_docs.iter().enumerate() {
+                            let star = if d.dirty { " *" } else { "" };
+                            let lbl = format!("{}. {}{}", idx + 1, d.title, star);
+                            if menu_radio_item(ui, &lbl, "", d.active, true) {
+                                actions.push(AppAction::SwitchToDoc(idx));
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                });
+
                 // ── ? ───────────────────────────────────────────────────────────
                 ui.menu_button("?", |ui| {
                     ui.set_min_width(210.0);
@@ -484,13 +545,15 @@ pub fn show_toolbar(
     undo: &mut UndoStack,
     state: &mut UiState,
     available_update_tag: Option<&str>,
+    compare_active: bool,
+    compare_density: Option<(f64, f64, f64)>,
     actions: &mut Vec<AppAction>,
 ) {
     if !state.toolbars.standard {
         return;
     }
-    let can_undo = undo.can_undo();
-    let can_redo = undo.can_redo();
+    let can_undo = !compare_active && undo.can_undo();
+    let can_redo = !compare_active && undo.can_redo();
     let elem = doc.elements.get(state.selected_elem);
     let mirrored = elem.map(|e| e.mirrored).unwrap_or(true);
     let in_markers = state.table_mode.is_markers();
@@ -531,7 +594,7 @@ pub fn show_toolbar(
                     ChipIcon::Glyph(StudioGlyph::SaveFile),
                     "Kalıbı Kaydet (Ctrl+S)",
                     false,
-                    true,
+                    !compare_active,
                 ) {
                     actions.push(AppAction::Save);
                 }
@@ -563,7 +626,20 @@ pub fn show_toolbar(
                 tb_sep(ui);
 
                 // ── 1 cm İlmek Yoğunluğu (mandatory direct toolbar input) ────────
-                let factor = (doc.header.density_base_mm / 10.0).max(0.1);
+                let (cur_dx, cur_dy, cur_base_mm) = if compare_active {
+                    compare_density.unwrap_or((
+                        doc.header.density_x,
+                        doc.header.density_y,
+                        doc.header.density_base_mm,
+                    ))
+                } else {
+                    (
+                        doc.header.density_x,
+                        doc.header.density_y,
+                        doc.header.density_base_mm,
+                    )
+                };
+                let factor = (cur_base_mm / 10.0).max(0.1);
                 let mut new_dx: Option<f64> = None;
                 let mut new_dy: Option<f64> = None;
 
@@ -577,14 +653,14 @@ pub fn show_toolbar(
                 if let Some(txt) = win32_numeric_text_edit(
                     ui,
                     "tb_density_x_1cm",
-                    format!("{:.2}", doc.header.density_x / factor),
+                    format!("{:.2}", cur_dx / factor),
                     48.0,
                     true,
                 ) {
                     if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
                         if v > 0.0 && v.is_finite() {
                             let stored = (v * factor).clamp(1.0, 500.0);
-                            if (stored - doc.header.density_x).abs() > 1e-6 {
+                            if (stored - cur_dx).abs() > 1e-6 {
                                 new_dx = Some(stored);
                             }
                         }
@@ -595,14 +671,14 @@ pub fn show_toolbar(
                 if let Some(txt) = win32_numeric_text_edit(
                     ui,
                     "tb_density_y_1cm",
-                    format!("{:.2}", doc.header.density_y / factor),
+                    format!("{:.2}", cur_dy / factor),
                     48.0,
                     true,
                 ) {
                     if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
                         if v > 0.0 && v.is_finite() {
                             let stored = (v * factor).clamp(1.0, 500.0);
-                            if (stored - doc.header.density_y).abs() > 1e-6 {
+                            if (stored - cur_dy).abs() > 1e-6 {
                                 new_dy = Some(stored);
                             }
                         }
@@ -625,7 +701,7 @@ pub fn show_toolbar(
                     "Aynalama",
                     "Sağ tarafı otomatik aynala",
                     mirrored,
-                    true,
+                    !compare_active,
                 ) {
                     actions.push(AppAction::MirrorToggled(!mirrored));
                 }
@@ -636,7 +712,7 @@ pub fn show_toolbar(
                     "Detaylar",
                     "Basamak, Faktör, Arta kalan ve Grup sütunlarını göster/gizle",
                     state.show_detail_columns,
-                    true,
+                    !compare_active,
                 ) {
                     state.show_detail_columns = !state.show_detail_columns;
                 }
@@ -647,7 +723,7 @@ pub fn show_toolbar(
                     "İşaretler",
                     "Çizgiler / İşaretler görünümü arasında geçiş yap (F7/F9)",
                     in_markers,
-                    true,
+                    !compare_active,
                 ) {
                     flush_active_grid_edit(doc, undo, state);
                     if in_markers {
@@ -684,6 +760,17 @@ pub fn show_toolbar(
                         state.selected_rows.clear();
                         state.focused_cell = None;
                     }
+                }
+
+                if studio_icon_chip(
+                    ui,
+                    ChipIcon::Glyph(StudioGlyph::Columns),
+                    "Karşılaştır",
+                    "Birden fazla kalıbı hayalet katmanlarla üst üste karşılaştır",
+                    compare_active,
+                    true,
+                ) {
+                    actions.push(AppAction::ToggleCompareMode);
                 }
 
                 if studio_icon_chip(

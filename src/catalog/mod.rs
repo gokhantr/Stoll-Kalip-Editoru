@@ -13,8 +13,9 @@ use crate::model::{
 pub use settings::{
     clamp_rect_to_work_area, enable_per_monitor_dpi_awareness, export_settings_bundle,
     export_settings_bundle_with_template_path, import_settings_bundle,
-    import_settings_bundle_to_dir, monitor_work_area_for_rect, primary_monitor_scale_factor,
-    relocate_rect_into_work_area, validate_saved_window_placement, MonitorWorkRect, UserSettings,
+    import_settings_bundle_to_dir, monitor_scale_factor_for_rect, monitor_work_area_for_rect,
+    primary_monitor_scale_factor, relocate_rect_into_work_area, suspend_topmost_for_native_dialog,
+    validate_saved_window_placement, MonitorWorkRect, TopmostSuspendGuard, UserSettings,
     WindowPlacementPx,
 };
 
@@ -184,20 +185,128 @@ impl Default for StollCatalog {
     }
 }
 
+fn parse_m1_version_key(name: &str) -> Vec<u32> {
+    name.split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u32>().ok())
+        .collect()
+}
+
+fn defaultform_filenames(cut_type: ShapeCutType) -> (&'static str, &'static str) {
+    match cut_type {
+        ShapeCutType::Standard => ("defaultform.shp", "defaultform_user.shp"),
+        ShapeCutType::KwBodyFront | ShapeCutType::KwBodyBack => {
+            ("defaultformk&wbody.shp", "defaultformk&wbody_user.shp")
+        }
+        ShapeCutType::KwSleeves => ("defaultformk&wsleeve.shp", "defaultformk&wsleeve_user.shp"),
+        ShapeCutType::KwNeck => ("defaultformk&wneck.shp", "defaultformk&wneck_user.shp"),
+    }
+}
+
+/// Dynamically discover the active Stoll M1plus data root (`<root>\ConfigData\defaultform.shp`)
+/// without hardcoding any version number (works for `8.0.010`, `8.0.022`, `9.x`, etc.):
+/// 1. If launched from inside `...\M1plus\<ver>\bin\...`, prefer that exact `<ver>`'s data folder.
+/// 2. If `custom_defaultform` is configured inside a `ConfigData` folder, use its parent root.
+/// 3. Otherwise scan all standard M1plus roots (`D:\`, `C:\`, `E:\`, `ProgramData`, `Program Files*`)
+///    and pick the newest version directory containing `ConfigData\defaultform.shp`.
+pub fn discover_stoll_data_root(custom_defaultform: Option<&Path>) -> Option<PathBuf> {
+    let base_roots = [
+        PathBuf::from(r"D:\Stoll\M1plus"),
+        PathBuf::from(r"C:\Stoll\M1plus"),
+        PathBuf::from(r"E:\Stoll\M1plus"),
+        PathBuf::from(r"C:\ProgramData\Stoll\M1plus"),
+        PathBuf::from(r"C:\Program Files (x86)\Stoll\M1plus"),
+        PathBuf::from(r"C:\Program Files\Stoll\M1plus"),
+    ];
+
+    // 1. If running inside `...\M1plus\<version>\bin\vecformeditor.exe`, match that exact version first
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            if bin_dir
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bin"))
+            {
+                if let Some(ver_dir) = bin_dir.parent() {
+                    if ver_dir.join("ConfigData").join("defaultform.shp").is_file() {
+                        return Some(ver_dir.to_path_buf());
+                    }
+                    if let Some(ver_name) = ver_dir.file_name() {
+                        for root in &base_roots {
+                            let cand = root.join(ver_name);
+                            if cand.join("ConfigData").join("defaultform.shp").is_file() {
+                                return Some(cand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Custom `defaultform.shp` configured in Settings
+    if let Some(custom) = custom_defaultform {
+        if custom.is_file() {
+            if let Some(cfg_dir) = custom.parent() {
+                if cfg_dir
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ConfigData"))
+                {
+                    if let Some(root) = cfg_dir.parent() {
+                        return Some(root.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Dynamically scan all version subdirectories under standard M1plus roots, newest first
+    // (preferring pure version directories like `8.0.010` over suffixed editions like `8.0.010EE`).
+    let mut found: Vec<(Vec<u32>, bool, String, PathBuf)> = Vec::new();
+    for root in &base_roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.join("ConfigData").join("defaultform.shp").is_file() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let is_pure_ver =
+                        !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '.');
+                    found.push((parse_m1_version_key(&name), is_pure_ver, name, path));
+                }
+            }
+        }
+        if root.join("ConfigData").join("defaultform.shp").is_file() {
+            found.push((Vec::new(), false, String::new(), root.clone()));
+        }
+    }
+
+    found.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    found.into_iter().next().map(|(_, _, _, p)| p)
+}
+
 impl StollCatalog {
-    /// Auto-detect local Stoll M1plus data directory (`ConfigData` + `Database\Module\new`),
-    /// always falling back cleanly to embedded built-in presets/modules for standalone single-`.exe` portability.
+    /// Auto-detect local Stoll M1plus data directory (`ConfigData` + `Database\Module\new`)
+    /// across any installed M1plus version, falling back cleanly to embedded built-in presets/modules.
     pub fn load_with_autodetect() -> Self {
-        let candidates = [
-            PathBuf::from(r"D:\Stoll\M1plus\8.0.010"),
-            PathBuf::from(r"C:\Stoll\M1plus\8.0.010"),
-            PathBuf::from(r"D:\Stoll\M1plus"),
-            PathBuf::from(r"C:\Stoll\M1plus"),
-        ];
-        let found = candidates
-            .into_iter()
-            .find(|p| p.join("ConfigData").join("defaultform.shp").exists());
+        let settings = UserSettings::load();
+        let found = discover_stoll_data_root(settings.custom_stoll_defaultform_path.as_deref());
         Self::load_from_root(found.as_deref(), ShapeCutType::Standard)
+    }
+
+    /// Path to the active user template file (`defaultform_user.shp` or k&w equivalent):
+    /// - When M1plus is installed: directly `<M1plus_data_root>\ConfigData\defaultform_user.shp`
+    ///   (1:1 synchronized with original Stoll M1plus).
+    /// - When running standalone without M1plus: `%APPDATA%\kalipeditor\defaultform_user.shp`.
+    pub fn active_user_template_shp_path(&self) -> PathBuf {
+        if let Some(ref root) = self.stoll_data_root {
+            let (_, user_file) = defaultform_filenames(self.active_cut_type);
+            root.join("ConfigData").join(user_file)
+        } else {
+            UserSettings::user_template_shp_path()
+        }
     }
 
     pub fn load_from_root(stoll_root: Option<&Path>, cut_type: ShapeCutType) -> Self {
@@ -233,8 +342,9 @@ impl StollCatalog {
 
     /// Reload `Standart özellikler` presets when `SchnittArt` (`Tür`) changes (`[ENG-02]`),
     /// preserving all already-indexed modules and cached thumbnails.
-    /// User presets load from `%APPDATA%\kalipeditor\defaultform_user.shp` first, falling back
-    /// to Stoll `ConfigData\defaultform_user.shp` if the `%APPDATA%` file does not exist yet.
+    /// - When M1plus is installed: reads `Stoll` from `ConfigData\defaultform*.shp` and
+    ///   `Kendinin / Özel` directly from `ConfigData\defaultform*_user.shp` (1:1 with Stoll M1plus).
+    /// - When standalone (no M1plus): reads `Kendinin / Özel` from `%APPDATA%\kalipeditor\defaultform_user.shp`.
     pub fn reload_for_cut_type(&mut self, cut_type: ShapeCutType) {
         self.active_cut_type = cut_type;
         let mut stoll_presets = Vec::new();
@@ -248,30 +358,35 @@ impl StollCatalog {
             }
         }
 
-        let appdata_user_shp = UserSettings::user_template_shp_path();
-        let appdata_user_exists = appdata_user_shp.exists();
-        if appdata_user_exists {
-            load_presets_from_shp(&appdata_user_shp, true, &mut user_presets);
-        }
-
         if let Some(ref root) = self.stoll_data_root {
             let config_dir = root.join("ConfigData");
-            let (stoll_file, user_file) = match cut_type {
-                ShapeCutType::Standard => ("defaultform.shp", "defaultform_user.shp"),
-                ShapeCutType::KwBodyFront | ShapeCutType::KwBodyBack => {
-                    ("defaultformk&wbody.shp", "defaultformk&wbody_user.shp")
-                }
-                ShapeCutType::KwSleeves => {
-                    ("defaultformk&wsleeve.shp", "defaultformk&wsleeve_user.shp")
-                }
-                ShapeCutType::KwNeck => ("defaultformk&wneck.shp", "defaultformk&wneck_user.shp"),
-            };
+            let (stoll_file, user_file) = defaultform_filenames(cut_type);
 
             if stoll_presets.is_empty() {
                 load_presets_from_shp(&config_dir.join(stoll_file), false, &mut stoll_presets);
             }
-            if !appdata_user_exists {
-                load_presets_from_shp(&config_dir.join(user_file), true, &mut user_presets);
+            let m1_user_path = config_dir.join(user_file);
+            if m1_user_path.exists() {
+                load_presets_from_shp(&m1_user_path, true, &mut user_presets);
+            }
+            // Also merge any fallback/imported user presets stored in %APPDATA%\kalipeditor
+            let appdata_user_shp = UserSettings::user_template_shp_path();
+            if appdata_user_shp.exists() && appdata_user_shp != m1_user_path {
+                let mut extra = Vec::new();
+                load_presets_from_shp(&appdata_user_shp, true, &mut extra);
+                for pr in extra {
+                    if !user_presets
+                        .iter()
+                        .any(|u| u.display_name.eq_ignore_ascii_case(&pr.display_name))
+                    {
+                        user_presets.push(pr);
+                    }
+                }
+            }
+        } else {
+            let appdata_user_shp = UserSettings::user_template_shp_path();
+            if appdata_user_shp.exists() {
+                load_presets_from_shp(&appdata_user_shp, true, &mut user_presets);
             }
         }
 
@@ -292,14 +407,14 @@ impl StollCatalog {
         self.user_presets = user_presets;
     }
 
-    /// Save a line's knitting properties as a new custom user preset inside
-    /// `%APPDATA%\kalipeditor\defaultform_user.shp` and reload `user_presets`.
+    /// Save a line's knitting properties as a new custom user preset inside the active
+    /// `defaultform_user.shp` (Stoll `ConfigData` when installed, `%APPDATA%` when standalone).
     pub fn save_line_as_user_preset(
         &mut self,
         name: &str,
         line: &LineSegment,
     ) -> Result<usize, String> {
-        let path = UserSettings::user_template_shp_path();
+        let path = self.active_user_template_shp_path();
         self.save_line_as_user_preset_to(&path, name, line)
     }
 
@@ -400,16 +515,37 @@ impl StollCatalog {
         el.left_lines.push(tpl);
         el.renumber_lines(LineSide::Left);
 
-        save_file(&doc, user_shp_path)
-            .map_err(|e| format!("Özel şablon kaydedilemedi: {e}"))?;
-        self.reload_user_presets_from(user_shp_path);
-        Ok(self.user_presets.len().saturating_sub(1))
+        match save_file(&doc, user_shp_path) {
+            Ok(()) => {
+                self.reload_user_presets_from(user_shp_path);
+                Ok(self.user_presets.len().saturating_sub(1))
+            }
+            Err(primary_err) => {
+                // If M1plus ConfigData is read-only (e.g. under Program Files without admin rights),
+                // fall back gracefully to %APPDATA%\kalipeditor\defaultform_user.shp.
+                let fallback = UserSettings::user_template_shp_path();
+                if fallback != user_shp_path {
+                    if let Some(parent) = fallback.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    save_file(&doc, &fallback).map_err(|e| {
+                        format!(
+                            "Özel şablon kaydedilemedi ({primary_err}; yedek konum hatası: {e})"
+                        )
+                    })?;
+                    self.reload_for_cut_type(self.active_cut_type);
+                    Ok(self.user_presets.len().saturating_sub(1))
+                } else {
+                    Err(format!("Özel şablon kaydedilemedi: {primary_err}"))
+                }
+            }
+        }
     }
 
-    /// Delete a custom user preset at `idx` from `%APPDATA%\kalipeditor\defaultform_user.shp`
-    /// and reload `user_presets`.
+    /// Delete a custom user preset at `idx` from the active `defaultform_user.shp`
+    /// (Stoll `ConfigData` when installed, `%APPDATA%` when standalone) and reload `user_presets`.
     pub fn delete_user_preset(&mut self, idx: usize) -> Result<(), String> {
-        let path = UserSettings::user_template_shp_path();
+        let path = self.active_user_template_shp_path();
         self.delete_user_preset_from(&path, idx)
     }
 
@@ -511,8 +647,15 @@ impl StollCatalog {
             .unwrap_or_default()
     }
 
-    /// Infer Stoll `Remayözleme-tipi` (`0 = Modül`, `1 = RA`) from a module GUID's root membership.
+    /// Infer Stoll `Remayözleme-tipi` (`0 = Modül`, `1 = RA`) from a module GUID's root membership,
+    /// falling back to module name conventions (`_CA`, `_RA`, `Bind-off-CA`, etc.) for user/custom/local modules.
     pub fn bind_off_type_for_guid(&self, guid: &str) -> usize {
+        self.bind_off_type_for_guid_with_name(guid, None)
+    }
+
+    /// Same as `bind_off_type_for_guid`, also checking an optional external/local module name
+    /// (e.g. from `[Form].NameExterneLokaleModule`).
+    pub fn bind_off_type_for_guid_with_name(&self, guid: &str, extra_name: Option<&str>) -> usize {
         let norm = normalize_guid(guid);
         if norm.is_empty() || norm == "{00000000-0000-0000-0000-000000000000}" {
             return 0;
@@ -526,10 +669,41 @@ impl StollCatalog {
             .get(&ModuleCategory::BindOffCa)
             .is_some_and(|v| v.contains(&norm));
         if in_ca && !in_mod {
-            1
-        } else {
-            0
+            return 1;
         }
+        if in_mod && !in_ca {
+            return 0;
+        }
+
+        // Custom / user / subfolder / external-local module: inspect name for Stoll CA/RA markers
+        let is_ca_name = |raw: &str| -> bool {
+            let up = raw.trim().to_ascii_uppercase();
+            if up.is_empty() {
+                return false;
+            }
+            up.ends_with("_CA")
+                || up.ends_with("-CA")
+                || up.ends_with(" CA")
+                || up.ends_with("_RA")
+                || up.ends_with("-RA")
+                || up.ends_with(" RA")
+                || up.contains("BIND-OFF-CA")
+                || up.contains("BIND_OFF_CA")
+                || up.contains("BIND-OFF CA")
+                || up.contains("BINDOFF-CA")
+                || up.contains("BINDOFF_CA")
+        };
+
+        if let Some(name) = extra_name {
+            if is_ca_name(name) {
+                return 1;
+            }
+        }
+        let resolved = self.module_name(&norm);
+        if is_ca_name(&resolved) {
+            return 1;
+        }
+        0
     }
 
     /// Returns `true` if `guid` belongs to the flat `NarrowingMultistage` (`{34FFFFF6-...}`) DB tree.

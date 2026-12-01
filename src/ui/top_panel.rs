@@ -21,7 +21,8 @@ pub fn show_summary_strip(
     ui: &mut Ui,
     doc: &FormDocument,
     geom: &DocumentGeometry,
-    state: &UiState,
+    state: &mut UiState,
+    actions: &mut Vec<AppAction>,
 ) {
     let mirrored = doc
         .elements
@@ -346,6 +347,85 @@ pub fn show_summary_strip(
                         );
                     }
                 }
+
+                // Right-hand Yönergeler (Reglan / Artırma / Boy) spinners — live apply on change!
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let step_vals: Vec<i32> = (1..=20).collect();
+                    let prev_vals = (
+                        state.directive_narrowing,
+                        state.directive_widening,
+                        state.directive_height,
+                    );
+
+                    let boy_resp = win32_combo_scope(ui, |ui| {
+                        egui::ComboBox::from_id_salt("summary_dir_height")
+                            .width(38.0)
+                            .selected_text(state.directive_height.to_string())
+                            .show_ui(ui, |ui| {
+                                for &v in &step_vals {
+                                    ui.selectable_value(&mut state.directive_height, v, v.to_string());
+                                }
+                            })
+                            .response
+                    });
+                    cycle_combo_on_wheel(ui, &boy_resp, &mut state.directive_height, &step_vals);
+                    ui.label(
+                        egui::RichText::new("Boy:")
+                            .font(regular_font(10.5 * scale))
+                            .color(colors::TEXT_SECONDARY),
+                    )
+                    .on_hover_text("Boy basamak katı (1=her sıra, 2=çift may vb.)");
+
+                    let wid_resp = win32_combo_scope(ui, |ui| {
+                        egui::ComboBox::from_id_salt("summary_dir_widen")
+                            .width(38.0)
+                            .selected_text(state.directive_widening.to_string())
+                            .show_ui(ui, |ui| {
+                                for &v in &step_vals {
+                                    ui.selectable_value(&mut state.directive_widening, v, v.to_string());
+                                }
+                            })
+                            .response
+                    });
+                    cycle_combo_on_wheel(ui, &wid_resp, &mut state.directive_widening, &step_vals);
+                    ui.label(
+                        egui::RichText::new("Artırma:")
+                            .font(regular_font(10.5 * scale))
+                            .color(colors::TEXT_SECONDARY),
+                    )
+                    .on_hover_text("Artırma satırlarında ilmek basamak adımı");
+
+                    let nar_resp = win32_combo_scope(ui, |ui| {
+                        egui::ComboBox::from_id_salt("summary_dir_narrow")
+                            .width(38.0)
+                            .selected_text(state.directive_narrowing.to_string())
+                            .show_ui(ui, |ui| {
+                                for &v in &step_vals {
+                                    ui.selectable_value(&mut state.directive_narrowing, v, v.to_string());
+                                }
+                            })
+                            .response
+                    });
+                    cycle_combo_on_wheel(ui, &nar_resp, &mut state.directive_narrowing, &step_vals);
+                    ui.label(
+                        egui::RichText::new("Reglan:")
+                            .font(regular_font(10.5 * scale))
+                            .color(colors::TEXT_SECONDARY),
+                    )
+                    .on_hover_text("Reglan satırlarında ilmek basamak adımı");
+
+                    if (
+                        state.directive_narrowing,
+                        state.directive_widening,
+                        state.directive_height,
+                    ) != prev_vals
+                    {
+                        actions.push(AppAction::ApplyDirectivesLive);
+                    }
+
+                    summary_divider(ui, scale);
+                });
             });
         });
 }

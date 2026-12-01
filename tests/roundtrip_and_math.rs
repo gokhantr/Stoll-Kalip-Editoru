@@ -946,6 +946,7 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
     );
 
     let mut cat = StollCatalog::load_from_root(None, ShapeCutType::Standard);
+    cat.user_presets.clear(); // Isolate from host %APPDATA%\kalipeditor\defaultform_user.shp
     let mut sample_tpl = LineSegment::default();
     sample_tpl.narrowing = Some(NarrowingProps {
         stitch_count: 2,
@@ -2191,4 +2192,306 @@ fn test_mirrored_guid_parity_and_marker_centerline_validation() {
     let pos_lfl = out_txt.find("LastFreeLinienTagId =").expect("LastFreeLinienTagId emitted");
     let pos_lp = out_txt.find("LastPunkteTagId =").expect("LastPunkteTagId emitted");
     assert!(pos_ll < pos_lfl && pos_lfl < pos_lp, "LastLinienTagId must precede LastFreeLinienTagId and LastPunkteTagId:\n{out_txt}");
+}
+
+#[test]
+fn test_phase1_audit_data_safety_fixes() {
+    use stoll_kalip_editoru::io::{load_file, prepare_and_save_doc};
+    use stoll_kalip_editoru::math::{add_element, ensure_all_closing_lines};
+    use stoll_kalip_editoru::model::ElementType;
+
+    // 1. P0-3: ensure_all_closing_lines must NOT add closing rows to open elements
+    // (Gore/Tiktak, Opening, Dart, Marking), while still closing BasicShape.
+    let mut doc = make_sample_rect_doc();
+    // Remove closing row from BasicShape so it is open
+    doc.elements[0].left_lines.pop();
+    doc.elements[0].right_lines.pop();
+
+    for ty in [
+        ElementType::Gore,
+        ElementType::Opening,
+        ElementType::Dart,
+        ElementType::NecklineMarking,
+    ] {
+        let idx = add_element(&mut doc, ty, None);
+        let el = &mut doc.elements[idx];
+        el.left_lines.clear();
+        let mut seg = LineSegment::default();
+        seg.index = 1;
+        seg.tag_id = 100 + idx as i32;
+        seg.stitches = -10;
+        seg.rows = 20;
+        el.left_lines.push(seg);
+    }
+
+    ensure_all_closing_lines(&mut doc);
+
+    // BasicShape (elem 0) should be closed now (sum_x == 0)
+    let basic_sum_x: i32 = doc.elements[0].left_lines.iter().map(|l| l.stitches).sum();
+    assert_eq!(basic_sum_x, 0, "BasicShape must be closed by ensure_all_closing_lines");
+
+    // Open elements (indices 1..=4) must keep exactly 1 line (no artificial closing row)
+    for idx in 1..=4 {
+        assert_eq!(
+            doc.elements[idx].left_lines.len(),
+            1,
+            "Open element {:?} must not get a closing row on save",
+            doc.elements[idx].element_type()
+        );
+    }
+
+    // 2. P0-2, P1-1, P1-16: prepare_and_save_doc clears write_protected BEFORE writing,
+    // writes atomically (leaving no .tmp files), and rolls back on failure.
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "stoll_phase1_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let out_path = tmp_dir.join("readonly_copy.shp");
+
+    let mut ro_doc = make_sample_rect_doc();
+    ro_doc.header.name = "OrigReadOnly".to_string();
+    ro_doc.header.write_protected = true;
+    ro_doc.dirty = true;
+    let orig_tag_id = ro_doc.header.tag_id.clone();
+    let orig_el_guid = ro_doc.elements[0].guid_id.clone();
+
+    // Test rollback on invalid path (non-existent parent directory)
+    let bad_path = tmp_dir.join("non_existent_subdir_xyz").join("fail.shp");
+    assert!(prepare_and_save_doc(&mut ro_doc, &bad_path, true).is_err());
+    assert_eq!(ro_doc.header.name, "OrigReadOnly", "Rollback must preserve header.name");
+    assert_eq!(ro_doc.header.tag_id, orig_tag_id, "Rollback must preserve tag_id");
+    assert_eq!(ro_doc.elements[0].guid_id, orig_el_guid, "Rollback must preserve element guid_id");
+    assert!(ro_doc.header.write_protected, "Rollback must preserve write_protected");
+    assert!(ro_doc.dirty, "Rollback must preserve dirty flag");
+
+    // Test Save As of write_protected doc
+    prepare_and_save_doc(&mut ro_doc, &out_path, true).expect("Save As must succeed");
+    assert!(!ro_doc.header.write_protected);
+    assert!(!ro_doc.dirty);
+    assert_ne!(ro_doc.header.tag_id, orig_tag_id);
+    assert_ne!(ro_doc.elements[0].guid_id, orig_el_guid);
+
+    // Reload from disk and verify write_protected == false in the saved file!
+    let reloaded = load_file(&out_path).expect("Reload saved file");
+    assert!(
+        !reloaded.header.write_protected,
+        "Saved file on disk must have SchreibSchutz = 0"
+    );
+    assert_eq!(reloaded.header.name, "readonly_copy");
+
+    // Verify no leftover .tmp files in tmp_dir
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&tmp_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(leftover_tmps.is_empty(), "Atomic write must not leave temp files");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_phase2_audit_math_and_format_fixes() {
+    use stoll_kalip_editoru::io::parser::parse_form_text;
+    use stoll_kalip_editoru::math::{
+        add_element, apply_curve_to_line, apply_directives_to_lines, calculate_and_set_stufung,
+        generate_curve_steps, parse_external_table_lines, recalc_document_for_density_change,
+        swap_left_right, CourseParityMode, CurveGenParams, CurveStepDrive,
+    };
+    use stoll_kalip_editoru::model::{
+        compute_curve_steps_hash, CurveEditorMeta, CurveForm, ElementType, ExternalLocalModule,
+        InputFormat, LineFunction, YReferenceLine,
+    };
+
+    // 1. P1-12: calculate_and_set_stufung with both in_sx & in_sy non-zero must never produce negative RestY
+    let mut seg = LineSegment::default();
+    seg.stitches = 20;
+    seg.rows = 30;
+    calculate_and_set_stufung(&mut seg, 1, 4);
+    assert!(seg.rest_y >= 0, "rest_y must be non-negative, got {}", seg.rest_y);
+    assert!(seg.rest_x >= 0, "rest_x must be non-negative, got {}", seg.rest_x);
+    assert_eq!(seg.step_x * seg.step_factor + seg.rest_x, 20);
+    assert_eq!(seg.step_y * seg.step_factor + seg.rest_y, 30);
+
+    // Horizontal line (rows = 0) with in_sy = 4 must keep step_y = 0, rest_y = 0
+    let mut hseg = LineSegment::default();
+    hseg.stitches = -20;
+    hseg.rows = 0;
+    calculate_and_set_stufung(&mut hseg, -1, 4);
+    assert_eq!(hseg.step_y, 0);
+    assert_eq!(hseg.rest_y, 0);
+    assert_eq!(hseg.step_x * hseg.step_factor + hseg.rest_x, -20);
+
+    // 2. P1-14: CurveForm::Step + min_step_height > 0 must still produce a Step curve
+    let step_curve = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::Step,
+        total_dx: 10,
+        total_dy: 30,
+        step_x: 1,
+        min_step_height: 2,
+        ..Default::default()
+    });
+    assert!(!step_curve.is_empty());
+    assert_eq!(step_curve[0].step_width, 0, "Step curve must start with vertical lead step");
+    assert_eq!(
+        step_curve.last().unwrap().step_height,
+        0,
+        "Step curve must end with horizontal tail step"
+    );
+    let sx: i32 = step_curve.iter().map(|s| s.step_width * s.factor).sum();
+    let sy: i32 = step_curve.iter().map(|s| s.step_height * s.factor).sum();
+    assert_eq!((sx, sy), (10, 30));
+
+    // P1-14: ByHeight + SingleSystemRightEven + odd total_dy = 15 must keep every shaping step even
+    let ss_right = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::JCurve,
+        total_dx: -12,
+        total_dy: 15,
+        step_x: -1,
+        step_y: 2,
+        step_drive: CurveStepDrive::ByHeight,
+        parity_mode: CourseParityMode::SingleSystemRightEven,
+        ..Default::default()
+    });
+    let r_sx: i32 = ss_right.iter().map(|s| s.step_width * s.factor).sum();
+    let r_sy: i32 = ss_right.iter().map(|s| s.step_height * s.factor).sum();
+    assert_eq!((r_sx, r_sy), (-12, 15));
+    for s in &ss_right {
+        if s.step_width != 0 {
+            assert_eq!(
+                s.step_height.abs() % 2,
+                0,
+                "SingleSystemRightEven shaping step must have even height, got {:?}",
+                s
+            );
+        }
+    }
+
+    // P1-14: ByHeight + SingleSystemLeftOdd + even dy=20 + min_step_height=4 must fold short shaping step before trailing (0,1)
+    let ss_left = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::Line,
+        total_dx: 10,
+        total_dy: 20,
+        step_x: 1,
+        step_y: 6,
+        min_step_height: 4,
+        step_drive: CurveStepDrive::ByHeight,
+        parity_mode: CourseParityMode::SingleSystemLeftOdd,
+        ..Default::default()
+    });
+    let l_sx: i32 = ss_left.iter().map(|s| s.step_width * s.factor).sum();
+    let l_sy: i32 = ss_left.iter().map(|s| s.step_height * s.factor).sum();
+    assert_eq!((l_sx, l_sy), (10, 20));
+    for s in &ss_left {
+        if s.step_width != 0 {
+            assert!(
+                s.step_height.abs() >= 4,
+                "Shaping step before trailing (0,1) violated min_step_height=4: {:?}",
+                s
+            );
+        }
+    }
+
+    // 3. P1-15: recalc_document_for_density_change in Mm (.shv) mode keeps EndLine neckline aligned
+    let mut shv_doc = make_sample_rect_doc();
+    shv_doc.header.input_format = InputFormat::Mm;
+    shv_doc.header.density_base_mm = 100.0;
+    shv_doc.header.density_x = 100.0;
+    shv_doc.header.density_y = 100.0;
+    for l in &mut shv_doc.elements[0].left_lines {
+        l.width_mm = l.stitches as f64;
+        l.height_mm = l.rows as f64;
+    }
+    let neck_idx = add_element(&mut shv_doc, ElementType::Neckline, None);
+    let _ = append_line(&mut shv_doc, neck_idx, LineSide::Left);
+    shv_doc.elements[neck_idx].y_ref_line = YReferenceLine::EndLine;
+    shv_doc.elements[neck_idx].offset_y_mm = 0.0;
+    shv_doc.elements[neck_idx].offset_y_rows = 160.0; // BasicShape height = 180, Neckline height = 20
+    shv_doc.elements[neck_idx].left_lines[0].rows = 20;
+    shv_doc.elements[neck_idx].left_lines[0].height_mm = 20.0;
+    shv_doc.elements[neck_idx].left_lines[0].stitches = -15;
+    shv_doc.elements[neck_idx].left_lines[0].width_mm = -15.0;
+
+    shv_doc.header.density_y = 137.0;
+    recalc_document_for_density_change(&mut shv_doc);
+    let basic_h: i32 = shv_doc.elements[0].left_lines.iter().map(|l| l.rows).sum();
+    let neck_h: i32 = shv_doc.elements[neck_idx].left_lines.iter().map(|l| l.rows).sum();
+    let neck_top = shv_doc.elements[neck_idx].offset_y_rows.round() as i32 + neck_h;
+    assert_eq!(
+        neck_top, basic_h,
+        "EndLine neckline top ({neck_top}) must stay aligned with BasicShape top ({basic_h}) after density change"
+    );
+
+    // 4. P1-7: Orphan NameExterneLokaleModule + 1 added module must not duplicate Name line
+    let orphan_ini = "[Form] = 0\r\nName = OrphanExt\r\nTagId = {11111111-1111-1111-1111-111111111111}\r\nAnzExterneLokaleModule = 0\r\nNameExterneLokaleModule = 0\r\n[Element] = 1\r\nArtTagId = 1\r\n[LinienLinks]\r\n[Kante] = 1\r\nTagID = 1\r\nNadelZahl = -50\r\nReihen = 0\r\n";
+    let mut ext_doc = parse_form_text(orphan_ini, Default::default()).unwrap();
+    ext_doc.header.external_local_modules.push(ExternalLocalModule {
+        guid: "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}".to_string(),
+        name: "MyLocalMod".to_string(),
+    });
+    let out_ext = serialize_form_text(&ext_doc);
+    assert_eq!(out_ext.matches("GuidExterneLokaleModule =").count(), 1);
+    assert_eq!(out_ext.matches("NameExterneLokaleModule =").count(), 1);
+    let reparsed = parse_form_text(&out_ext, Default::default()).unwrap();
+    assert_eq!(reparsed.header.external_local_modules.len(), 1);
+    assert_eq!(reparsed.header.external_local_modules[0].name, "MyLocalMod");
+
+    // 5. P1-8: swap_left_right & apply_directives_to_lines preserve curve_meta
+    let mut cdoc = make_sample_rect_doc();
+    let hdr = cdoc.header.clone();
+    let steps = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::JCurve,
+        total_dx: 12,
+        total_dy: 40,
+        step_x: 1,
+        j_depth: 18,
+        ..Default::default()
+    });
+    let hash = compute_curve_steps_hash(&steps);
+    {
+        let line = &mut cdoc.elements[0].left_lines[1];
+        line.stitches = 12;
+        line.rows = 40;
+        line.function = LineFunction::Narrowing;
+        apply_curve_to_line(line, &hdr, CurveForm::UserCurve, steps);
+        line.curve_meta = Some(CurveEditorMeta {
+            form: CurveForm::JCurve,
+            reverse_j: false,
+            drive_by_height: false,
+            step_x_mag: 1,
+            step_y_mag: 1,
+            even_courses: false,
+            single_system: false,
+            min_step_height: 0,
+            j_depth: 18,
+            control_points: Vec::new(),
+            steps_hash: hash,
+        });
+    }
+    apply_directives_to_lines(&mut cdoc, 0, LineSide::Left, &[1], 2, 1, 0);
+    let m1 = cdoc.elements[0].left_lines[1].curve_meta.as_ref().expect("curve_meta preserved");
+    assert_eq!(m1.j_depth, 18);
+    assert_eq!(
+        m1.steps_hash,
+        compute_curve_steps_hash(&cdoc.elements[0].left_lines[1].curve.as_ref().unwrap().steps)
+    );
+
+    cdoc.elements[0].mirrored = false;
+    swap_left_right(&mut cdoc, 0);
+    let m2 = cdoc.elements[0].right_lines[1].curve_meta.as_ref().expect("curve_meta preserved after swap");
+    assert_eq!(
+        m2.steps_hash,
+        compute_curve_steps_hash(&cdoc.elements[0].right_lines[1].curve.as_ref().unwrap().steps)
+    );
+
+    // 6. P2-7: 5-column CSV import preserves explicit step_y, step_x, step_factor
+    let csv = "40;10;4;1;8;ReglanCSV\n";
+    let parsed_csv = parse_external_table_lines(csv, &hdr, LineSide::Left);
+    assert_eq!(parsed_csv.len(), 1);
+    assert_eq!(parsed_csv[0].step_y, 4);
+    assert_eq!(parsed_csv[0].step_x, 1);
+    assert_eq!(parsed_csv[0].step_factor, 8);
+    assert_eq!(parsed_csv[0].rest_x, 2);
+    assert_eq!(parsed_csv[0].rest_y, 8);
 }

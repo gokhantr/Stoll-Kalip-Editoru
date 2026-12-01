@@ -22,6 +22,7 @@ pub use geometry::{
 pub use operations::{
     add_element, append_line, apply_directives_to_lines, apply_guidelines,
     apply_standard_preset_to_line, apply_standard_widths_to_all, auto_sync_closing_line_for_side,
+    refresh_line_point_tag_ids,
     auto_sync_closing_lines, closing_line_index, copy_line, copy_markers, delete_element,
     delete_line, element_auto_detects_shaping, element_has_base_line, ensure_all_closing_lines,
     ensure_closing_line_for_side, import_external_table_lines, insert_line_before,
@@ -31,6 +32,7 @@ pub use operations::{
     update_or_append_closing_line,
 };
 pub use units::{
+    apply_default_stufung_for_guidelines, apply_default_stufung_with_step,
     auto_detect_line_function, auto_detect_line_function_for_element,
     auto_detect_line_function_in_context, calculate_and_set_stufung, convert_input_format,
     mm_to_rows, mm_to_stitches, recalc_document_for_density_change, recalc_line_from_mm,

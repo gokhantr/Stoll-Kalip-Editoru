@@ -89,7 +89,7 @@ pub fn parse_form_text(text: &str, ole: OlePreservedStreams) -> Result<FormDocum
     let mut elements: Vec<ShapeElement> = Vec::new();
     let mut active = ActiveSection::None;
     let mut active_side = ActiveSide::Left;
-    let mut pending_ext_guid: Option<String> = None;
+    let mut pending_ext_guids: std::collections::VecDeque<String> = std::collections::VecDeque::new();
 
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
@@ -485,10 +485,10 @@ pub fn parse_form_text(text: &str, ole: OlePreservedStreams) -> Result<FormDocum
                     "IsFromGks" => header.is_from_gks = val.parse().ok(),
                     "GksXmlFileSchema" => header.gks_xml_file_schema = val.parse().ok(),
                     "GuidExterneLokaleModule" => {
-                        pending_ext_guid = Some(val.to_string());
+                        pending_ext_guids.push_back(val.to_string());
                     }
                     "NameExterneLokaleModule" => {
-                        if let Some(guid) = pending_ext_guid.take() {
+                        if let Some(guid) = pending_ext_guids.pop_front() {
                             header.external_local_modules.push(ExternalLocalModule {
                                 guid,
                                 name: val.to_string(),

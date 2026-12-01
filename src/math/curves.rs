@@ -315,11 +315,26 @@ pub fn resolve_curve_module_widths(
             (0, 0, fw)
         }
         _ => {
-            if let Some(first) = step_first {
-                (first.narrowing_width, first.widening_width, first.fade_out_width)
+            let nw = if mod_nw > 0 {
+                mod_nw
+            } else if step_nw > 0 {
+                step_nw
             } else {
-                (mod_nw, mod_ww, mod_fw)
-            }
+                std_narrow_w.max(0)
+            };
+            let ww = if mod_ww > 0 {
+                mod_ww
+            } else {
+                step_ww
+            };
+            let fw = if mod_fw > 0 {
+                mod_fw
+            } else if step_fw > 0 {
+                step_fw
+            } else {
+                std_fadeout_w.max(0)
+            };
+            (nw, ww, fw)
         }
     }
 }
@@ -908,19 +923,35 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
             params.parity_mode,
         );
         if params.min_step_height > 0 && feas.feasible && pairs.len() > 1 {
-            // In ByHeight mode, fold only a trailing remainder smaller than effective_min_height into the previous step.
+            // In ByHeight mode, fold a trailing shaping remainder smaller than effective_min_height
+            // into the previous step. For SingleSystemLeftOdd/RightEven, temporarily detach the
+            // unshaped `(0, ±1)` trailing course so the preceding shaping step is still checked.
             let min_h = feas.effective_min_height;
-            if let Some(&(last_dx, last_dy)) = pairs.last() {
-                let is_ss_trailing = params.parity_mode == CourseParityMode::SingleSystemLeftOdd
-                    && last_dx == 0
-                    && last_dy.abs() == 1;
-                if !is_ss_trailing && last_dy.abs() < min_h {
-                    let (ldx, ldy) = pairs.pop().unwrap();
-                    if let Some(prev) = pairs.last_mut() {
-                        prev.0 += ldx;
-                        prev.1 += ldy;
+            let trailing_ss = pairs
+                .last()
+                .copied()
+                .filter(|&(ldx, ldy)| {
+                    matches!(
+                        params.parity_mode,
+                        CourseParityMode::SingleSystemLeftOdd
+                            | CourseParityMode::SingleSystemRightEven
+                    ) && ldx == 0
+                        && ldy.abs() == 1
+                })
+                .map(|_| pairs.pop().unwrap());
+            if pairs.len() > 1 {
+                if let Some(&(_, last_dy)) = pairs.last() {
+                    if last_dy.abs() < min_h {
+                        let (ldx, ldy) = pairs.pop().unwrap();
+                        if let Some(prev) = pairs.last_mut() {
+                            prev.0 += ldx;
+                            prev.1 += ldy;
+                        }
                     }
                 }
+            }
+            if let Some(tail) = trailing_ss {
+                pairs.push(tail);
             }
         }
         return compress_pairs_to_steps(
@@ -966,32 +997,21 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
     // violates `Min May`, lift it by borrowing `q` (`1`, or `2` in even/single-system parity)
     // from the nearest shaping neighbor with surplus (`|py_j| - q >= req_min_j`).
     // This keeps the original curve's shape/belly intact while guaranteeing closure and parity.
+    let mut pairs = base_pairs;
     if params.min_step_height > 0 {
         let feas = check_curve_feasibility(params);
         if feas.feasible {
-            let mut pairs = base_pairs;
             lift_pairs_to_min_height(&mut pairs, params.min_step_height, params.parity_mode);
-            return compress_pairs_to_steps(
-                &pairs,
-                params.narrowing_width,
-                params.widening_width,
-                params.fade_out_width,
-            );
         }
     }
 
-    let pairs = base_pairs;
     let mut steps = compress_pairs_to_steps(
         &pairs,
         params.narrowing_width,
         params.widening_width,
         params.fade_out_width,
     );
-    if !params.reverse_j
-        && params.curve_form == CurveForm::Step
-        && !steps.is_empty()
-        && params.min_step_height <= 0
-    {
+    if !params.reverse_j && params.curve_form == CurveForm::Step && !steps.is_empty() {
         let dx0 = steps[0].step_width;
         let dy0 = steps[0].step_height;
         let f0 = steps[0].factor;
@@ -1373,13 +1393,25 @@ fn calc_formula_y_driven(
         parity_mode,
         CourseParityMode::EvenCourses | CourseParityMode::SingleSystemRightEven
     );
-    let abs_sy = if even_mode && abs_dy >= 2 {
-        ((step_y.abs() / 2).max(1) * 2).min(abs_dy)
+    // For SingleSystemRightEven with odd total |dy| >= 3, reserve the final odd course
+    // as an unshaped `(0, sign_y)` tail so every shaping step keeps even course parity.
+    let eff_abs_dy = if parity_mode == CourseParityMode::SingleSystemRightEven
+        && abs_dy % 2 == 1
+        && abs_dy >= 3
+    {
+        abs_dy - 1
     } else {
-        step_y.abs().max(1).min(abs_dy)
+        abs_dy
+    };
+    let eff_dy = sign_y * eff_abs_dy;
+    let abs_sy = if even_mode && eff_abs_dy >= 2 {
+        let max_even = (eff_abs_dy / 2) * 2;
+        ((step_y.abs() / 2).max(1) * 2).min(max_even)
+    } else {
+        step_y.abs().max(1).min(eff_abs_dy)
     };
     let sy = sign_y * abs_sy;
-    let num_full = abs_dy / abs_sy;
+    let num_full = eff_abs_dy / abs_sy;
 
     let mut pairs = Vec::new();
     let mut cur_x = 0i32;
@@ -1387,10 +1419,10 @@ fn calc_formula_y_driven(
 
     for i in 1..=num_full {
         let y_i = sy * i;
-        let x_i = if y_i.abs() == abs_dy {
+        let x_i = if y_i.abs() == eff_abs_dy {
             dx
         } else {
-            let v = (y_i as f64) / (dy as f64);
+            let v = (y_i as f64) / (eff_dy as f64);
             stoll_round(
                 (dx as f64) * eval_norm_u_for_v(curve_form, reverse_j, j_depth, control_points, v),
             )
@@ -1406,12 +1438,16 @@ fn calc_formula_y_driven(
         cur_y += sy;
     }
 
-    if cur_y != dy || cur_x != dx {
-        if cur_y != dy {
-            pairs.push((dx - cur_x, dy - cur_y));
+    if cur_y != eff_dy || cur_x != dx {
+        if cur_y != eff_dy {
+            pairs.push((dx - cur_x, eff_dy - cur_y));
+            cur_y = eff_dy;
         } else if let Some(last) = pairs.last_mut() {
             last.0 += dx - cur_x;
         }
+    }
+    if cur_y != dy {
+        pairs.push((0, dy - cur_y));
     }
     pairs
 }

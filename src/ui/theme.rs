@@ -49,10 +49,10 @@ pub mod colors {
 
     /// Primary blue & hover accents
     pub const WIN_BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
-    pub const WIN_BLUE_FILL: Color32 = Color32::from_rgb(0xDB, 0xEA, 0xFE);
+    pub const WIN_BLUE_FILL: Color32 = Color32::from_rgb(0xC7, 0xDF, 0xFD);
     pub const WIN_BLUE_HOVER: Color32 = Color32::from_rgb(0xEF, 0xF6, 0xFF);
     pub const CELL_FOCUS_BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
-    pub const ROW_SELECT_TINT: Color32 = Color32::from_rgb(0xEF, 0xF6, 0xFF);
+    pub const ROW_SELECT_TINT: Color32 = Color32::from_rgb(0xDB, 0xEA, 0xFE);
 
     /// Text colors
     pub const TEXT_BLACK: Color32 = Color32::from_rgb(0x1E, 0x29, 0x3B);

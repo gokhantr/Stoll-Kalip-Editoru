@@ -8,7 +8,7 @@ use crate::math::geometry::{
 };
 use crate::math::units::{
     auto_detect_line_function_for_element, auto_detect_line_function_in_context,
-    calculate_and_set_stufung, recalc_line_from_mm, recalc_line_from_stitches_and_rows, round2,
+    calculate_and_set_stufung, recalc_line_from_stitches_and_rows, round2,
     rows_to_mm,
 };
 use crate::model::{
@@ -295,6 +295,35 @@ pub fn delete_element(doc: &mut FormDocument, elem_idx: usize) -> Option<ShapeEl
     Some(removed)
 }
 
+/// Assign fresh, document-unique `PunktTagId` values to all `[Punkt]` entries on a line
+/// (e.g. after copying points from a standard preset or reference line).
+pub fn refresh_line_point_tag_ids(
+    doc: &mut FormDocument,
+    elem_idx: usize,
+    side: LineSide,
+    row: usize,
+) {
+    let count = doc
+        .elements
+        .get(elem_idx)
+        .and_then(|el| el.lines(side).get(row))
+        .map(|l| l.points.len())
+        .unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    let fresh_ids: Vec<i32> = (0..count).map(|_| doc.next_point_tag_id()).collect();
+    if let Some(line) = doc
+        .elements
+        .get_mut(elem_idx)
+        .and_then(|el| el.lines_mut(side).get_mut(row))
+    {
+        for (pt, id) in line.points.iter_mut().zip(fresh_ids) {
+            pt.punkt_tag_id = id;
+        }
+    }
+}
+
 /// Adopt ("Standart özellikler -> devir al") knitting properties (`[Ausblenden]`, `[Mindern]`,
 /// `[Zunehmen]`, `[Abketteln]`, `[Punkt]`) from a standard preset `[Kante]` into a target line segment.
 /// Preserves the target line's own geometry (`Breite`, `Höhe`, `NadelZahl`, `Reihen`, `Stufung*`, `Curve`).
@@ -325,6 +354,44 @@ pub fn apply_standard_preset_to_line(target: &mut LineSegment, preset: &LineSegm
     }
     for i in 0..target.points.len() {
         target.ensure_child_slot(KanteChildSlot::Point(i));
+    }
+
+    // If the target line is a curve, propagate the preset's module widths into its curve steps
+    // so `En ---` / `En \\\` immediately reflect the applied Stoll or Custom preset (1:1 Stoll behavior).
+    if target.curve.is_some() {
+        let (nw, ww, fw) = crate::math::curves::extract_curve_module_widths(target);
+        if let Some(ref mut cv) = target.curve {
+            for st in &mut cv.steps {
+                match target.function {
+                    LineFunction::Widening => {
+                        st.narrowing_width = 0;
+                        st.widening_width = ww;
+                        st.fade_out_width = fw;
+                    }
+                    LineFunction::Narrowing | LineFunction::NarrowingMulti => {
+                        st.narrowing_width = nw;
+                        st.widening_width = 0;
+                        st.fade_out_width = fw;
+                    }
+                    LineFunction::FadeOut => {
+                        st.narrowing_width = 0;
+                        st.widening_width = 0;
+                        st.fade_out_width = fw;
+                    }
+                    _ => {
+                        if nw > 0 {
+                            st.narrowing_width = nw;
+                        }
+                        if ww > 0 {
+                            st.widening_width = ww;
+                        }
+                        if fw > 0 {
+                            st.fade_out_width = fw;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -589,6 +656,9 @@ pub fn swap_left_right(doc: &mut FormDocument, elem_idx: usize) -> bool {
                         s.step_width = -s.step_width;
                     }
                 }
+                if let Some(ref mut meta) = l.curve_meta {
+                    meta.steps_hash = crate::model::compute_curve_steps_hash(&c.steps);
+                }
             }
             for pt in &mut l.points {
                 for off in &mut pt.offsets {
@@ -676,8 +746,17 @@ pub fn apply_directives_to_lines(
             if let Some(ref c) = line.curve {
                 if !c.steps.is_empty() {
                     let stored_form = CurveForm::from_id(c.function);
+                    let valid_meta = line
+                        .curve_meta
+                        .as_ref()
+                        .filter(|m| m.steps_hash == crate::model::compute_curve_steps_hash(&c.steps))
+                        .cloned();
                     let detected = detect_curve_formula_from_steps(c, side, line.single_system_curve);
-                    let eff_form = detected.map(|d| d.form).unwrap_or(stored_form);
+                    let eff_form = valid_meta
+                        .as_ref()
+                        .map(|m| m.form)
+                        .or_else(|| detected.map(|d| d.form))
+                        .unwrap_or(stored_form);
                     if matches!(
                         eff_form,
                         CurveForm::Line | CurveForm::Step | CurveForm::JCurve | CurveForm::SCurve
@@ -687,7 +766,11 @@ pub fn apply_directives_to_lines(
                                 directive_narrowing.abs().max(1)
                             }
                             LineFunction::Widening => directive_widening.abs().max(1),
-                            _ => detected.map(|d| d.step_x_mag).unwrap_or(1),
+                            _ => valid_meta
+                                .as_ref()
+                                .map(|m| m.step_x_mag.abs().max(1))
+                                .or_else(|| detected.map(|d| d.step_x_mag))
+                                .unwrap_or(1),
                         };
                         let (nw, ww, fw) =
                             resolve_curve_module_widths(line, std_nw, std_ww, std_fw);
@@ -696,21 +779,46 @@ pub fn apply_directives_to_lines(
                                 LineSide::Left => CourseParityMode::SingleSystemLeftOdd,
                                 LineSide::Right => CourseParityMode::SingleSystemRightEven,
                             }
-                        } else if detected.is_some_and(|d| d.even_courses) {
+                        } else if valid_meta.as_ref().is_some_and(|m| m.even_courses)
+                            || detected.is_some_and(|d| d.even_courses)
+                        {
                             CourseParityMode::EvenCourses
                         } else {
                             CourseParityMode::Any
                         };
-                        let reverse_j = detected.is_some_and(|d| d.reverse_j);
-                        let min_h = detected.map(|d| d.min_step_height).unwrap_or(0);
-                        let drive = detected
-                            .map(|d| d.step_drive)
+                        let reverse_j = valid_meta
+                            .as_ref()
+                            .map(|m| m.reverse_j)
+                            .unwrap_or_else(|| detected.is_some_and(|d| d.reverse_j));
+                        let min_h = valid_meta
+                            .as_ref()
+                            .map(|m| m.min_step_height)
+                            .unwrap_or_else(|| detected.map(|d| d.min_step_height).unwrap_or(0));
+                        let drive = valid_meta
+                            .as_ref()
+                            .map(|m| {
+                                if m.drive_by_height {
+                                    CurveStepDrive::ByHeight
+                                } else {
+                                    CurveStepDrive::ByWidth
+                                }
+                            })
+                            .or_else(|| detected.map(|d| d.step_drive))
                             .unwrap_or(CurveStepDrive::ByWidth);
+                        let j_depth = valid_meta.as_ref().map(|m| m.j_depth).unwrap_or(0);
+                        let control_points = valid_meta
+                            .as_ref()
+                            .map(|m| m.control_points.clone())
+                            .unwrap_or_default();
                         let sy = if drive == CurveStepDrive::ByHeight {
                             if directive_height > 0 {
                                 directive_height.abs()
                             } else {
-                                detected.map(|d| d.step_y_mag).unwrap_or(1)
+                                valid_meta
+                                    .as_ref()
+                                    .map(|m| m.step_y_mag.abs().max(1))
+                                    .or_else(|| detected.map(|d| d.step_y_mag))
+                                    .unwrap_or(1)
                             }
                         } else {
                             directive_height.max(0)
@@ -732,16 +840,34 @@ pub fn apply_directives_to_lines(
                             step_drive: drive,
                             reverse_j,
                             min_step_height: min_h,
-                            j_depth: 0,
-                            control_points: Vec::new(),
+                            j_depth,
+                            control_points: control_points.clone(),
                         });
+                        let new_hash = crate::model::compute_curve_steps_hash(&steps);
                         let custom = reverse_j
                             || parity_mode != CourseParityMode::Any
                             || min_h > 0
                             || drive == CurveStepDrive::ByHeight
-                            || step_mag != 1;
+                            || step_mag != 1
+                            || j_depth != 0
+                            || !control_points.is_empty();
                         let save_form = if custom { CurveForm::UserCurve } else { eff_form };
                         apply_curve_to_line(line, &hdr, save_form, steps);
+                        if valid_meta.is_some() || j_depth != 0 || !control_points.is_empty() {
+                            line.curve_meta = Some(crate::model::CurveEditorMeta {
+                                form: eff_form,
+                                reverse_j,
+                                drive_by_height: drive == CurveStepDrive::ByHeight,
+                                step_x_mag: step_mag,
+                                step_y_mag: sy.max(1),
+                                even_courses: parity_mode == CourseParityMode::EvenCourses,
+                                single_system: line.single_system_curve,
+                                min_step_height: min_h,
+                                j_depth,
+                                control_points,
+                                steps_hash: new_hash,
+                            });
+                        }
                         modified += 1;
                     }
                     continue;
@@ -751,19 +877,20 @@ pub fn apply_directives_to_lines(
             match line.function {
                 LineFunction::Narrowing | LineFunction::NarrowingMulti if line.stitches != 0 => {
                     let sx = directive_narrowing.abs().max(1) * line.stitches.signum();
-                    let sy = directive_height.max(0);
+                    let sy = if directive_height <= 1 { 0 } else { directive_height };
                     calculate_and_set_stufung(line, sx, sy);
                     line.default_narrowing = true;
                     modified += 1;
                 }
                 LineFunction::Widening if line.stitches != 0 => {
                     let sx = directive_widening.abs().max(1) * line.stitches.signum();
-                    let sy = directive_height.max(0);
+                    let sy = if directive_height <= 1 { 0 } else { directive_height };
                     calculate_and_set_stufung(line, sx, sy);
                     modified += 1;
                 }
                 _ if line.stitches == 0 && line.rows != 0 && directive_height > 0 => {
-                    calculate_and_set_stufung(line, 0, directive_height);
+                    let sy = if directive_height <= 1 { 0 } else { directive_height };
+                    calculate_and_set_stufung(line, 0, sy);
                     line.default_height = 1;
                     modified += 1;
                 }
@@ -953,13 +1080,15 @@ pub fn parse_external_table_lines(
             ..LineSegment::default()
         };
 
+        let side = if is_left { LineSide::Left } else { LineSide::Right };
         if header.input_format == InputFormat::Mm {
             seg.height_mm = boy_val.clamp(-100_000.0, 100_000.0);
             seg.width_mm = en_val.clamp(-100_000.0, 100_000.0);
-            recalc_line_from_mm(&mut seg, header);
+            crate::math::units::recalc_line_from_mm_for_side(&mut seg, header, side);
         } else {
             seg.rows = boy_val.round().clamp(-100_000.0, 100_000.0) as i32;
             seg.stitches = en_val.round().clamp(-100_000.0, 100_000.0) as i32;
+            let mut has_explicit_steps = false;
             if cols.len() >= 5 {
                 if let (Some(sy), Some(sx)) = (
                     cols[2].parse::<i32>().ok(),
@@ -967,12 +1096,25 @@ pub fn parse_external_table_lines(
                 ) {
                     seg.step_y = sy;
                     seg.step_x = sx;
-                }
-                if let Ok(f) = cols[4].parse::<i32>() {
-                    seg.step_factor = f.max(1);
+                    seg.step_factor = cols[4].parse::<i32>().unwrap_or(1).max(1);
+                    seg.rest_x = seg.stitches - seg.step_x * seg.step_factor;
+                    seg.rest_y = seg.rows - seg.step_y * seg.step_factor;
+                    seg.width_mm = crate::math::units::round2(crate::math::units::stitches_to_mm(
+                        seg.stitches,
+                        header,
+                    ));
+                    seg.height_mm = crate::math::units::round2(crate::math::units::rows_to_mm(
+                        seg.rows,
+                        header,
+                    ));
+                    has_explicit_steps = true;
                 }
             }
-            recalc_line_from_stitches_and_rows(&mut seg, header);
+            if !has_explicit_steps {
+                crate::math::units::recalc_line_from_stitches_and_rows_for_side(
+                    &mut seg, header, side,
+                );
+            }
         }
 
         if cols.len() >= 6 && !cols[5].is_empty() {
@@ -1098,7 +1240,7 @@ pub fn update_or_append_closing_line(
                 line.default_used = 0;
                 line.function = LineFunction::None;
             }
-            recalc_line_from_stitches_and_rows(line, &hdr);
+            crate::math::units::recalc_line_from_stitches_and_rows_for_side(line, &hdr, side);
         }
         idx
     } else {
@@ -1125,7 +1267,7 @@ pub fn update_or_append_closing_line(
             line.binding_off = None;
             line.connection_points = None;
             line.child_order.clear();
-            recalc_line_from_stitches_and_rows(line, &hdr);
+            crate::math::units::recalc_line_from_stitches_and_rows_for_side(line, &hdr, side);
         }
         pos
     };
@@ -1218,11 +1360,13 @@ pub fn auto_sync_closing_line_for_side(
                     if use_mm {
                         line.width_mm = target_width_mm;
                         line.height_mm = 0.0;
-                        crate::math::units::recalc_line_from_mm(line, &hdr);
+                        crate::math::units::recalc_line_from_mm_for_side(line, &hdr, side);
                     } else {
                         line.stitches = target_stitches;
                         line.rows = 0;
-                        recalc_line_from_stitches_and_rows(line, &hdr);
+                        crate::math::units::recalc_line_from_stitches_and_rows_for_side(
+                            line, &hdr, side,
+                        );
                     }
                     changed = true;
                 }
@@ -1247,6 +1391,21 @@ pub fn ensure_closing_line_for_side(
     elem_idx: usize,
     side: LineSide,
 ) -> bool {
+    // Only closed-contour element types require a horizontal closing row.
+    // Open elements (Gore/Tiktak, Opening/Açıklık, Dart/Pens, *Marking) must never
+    // receive an artificial closing row on save.
+    let Some(el_type) = doc.elements.get(elem_idx).map(|e| e.element_type()) else {
+        return false;
+    };
+    if !matches!(
+        el_type,
+        ElementType::BasicShape
+            | ElementType::Neckline
+            | ElementType::Armhole
+            | ElementType::Hole
+    ) {
+        return false;
+    }
     if auto_sync_closing_line_for_side(doc, elem_idx, side) {
         return true;
     }
@@ -1296,9 +1455,9 @@ pub fn ensure_closing_line_for_side(
         ..LineSegment::default()
     };
     if use_mm {
-        crate::math::units::recalc_line_from_mm(&mut closing, &hdr);
+        crate::math::units::recalc_line_from_mm_for_side(&mut closing, &hdr, side);
     } else {
-        recalc_line_from_stitches_and_rows(&mut closing, &hdr);
+        crate::math::units::recalc_line_from_stitches_and_rows_for_side(&mut closing, &hdr, side);
     }
     lines.push(closing);
     if side == LineSide::Right {

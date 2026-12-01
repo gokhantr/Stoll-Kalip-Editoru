@@ -5,18 +5,21 @@ use std::time::{Duration, Instant};
 use egui::{vec2, Color32, CornerRadius, Frame, Margin, Key, Modifiers, Stroke};
 
 use stoll_kalip_editoru::catalog::{
-    export_settings_bundle, import_settings_bundle, monitor_work_area_for_rect,
-    relocate_rect_into_work_area, StollCatalog, UserSettings, WindowPlacementPx,
+    export_settings_bundle_with_template_path, import_settings_bundle,
+    import_settings_bundle_to_dir, monitor_work_area_for_rect, relocate_rect_into_work_area,
+    StollCatalog, UserSettings, WindowPlacementPx,
 };
-use stoll_kalip_editoru::io::{import_dxf_file, load_file, save_file};
+use stoll_kalip_editoru::io::{import_dxf_file, load_file, prepare_and_save_doc};
 use stoll_kalip_editoru::math::{
-    add_element, append_line, apply_standard_preset_to_line, auto_sync_closing_lines,
+    add_element, append_line, apply_directives_to_lines, apply_standard_preset_to_line,
+    auto_sync_closing_lines,
     convert_input_format, copy_line, copy_markers, delete_element, delete_line,
-    element_auto_detects_shaping, element_has_base_line, ensure_all_closing_lines,
+    element_auto_detects_shaping, element_has_base_line,
     ensure_closing_line_for_side, evaluate_document_geometry, import_external_table_lines,
     insert_line_before, paste_insert_line, paste_insert_markers, paste_line, paste_replace_markers,
-    recalc_document_for_density_change, recalc_line_from_stitches_and_rows, renumber_points,
-    swap_left_right, sync_all_mirrored_elements, sync_mirrored_right_lines, validate_document, DocumentGeometry,
+    recalc_document_for_density_change, recalc_line_from_stitches_and_rows_for_side,
+    refresh_line_point_tag_ids, renumber_points,
+    swap_left_right, sync_all_mirrored_elements, sync_mirrored_right_lines, DocumentGeometry,
 };
 use stoll_kalip_editoru::model::{
     ElementType, FormDocument, FormHeader, InputFormat, LineFunction, LineSide, PointEntry,
@@ -34,6 +37,7 @@ use stoll_kalip_editoru::updater::{
 use crate::ui::icons::load_app_icon_64;
 
 use crate::ui::cad_canvas::CadCanvasState;
+use crate::ui::compare_view::{show_compare_view, CompareState, CompareViewAction};
 use crate::ui::curve_editor_dialog::CurveEditorDialogState;
 use crate::ui::format_convert_dialog::FormatConvertDialogState;
 use crate::ui::graphics_window::GraphicsWindowState;
@@ -51,8 +55,8 @@ use crate::ui::theme::{
 use crate::ui::top_panel::{show_settings_popover, show_summary_strip};
 use crate::ui::{
     show_modal_backdrop, show_studio_modal_window, AppAction, CurveEditorRequest,
-    FormatConvertRequest, LinePropsRequest, PendingDirtyAction, PointMultiplyRequest, SignMode,
-    TableMode, UiState,
+    FormatConvertRequest, LinePropsRequest, OpenDocSummary, PendingDirtyAction,
+    PointMultiplyRequest, SignMode, TableMode, UiState,
 };
 
 /// Automated OpenGL screenshot capture sequence gated by `KALIPEDITOR_CAPTURE_DIR` env var.
@@ -80,13 +84,149 @@ impl CaptureSequence {
     }
 }
 
+static NEXT_DOC_SLOT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn alloc_doc_slot_id() -> u64 {
+    NEXT_DOC_SLOT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Isolated per-document state slot so multiple open patterns NEVER leak
+/// edits, undo history, or selections into each other.
+struct OpenDocSlot {
+    slot_id: u64,
+    doc: FormDocument,
+    undo: UndoStack,
+    selected_elem: usize,
+    all_elements_selected: bool,
+    selected_rows: Vec<usize>,
+    focused_cell: Option<(usize, usize)>,
+    table_mode: TableMode,
+    active_table_side: LineSide,
+    right_panel_collapsed: bool,
+    directive_narrowing: i32,
+    directive_widening: i32,
+    directive_height: i32,
+}
+
+impl OpenDocSlot {
+    fn placeholder() -> Self {
+        Self {
+            slot_id: alloc_doc_slot_id(),
+            doc: FormDocument::new_default_template(),
+            undo: UndoStack::new(200),
+            selected_elem: 0,
+            all_elements_selected: true,
+            selected_rows: Vec::new(),
+            focused_cell: None,
+            table_mode: TableMode::LeftLines,
+            active_table_side: LineSide::Left,
+            right_panel_collapsed: true,
+            directive_narrowing: 1,
+            directive_widening: 1,
+            directive_height: 1,
+        }
+    }
+
+    fn from_doc(doc: FormDocument) -> Self {
+        let mirrored = doc.elements.first().map(|e| e.mirrored).unwrap_or(true);
+        let has_rows = doc
+            .elements
+            .first()
+            .is_some_and(|e| !e.left_lines.is_empty());
+        Self {
+            slot_id: alloc_doc_slot_id(),
+            doc,
+            undo: UndoStack::new(200),
+            selected_elem: 0,
+            all_elements_selected: true,
+            selected_rows: if has_rows { vec![0] } else { Vec::new() },
+            focused_cell: if has_rows { Some((0, 2)) } else { None },
+            table_mode: TableMode::LeftLines,
+            active_table_side: LineSide::Left,
+            right_panel_collapsed: mirrored,
+            directive_narrowing: 1,
+            directive_widening: 1,
+            directive_height: 1,
+        }
+    }
+}
+
+fn doc_display_title(doc: &FormDocument) -> String {
+    if let Some(ref p) = doc.file_path {
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            if !name.trim().is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    if !doc.header.name.trim().is_empty() {
+        doc.header.name.clone()
+    } else {
+        "Yeni".to_string()
+    }
+}
+
+/// Natural case-insensitive filename comparison (`ON-8` < `ON-10`, `ON-38` < `ON-46` < `ON-54`).
+fn natural_name_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+    loop {
+        match (ia.peek(), ib.peek()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(&ca), Some(&cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(&c) = ia.peek() {
+                    if c.is_ascii_digit() {
+                        na.push(c);
+                        ia.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut nb = String::new();
+                while let Some(&c) = ib.peek() {
+                    if c.is_ascii_digit() {
+                        nb.push(c);
+                        ib.next();
+                    } else {
+                        break;
+                    }
+                }
+                let va = na.trim_start_matches('0');
+                let vb = nb.trim_start_matches('0');
+                let ord = va
+                    .len()
+                    .cmp(&vb.len())
+                    .then_with(|| va.cmp(vb))
+                    .then_with(|| na.len().cmp(&nb.len()));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), Some(_)) => {
+                let ca = ia.next().unwrap().to_lowercase().next().unwrap_or('\0');
+                let cb = ib.next().unwrap().to_lowercase().next().unwrap_or('\0');
+                let ord = ca.cmp(&cb);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 /// Main eframe application state for `Stoll Kalıp Editörü` (.shp / .shv).
 pub struct KalipEditorApp {
     pub doc: FormDocument,
     pub undo: UndoStack,
+    open_docs: Vec<OpenDocSlot>,
+    active_doc_idx: usize,
     pub catalog: StollCatalog,
     pub state: UiState,
     pub cad_canvas: CadCanvasState,
+    pub compare: CompareState,
     pub graphics_win: GraphicsWindowState,
     pub line_props_dlg: LinePropsDialogState,
     pub neckline_props_dlg: NecklinePropsDialogState,
@@ -106,12 +246,13 @@ pub struct KalipEditorApp {
     last_normal_window_rect: Option<(i32, i32, i32, i32)>,
     window_save_deadline: Option<Instant>,
     pending_file_dialog_action: Option<AppAction>,
+    last_ipc_poll: Instant,
 }
 
 impl KalipEditorApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        initial_path: Option<PathBuf>,
+        initial_paths: Vec<PathBuf>,
         startup_placement: Option<WindowPlacementPx>,
     ) -> Self {
         configure_fonts(&cc.egui_ctx);
@@ -157,6 +298,24 @@ impl KalipEditorApp {
             d
         };
 
+        let mut compare = CompareState::default();
+        let initial_path = initial_paths.first().cloned();
+        if initial_paths.len() >= 2 {
+            let mut loaded_count = 0usize;
+            for p in &initial_paths {
+                if let Ok(true) = compare.add_path(p.clone()) {
+                    loaded_count += 1;
+                }
+            }
+            if loaded_count >= 1 {
+                compare.active = true;
+                state.set_status(
+                    format!("Karşılaştırma modu: {loaded_count} kalıp yüklendi."),
+                    false,
+                );
+            }
+        }
+
         let doc = if let Some(path) = initial_path {
             match load_file(&path) {
                 Ok(loaded) => {
@@ -176,8 +335,9 @@ impl KalipEditorApp {
         } else {
             make_blank_doc(&settings)
         };
-        state.directive_narrowing = doc.guidelines.std_narrow_w.clamp(1, 20);
-        state.directive_widening = doc.guidelines.std_widen_w.clamp(1, 20);
+        state.directive_narrowing = 1;
+        state.directive_widening = 1;
+        state.directive_height = 1;
         state.right_panel_collapsed = doc.elements.first().map(|e| e.mirrored).unwrap_or(true);
 
         let max_p = catalog.presets(state.preset_is_user).len();
@@ -251,12 +411,22 @@ impl KalipEditorApp {
                 ))
             });
 
+        let mut open_docs = vec![OpenDocSlot::placeholder()];
+        if compare.layers.len() >= 2 {
+            for layer in compare.layers.iter().skip(1) {
+                open_docs.push(OpenDocSlot::from_doc(layer.doc.clone()));
+            }
+        }
+
         Self {
             doc,
             undo: UndoStack::default(),
+            open_docs,
+            active_doc_idx: 0,
             catalog,
             state,
             cad_canvas: CadCanvasState::default(),
+            compare,
             graphics_win: GraphicsWindowState::default(),
             line_props_dlg: LinePropsDialogState::default(),
             neckline_props_dlg: NecklinePropsDialogState::default(),
@@ -276,6 +446,7 @@ impl KalipEditorApp {
             last_normal_window_rect,
             window_save_deadline: None,
             pending_file_dialog_action: None,
+            last_ipc_poll: Instant::now(),
         }
     }
 
@@ -324,6 +495,8 @@ impl KalipEditorApp {
         self.state.neckline_props_open = false;
         self.state.ref_line_select_open = false;
         self.state.pending_mirror_confirm = false;
+        self.state.comment_dropdown_open = None;
+        self.state.pending_preset_takeover = None;
     }
 
     fn reset_document_ui_state(&mut self) {
@@ -342,8 +515,9 @@ impl KalipEditorApp {
             .first()
             .map(|e| e.mirrored)
             .unwrap_or(true);
-        self.state.directive_narrowing = self.doc.guidelines.std_narrow_w.clamp(1, 20);
-        self.state.directive_widening = self.doc.guidelines.std_widen_w.clamp(1, 20);
+        self.state.directive_narrowing = 1;
+        self.state.directive_widening = 1;
+        self.state.directive_height = 1;
         self.clamp_selection_after_doc_change();
         if let Some(el) = self.doc.elements.first() {
             if !el.left_lines.is_empty() {
@@ -353,15 +527,442 @@ impl KalipEditorApp {
         }
     }
 
+    fn open_doc_summaries(&self) -> Vec<OpenDocSummary> {
+        (0..self.open_docs.len())
+            .map(|i| {
+                if i == self.active_doc_idx {
+                    OpenDocSummary {
+                        title: doc_display_title(&self.doc),
+                        dirty: self.doc.dirty,
+                        active: true,
+                    }
+                } else {
+                    let d = &self.open_docs[i].doc;
+                    OpenDocSummary {
+                        title: doc_display_title(d),
+                        dirty: d.dirty,
+                        active: false,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn dirty_doc_indices(&self) -> Vec<usize> {
+        (0..self.open_docs.len())
+            .filter(|&i| {
+                if i == self.active_doc_idx {
+                    self.doc.dirty
+                } else {
+                    self.open_docs[i].doc.dirty
+                }
+            })
+            .collect()
+    }
+
+    fn find_open_doc_by_path(&self, path: &std::path::Path) -> Option<usize> {
+        let p_str = path.to_string_lossy();
+        for i in 0..self.open_docs.len() {
+            let fp = if i == self.active_doc_idx {
+                self.doc.file_path.as_deref()
+            } else {
+                self.open_docs[i].doc.file_path.as_deref()
+            };
+            if fp.is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&p_str)) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn is_active_doc_blank_clean(&self) -> bool {
+        self.doc.file_path.is_none()
+            && !self.doc.dirty
+            && !self.undo.can_undo()
+            && self.doc.elements.len() <= 1
+            && self
+                .doc
+                .elements
+                .first()
+                .map(|e| e.left_lines.is_empty())
+                .unwrap_or(true)
+    }
+
+    /// Park the currently active document into its `open_docs` slot and activate `target_idx`.
+    /// Flushes inline edits and closes document-scoped modals so edits NEVER cross documents.
+    fn switch_to_doc(&mut self, target_idx: usize) {
+        if target_idx >= self.open_docs.len() {
+            return;
+        }
+        if self.compare.active {
+            self.compare.active = false;
+        }
+        if target_idx == self.active_doc_idx {
+            return;
+        }
+
+        flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
+        self.reset_element_scoped_modals();
+        self.state.format_convert_req = None;
+        self.state.print_preview_open = false;
+        self.state.external_import_open = false;
+        self.state.editing_cell = None;
+        self.state.row_select_anchor = None;
+        self.cad_canvas.clear_drag();
+        self.cad_canvas.reset_view();
+
+        // Save current active doc into its slot
+        let cur = self.active_doc_idx;
+        if let Some(slot) = self.open_docs.get_mut(cur) {
+            std::mem::swap(&mut self.doc, &mut slot.doc);
+            std::mem::swap(&mut self.undo, &mut slot.undo);
+            slot.selected_elem = self.state.selected_elem;
+            slot.all_elements_selected = self.state.all_elements_selected;
+            slot.selected_rows = std::mem::take(&mut self.state.selected_rows);
+            slot.focused_cell = self.state.focused_cell.take();
+            slot.table_mode = self.state.table_mode;
+            slot.active_table_side = self.state.active_table_side;
+            slot.right_panel_collapsed = self.state.right_panel_collapsed;
+            slot.directive_narrowing = self.state.directive_narrowing;
+            slot.directive_widening = self.state.directive_widening;
+            slot.directive_height = self.state.directive_height;
+        }
+
+        // Load target doc out of its slot
+        if let Some(slot) = self.open_docs.get_mut(target_idx) {
+            std::mem::swap(&mut self.doc, &mut slot.doc);
+            std::mem::swap(&mut self.undo, &mut slot.undo);
+            self.state.selected_elem = slot.selected_elem;
+            self.state.all_elements_selected = slot.all_elements_selected;
+            self.state.selected_rows = std::mem::take(&mut slot.selected_rows);
+            self.state.focused_cell = slot.focused_cell.take();
+            self.state.table_mode = slot.table_mode;
+            self.state.active_table_side = slot.active_table_side;
+            self.state.right_panel_collapsed = slot.right_panel_collapsed;
+            self.state.directive_narrowing = slot.directive_narrowing;
+            self.state.directive_widening = slot.directive_widening;
+            self.state.directive_height = slot.directive_height;
+        }
+
+        self.active_doc_idx = target_idx;
+        self.cached_geom = None;
+        let cut_type = ShapeCutType::from_id(self.doc.header.cut_type);
+        if cut_type != self.catalog.active_cut_type {
+            self.catalog.reload_for_cut_type(cut_type);
+            let presets = if self.state.preset_is_user {
+                &self.catalog.user_presets
+            } else {
+                &self.catalog.stoll_presets
+            };
+            if presets.is_empty() {
+                self.state.selected_preset_idx = 0;
+            } else {
+                self.state.selected_preset_idx =
+                    self.state.selected_preset_idx.min(presets.len() - 1);
+            }
+        }
+        self.clamp_selection_after_doc_change();
+        self.state.set_status(
+            format!(
+                "Aktif kalıp ({}/{}): {}",
+                target_idx + 1,
+                self.open_docs.len(),
+                doc_display_title(&self.doc)
+            ),
+            false,
+        );
+    }
+
+    /// Park current active document and create a fresh active slot at the end of `open_docs`.
+    fn push_and_activate_new_slot(&mut self, new_doc: FormDocument) {
+        flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
+        self.reset_element_scoped_modals();
+        self.state.format_convert_req = None;
+        self.state.editing_cell = None;
+        self.cad_canvas.clear_drag();
+
+        let cur = self.active_doc_idx;
+        if let Some(slot) = self.open_docs.get_mut(cur) {
+            std::mem::swap(&mut self.doc, &mut slot.doc);
+            std::mem::swap(&mut self.undo, &mut slot.undo);
+            slot.selected_elem = self.state.selected_elem;
+            slot.all_elements_selected = self.state.all_elements_selected;
+            slot.selected_rows = std::mem::take(&mut self.state.selected_rows);
+            slot.focused_cell = self.state.focused_cell.take();
+            slot.table_mode = self.state.table_mode;
+            slot.active_table_side = self.state.active_table_side;
+            slot.right_panel_collapsed = self.state.right_panel_collapsed;
+        }
+
+        self.open_docs.push(OpenDocSlot::placeholder());
+        self.active_doc_idx = self.open_docs.len() - 1;
+        self.doc = new_doc;
+        self.undo.clear();
+        self.cached_geom = None;
+        let cut_type = ShapeCutType::from_id(self.doc.header.cut_type);
+        if cut_type != self.catalog.active_cut_type {
+            self.catalog.reload_for_cut_type(cut_type);
+        }
+        self.reset_document_ui_state();
+    }
+
+    /// Register a loaded document in `open_docs` in the background (used when Compare Mode
+    /// adds files so they also appear cleanly in the `Pencere` menu).
+    /// Sort `open_docs` naturally by display filename while keeping `active_doc_idx`
+    /// pointing to the exact same active document (zero data loss or cross-doc swap).
+    fn sort_open_docs_by_name(&mut self) {
+        if self.open_docs.len() <= 1 {
+            return;
+        }
+        let active_idx = self.active_doc_idx;
+        let active_title = doc_display_title(&self.doc);
+        let mut tagged: Vec<(bool, String, OpenDocSlot)> = self
+            .open_docs
+            .drain(..)
+            .enumerate()
+            .map(|(i, slot)| {
+                let is_active = i == active_idx;
+                let title = if is_active {
+                    active_title.clone()
+                } else {
+                    doc_display_title(&slot.doc)
+                };
+                (is_active, title, slot)
+            })
+            .collect();
+        tagged.sort_by(|a, b| natural_name_cmp(&a.1, &b.1));
+        for (new_i, (is_active, _, slot)) in tagged.into_iter().enumerate() {
+            if is_active {
+                self.active_doc_idx = new_i;
+            }
+            self.open_docs.push(slot);
+        }
+    }
+
+    fn register_background_doc(&mut self, doc: FormDocument) {
+        if let Some(ref p) = doc.file_path {
+            if self.find_open_doc_by_path(p).is_some() {
+                return;
+            }
+        }
+        if self.open_docs.len() == 1 && self.is_active_doc_blank_clean() {
+            self.doc = doc;
+            self.undo.clear();
+            self.cached_geom = None;
+            let cut_type = ShapeCutType::from_id(self.doc.header.cut_type);
+            if cut_type != self.catalog.active_cut_type {
+                self.catalog.reload_for_cut_type(cut_type);
+            }
+            self.reset_document_ui_state();
+        } else {
+            self.open_docs.push(OpenDocSlot::from_doc(doc));
+            self.sort_open_docs_by_name();
+        }
+    }
+
+    /// Push all live in-memory open documents into matching Compare Mode layers
+    /// (preserving Compare Mode's temporary density override without touching the real docs).
+    fn sync_compare_layers_from_open_docs(&mut self) {
+        if self.compare.layers.is_empty() {
+            return;
+        }
+        if let Some(ref p) = self.doc.file_path {
+            self.compare.sync_from_open_doc(p, &self.doc);
+        }
+        for (i, slot) in self.open_docs.iter().enumerate() {
+            if i == self.active_doc_idx {
+                continue;
+            }
+            if let Some(ref p) = slot.doc.file_path {
+                self.compare.sync_from_open_doc(p, &slot.doc);
+            }
+        }
+    }
+
+    /// Exit Compare Mode and activate the currently selected Base pattern in the editor.
+    fn exit_compare_to_base_doc(&mut self) {
+        self.compare.active = false;
+        if let Some(base_path) = self.compare.base_layer_path().map(|p| p.to_path_buf()) {
+            if let Some(idx) = self.find_open_doc_by_path(&base_path) {
+                self.switch_to_doc(idx);
+            } else if base_path.is_file() {
+                self.open_file_from_path(base_path);
+            }
+        }
+    }
+
+    /// Save ALL dirty open documents. Returns `true` if every dirty document was saved.
+    fn do_save_all(&mut self) -> bool {
+        flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
+        let dirty_indices = self.dirty_doc_indices();
+        self.do_save_indices(&dirty_indices)
+    }
+
+    /// Save only the specified open document indices (if dirty).
+    /// Ensures both active and background documents go through the same closing-line,
+    /// monotonic TagID, validation, and rollback-safe save pipeline.
+    fn do_save_indices(&mut self, indices: &[usize]) -> bool {
+        flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
+        let dirty_indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                idx < self.open_docs.len()
+                    && if idx == self.active_doc_idx {
+                        self.doc.dirty
+                    } else {
+                        self.open_docs[idx].doc.dirty
+                    }
+            })
+            .collect();
+        if dirty_indices.is_empty() {
+            self.state
+                .set_status("Kaydedilecek değişiklik yok.", false);
+            return true;
+        }
+        let mut saved = 0usize;
+        for idx in dirty_indices {
+            if idx == self.active_doc_idx {
+                if !self.do_save(false) {
+                    return false;
+                }
+                saved += 1;
+            } else {
+                let direct_path = {
+                    let d = &self.open_docs[idx].doc;
+                    if !d.header.write_protected {
+                        d.file_path.clone()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(path) = direct_path {
+                    match prepare_and_save_doc(&mut self.open_docs[idx].doc, &path, false) {
+                        Ok(_) => {
+                            push_mru_file(&mut self.state.recent_files, path);
+                            saved += 1;
+                        }
+                        Err(e) => {
+                            self.state.set_status(
+                                format!("Kaydetme hatası ({}): {e}", path.display()),
+                                true,
+                            );
+                            return false;
+                        }
+                    }
+                } else {
+                    self.switch_to_doc(idx);
+                    if !self.do_save(true) {
+                        return false;
+                    }
+                    saved += 1;
+                }
+            }
+        }
+        self.state
+            .set_status(format!("{saved} kalıp kaydedildi."), false);
+        true
+    }
+
+    /// Close the active document slot (after dirty confirmation if needed).
+    fn close_active_doc_confirmed(&mut self) {
+        if self.open_docs.len() <= 1 {
+            let mut blank = FormDocument::new_default_template();
+            blank.header.density_x = self.state.user_settings.density_x_per_100mm();
+            blank.header.density_y = self.state.user_settings.density_y_per_100mm();
+            self.doc = blank;
+            self.undo.clear();
+            self.cached_geom = None;
+            self.cad_canvas.clear_drag();
+            self.reset_document_ui_state();
+            self.state.set_status("Kalıp kapatıldı.", false);
+            return;
+        }
+        let closing = self.active_doc_idx;
+        self.reset_element_scoped_modals();
+        self.state.format_convert_req = None;
+        self.state.editing_cell = None;
+        self.cad_canvas.clear_drag();
+        self.open_docs.remove(closing);
+        let next_idx = closing.min(self.open_docs.len() - 1);
+        if let Some(slot) = self.open_docs.get_mut(next_idx) {
+            self.doc = std::mem::replace(&mut slot.doc, FormDocument::new_default_template());
+            self.undo = std::mem::replace(&mut slot.undo, UndoStack::new(200));
+            self.state.selected_elem = slot.selected_elem;
+            self.state.all_elements_selected = slot.all_elements_selected;
+            self.state.selected_rows = std::mem::take(&mut slot.selected_rows);
+            self.state.focused_cell = slot.focused_cell.take();
+            self.state.table_mode = slot.table_mode;
+            self.state.active_table_side = slot.active_table_side;
+            self.state.right_panel_collapsed = slot.right_panel_collapsed;
+        }
+        self.active_doc_idx = next_idx;
+        self.cached_geom = None;
+        let cut_type = ShapeCutType::from_id(self.doc.header.cut_type);
+        if cut_type != self.catalog.active_cut_type {
+            self.catalog.reload_for_cut_type(cut_type);
+        }
+        self.clamp_selection_after_doc_change();
+        self.state.set_status(
+            format!(
+                "Kalıp kapatıldı — Aktif ({}/{}): {}",
+                next_idx + 1,
+                self.open_docs.len(),
+                doc_display_title(&self.doc)
+            ),
+            false,
+        );
+    }
+
+    /// Begin application exit, prompting per dirty document (with `Tümünü Kaydet` when 2+ are dirty).
+    fn initiate_exit(&mut self, ctx: &egui::Context) {
+        flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
+        let dirty = self.dirty_doc_indices();
+        if dirty.is_empty() {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if dirty.len() == 1 {
+            if dirty[0] != self.active_doc_idx {
+                self.switch_to_doc(dirty[0]);
+            }
+            self.state.pending_dirty_action = Some(PendingDirtyAction::Exit);
+        } else {
+            let total_dirty = dirty.len();
+            let first = dirty[0];
+            let remaining: Vec<u64> = dirty[1..]
+                .iter()
+                .filter_map(|&idx| self.open_docs.get(idx).map(|s| s.slot_id))
+                .collect();
+            if first != self.active_doc_idx {
+                self.switch_to_doc(first);
+            }
+            self.state.pending_dirty_action = Some(PendingDirtyAction::ExitQueue {
+                remaining,
+                total_dirty,
+                step: 1,
+            });
+        }
+    }
+
     fn open_file_from_path(&mut self, path: PathBuf) {
+        if let Some(existing_idx) = self.find_open_doc_by_path(&path) {
+            self.switch_to_doc(existing_idx);
+            return;
+        }
         match load_file(&path) {
             Ok(loaded) => {
-                self.catalog
-                    .reload_for_cut_type(ShapeCutType::from_id(loaded.header.cut_type));
-                self.doc = loaded;
-                self.undo.clear();
-                self.cad_canvas.clear_drag();
-                self.reset_document_ui_state();
+                if self.is_active_doc_blank_clean() {
+                    self.catalog
+                        .reload_for_cut_type(ShapeCutType::from_id(loaded.header.cut_type));
+                    self.doc = loaded;
+                    self.undo.clear();
+                    self.cached_geom = None;
+                    self.cad_canvas.clear_drag();
+                    self.reset_document_ui_state();
+                } else {
+                    self.push_and_activate_new_slot(loaded);
+                    self.sort_open_docs_by_name();
+                }
                 push_mru_file(&mut self.state.recent_files, path.clone());
                 self.state
                     .set_status(format!("Açıldı: {}", path.display()), false);
@@ -415,6 +1016,8 @@ impl KalipEditorApp {
                         }
                     });
                 let default_name = format!("{base_name}.{default_ext}");
+                let _topmost_guard =
+                    stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                 let dialog = rfd::FileDialog::new()
                     .set_file_name(&default_name)
                     .add_filter("Stoll İlmek Kalıbı (*.shp)", &["shp"])
@@ -426,30 +1029,8 @@ impl KalipEditorApp {
             }
         };
 
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-            if !stem.is_empty() {
-                self.doc.header.name = stem.to_string();
-            }
-        }
-        if save_as {
-            // Farklı Kaydet: M1plus deseninde kaynak kalıpla TagId/GuidId çakışmasını önlemek için yeni kimlik üret.
-            self.doc.header.tag_id =
-                format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
-            for el in &mut self.doc.elements {
-                el.guid_id = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
-            }
-        }
-
-        // Auto-close any open contour before saving if the user hasn't added a closing line yet
-        ensure_all_closing_lines(&mut self.doc);
-        // Ensure TagIDs are strictly monotonic within every side (matching 100% of Stoll files)
-        self.doc.ensure_monotonic_line_tag_ids();
-        let report = validate_document(&self.doc);
-        match save_file(&self.doc, &path) {
-            Ok(()) => {
-                self.doc.file_path = Some(path.clone());
-                self.doc.header.write_protected = false;
-                self.doc.dirty = false;
+        match prepare_and_save_doc(&mut self.doc, &path, save_as) {
+            Ok(report) => {
                 push_mru_file(&mut self.state.recent_files, path.clone());
                 if report.has_errors() {
                     let first_err = report
@@ -488,7 +1069,11 @@ impl KalipEditorApp {
             let ctrl = i.modifiers.ctrl;
             let alt = i.modifiers.alt;
 
-            if ctrl && i.key_pressed(Key::N) {
+            if ctrl && i.key_pressed(Key::W) {
+                actions.push(AppAction::CloseActiveDoc);
+            } else if ctrl && i.modifiers.shift && i.key_pressed(Key::S) {
+                actions.push(AppAction::SaveAll);
+            } else if ctrl && i.key_pressed(Key::N) {
                 actions.push(AppAction::NewFile);
             } else if ctrl && i.key_pressed(Key::O) {
                 actions.push(AppAction::OpenShv);
@@ -587,11 +1172,24 @@ impl KalipEditorApp {
                 action,
                 AppAction::SaveAs
                     | AppAction::OpenShv
+                    | AppAction::OpenShp
+                    | AppAction::OpenShpx
                     | AppAction::ImportDxf
+                    | AppAction::OpenCompareDialog
                     | AppAction::ExportCsvTable
                     | AppAction::ExportSettingsBundle
                     | AppAction::ImportSettingsBundle
-            ) || (matches!(action, AppAction::Save) && self.doc.file_path.is_none());
+            ) || (matches!(action, AppAction::Save)
+                && (self.doc.file_path.is_none() || self.doc.header.write_protected))
+                || (matches!(action, AppAction::SaveAll)
+                    && self.open_docs.iter().enumerate().any(|(i, s)| {
+                        let d = if i == self.active_doc_idx {
+                            &self.doc
+                        } else {
+                            &s.doc
+                        };
+                        d.dirty && (d.file_path.is_none() || d.header.write_protected)
+                    }));
             if needs_native_dialog && self.pending_file_dialog_action.is_none() {
                 self.pending_file_dialog_action = Some(action);
                 ctx.request_repaint();
@@ -608,32 +1206,16 @@ impl KalipEditorApp {
         for action in actions {
             match action {
                 AppAction::NewFile => {
-                    if self.doc.dirty {
-                        self.state.pending_dirty_action = Some(PendingDirtyAction::NewFile);
-                    } else {
-                        self.do_new_file();
-                    }
+                    self.do_new_file();
                 }
                 AppAction::OpenShv => {
-                    if self.doc.dirty {
-                        self.state.pending_dirty_action = Some(PendingDirtyAction::OpenShv);
-                    } else {
-                        self.prompt_open_dialog("Stoll mm Kalıbı (*.shv)", &["shv", "shp"]);
-                    }
+                    self.prompt_open_dialog("Stoll mm Kalıbı (*.shv)", &["shv", "shp"]);
                 }
                 AppAction::OpenShp => {
-                    if self.doc.dirty {
-                        self.state.pending_dirty_action = Some(PendingDirtyAction::OpenShp);
-                    } else {
-                        self.prompt_open_dialog("Stoll İlmek Kalıbı (*.shp)", &["shp", "shv"]);
-                    }
+                    self.prompt_open_dialog("Stoll İlmek Kalıbı (*.shp)", &["shp", "shv"]);
                 }
                 AppAction::OpenShpx => {
-                    if self.doc.dirty {
-                        self.state.pending_dirty_action = Some(PendingDirtyAction::OpenShpx);
-                    } else {
-                        self.prompt_open_dialog("Stoll Kalıp (*.shp, *.shv)", &["shp", "shv"]);
-                    }
+                    self.prompt_open_dialog("Stoll Kalıp (*.shp, *.shv)", &["shp", "shv"]);
                 }
                 AppAction::ImportDxf => {
                     if self.doc.dirty {
@@ -643,10 +1225,129 @@ impl KalipEditorApp {
                     }
                 }
                 AppAction::OpenPath(path) => {
-                    if self.doc.dirty {
-                        self.state.pending_dirty_action = Some(PendingDirtyAction::OpenPath(path));
+                    self.open_file_from_path(path);
+                }
+                AppAction::OpenCompareDialog => {
+                    let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
+        let mut dlg = rfd::FileDialog::new()
+                        .set_title("Karşılaştırılacak Kalıpları Seçin (.shp / .shv)")
+                        .add_filter("Stoll Kalıp (*.shp, *.shv)", &["shp", "shv"]);
+                    if let Some(dir) = self.doc.file_path.as_ref().and_then(|p| p.parent()) {
+                        dlg = dlg.set_directory(dir);
+                    }
+                    if let Some(paths) = dlg.pick_files() {
+                        if !paths.is_empty() {
+                            if self.compare.layers.is_empty()
+                                && paths.len() == 1
+                                && self.doc.elements.first().is_some_and(|e| !e.left_lines.is_empty())
+                            {
+                                let cur_path = self
+                                    .doc
+                                    .file_path
+                                    .clone()
+                                    .unwrap_or_else(|| PathBuf::from(&self.doc.header.name));
+                                self.compare.add_loaded_doc(cur_path, self.doc.clone());
+                            }
+                            let mut added = 0usize;
+                            let mut last_err: Option<String> = None;
+                            for p in paths {
+                                match self.compare.add_path(p.clone()) {
+                                    Ok(true) => {
+                                        added += 1;
+                                        if let Ok(loaded) = load_file(&p) {
+                                            self.register_background_doc(loaded);
+                                        }
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => last_err = Some(e),
+                                }
+                            }
+                            self.sync_compare_layers_from_open_docs();
+                            self.compare.active = true;
+                            if let Some(e) = last_err {
+                                self.state
+                                    .set_status(format!("Bazı dosyalar açılamadı: {e}"), true);
+                            } else if added > 0 {
+                                self.state.set_status(
+                                    format!(
+                                        "Karşılaştırma modu: {added} kalıp eklendi (toplam {}).",
+                                        self.compare.layers.len()
+                                    ),
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+                AppAction::ToggleCompareMode => {
+                    if self.compare.active {
+                        self.exit_compare_to_base_doc();
                     } else {
-                        self.open_file_from_path(path);
+                        if self.compare.layers.is_empty() {
+                            // Seed Compare Mode with all currently open non-empty patterns
+                            for i in 0..self.open_docs.len() {
+                                let d = if i == self.active_doc_idx {
+                                    &self.doc
+                                } else {
+                                    &self.open_docs[i].doc
+                                };
+                                if d.elements.first().is_some_and(|e| !e.left_lines.is_empty()) {
+                                    let p = d
+                                        .file_path
+                                        .clone()
+                                        .unwrap_or_else(|| PathBuf::from(doc_display_title(d)));
+                                    self.compare.add_loaded_doc(p, d.clone());
+                                }
+                            }
+                            if let Some(ref cur_p) = self.doc.file_path {
+                                let cur_s = cur_p.to_string_lossy();
+                                if let Some(b_idx) = self
+                                    .compare
+                                    .layers
+                                    .iter()
+                                    .position(|l| l.path.to_string_lossy().eq_ignore_ascii_case(&cur_s))
+                                {
+                                    self.compare.set_base(b_idx);
+                                }
+                            }
+                        }
+                        self.sync_compare_layers_from_open_docs();
+                        self.compare.active = true;
+                        self.compare.need_autofit = true;
+                    }
+                }
+                AppAction::OpenComparePaths(paths) => {
+                    if !self.compare.active && self.compare.layers.is_empty() && paths.len() == 1 {
+                        self.open_file_from_path(paths.into_iter().next().unwrap());
+                    } else {
+                        let mut added = 0usize;
+                        let mut last_err: Option<String> = None;
+                        for p in paths {
+                            match self.compare.add_path(p.clone()) {
+                                Ok(true) => {
+                                    added += 1;
+                                    if let Ok(loaded) = load_file(&p) {
+                                        self.register_background_doc(loaded);
+                                    }
+                                }
+                                Ok(false) => {}
+                                Err(e) => last_err = Some(e),
+                            }
+                        }
+                        self.sync_compare_layers_from_open_docs();
+                        self.compare.active = true;
+                        if let Some(e) = last_err {
+                            self.state
+                                .set_status(format!("Bazı dosyalar açılamadı: {e}"), true);
+                        } else if added > 0 {
+                            self.state.set_status(
+                                format!(
+                                    "Karşılaştırma modu: {added} kalıp eklendi (toplam {}).",
+                                    self.compare.layers.len()
+                                ),
+                                false,
+                            );
+                        }
                     }
                 }
                 AppAction::OpenPresetFile { kind } => {
@@ -679,6 +1380,33 @@ impl KalipEditorApp {
                 AppAction::SaveAs => {
                     self.do_save(true);
                 }
+                AppAction::SaveAll => {
+                    self.do_save_all();
+                }
+                AppAction::SwitchToDoc(idx) => {
+                    self.switch_to_doc(idx);
+                }
+                AppAction::NextDoc => {
+                    if self.open_docs.len() > 1 {
+                        let next = (self.active_doc_idx + 1) % self.open_docs.len();
+                        self.switch_to_doc(next);
+                    }
+                }
+                AppAction::PrevDoc => {
+                    if self.open_docs.len() > 1 {
+                        let prev = (self.active_doc_idx + self.open_docs.len() - 1)
+                            % self.open_docs.len();
+                        self.switch_to_doc(prev);
+                    }
+                }
+                AppAction::CloseActiveDoc => {
+                    flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
+                    if self.doc.dirty {
+                        self.state.pending_dirty_action = Some(PendingDirtyAction::CloseActiveDoc);
+                    } else {
+                        self.close_active_doc_confirmed();
+                    }
+                }
                 AppAction::RecalcSaveAs => {
                     let target = if self.doc.header.input_format == InputFormat::Mm {
                         InputFormat::Steps
@@ -700,12 +1428,7 @@ impl KalipEditorApp {
                     );
                 }
                 AppAction::Exit => {
-                    if self.doc.dirty {
-                        self.state.pending_dirty_action = Some(PendingDirtyAction::Exit);
-                    } else {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                    self.initiate_exit(ctx);
                 }
                 AppAction::Undo => {
                     self.state.editing_cell = None;
@@ -888,7 +1611,7 @@ impl KalipEditorApp {
                                 {
                                     line.rows = 0;
                                     line.stitches = if side == LineSide::Left { -80 } else { 80 };
-                                    recalc_line_from_stitches_and_rows(line, &hdr);
+                                    recalc_line_from_stitches_and_rows_for_side(line, &hdr, side);
                                 }
                             } else if !has_base && auto_shaping {
                                 self.maybe_apply_default_template_to_line(side, pos);
@@ -942,7 +1665,7 @@ impl KalipEditorApp {
                                 {
                                     line.rows = 0;
                                     line.stitches = if side == LineSide::Left { -80 } else { 80 };
-                                    recalc_line_from_stitches_and_rows(line, &hdr);
+                                    recalc_line_from_stitches_and_rows_for_side(line, &hdr, side);
                                 }
                             } else if !has_base && auto_shaping {
                                 self.maybe_apply_default_template_to_line(side, pos);
@@ -983,7 +1706,7 @@ impl KalipEditorApp {
                             } else {
                                 0
                             };
-                            recalc_line_from_stitches_and_rows(line, &hdr);
+                            recalc_line_from_stitches_and_rows_for_side(line, &hdr, side);
                         }
                         self.sync_current_if_mirrored();
                         auto_sync_closing_lines(&mut self.doc);
@@ -1330,6 +2053,34 @@ impl KalipEditorApp {
                         self.state.set_status("Kalıp zaten kapalı veya boy henüz 0.", false);
                     }
                 }
+                AppAction::ApplyDirectivesLive => {
+                    self.state.editing_cell = None;
+                    let side = self.state.table_mode.side();
+                    let snap = self.doc.clone();
+                    let modified = apply_directives_to_lines(
+                        &mut self.doc,
+                        self.state.selected_elem,
+                        side,
+                        &self.state.selected_rows,
+                        self.state.directive_narrowing,
+                        self.state.directive_widening,
+                        self.state.directive_height,
+                    );
+                    if modified > 0 {
+                        self.undo.push("Yönergeler", &snap);
+                        auto_sync_closing_lines(&mut self.doc);
+                        self.state.set_status(
+                            format!(
+                                "Yönergeler uygulandı ({} satır — Reglan: {}, Artırma: {}, Boy: {}).",
+                                modified,
+                                self.state.directive_narrowing,
+                                self.state.directive_widening,
+                                self.state.directive_height
+                            ),
+                            false,
+                        );
+                    }
+                }
                 AppAction::ApplyStandardPreset => {
                     let presets = self.catalog.presets(self.state.preset_is_user);
                     if let Some(preset) = presets.get(self.state.selected_preset_idx).cloned() {
@@ -1361,9 +2112,10 @@ impl KalipEditorApp {
                             );
                         } else {
                             self.push_undo("Standart özellikler devir al");
-                            if let Some(el) = self.doc.elements.get_mut(self.state.selected_elem) {
+                            let elem_idx = self.state.selected_elem;
+                            if let Some(el) = self.doc.elements.get_mut(elem_idx) {
                                 let lines = el.lines_mut(side);
-                                for r in target_rows {
+                                for &r in &target_rows {
                                     if let Some(target) = lines.get_mut(r) {
                                         apply_standard_preset_to_line(target, &preset.template_line);
                                         if copy_comment && !preset.template_line.comment.is_empty() {
@@ -1372,6 +2124,11 @@ impl KalipEditorApp {
                                     }
                                 }
                                 self.doc.dirty = true;
+                            }
+                            if !preset.template_line.points.is_empty() {
+                                for r in target_rows {
+                                    refresh_line_point_tag_ids(&mut self.doc, elem_idx, side, r);
+                                }
                             }
                             self.sync_current_if_mirrored();
                             auto_sync_closing_lines(&mut self.doc);
@@ -1411,18 +2168,26 @@ impl KalipEditorApp {
                     density_x,
                     density_y,
                 } => {
-                    self.state.editing_cell = None;
-                    self.push_undo("İlmek yoğunluğu");
-                    if let Some(dx) = density_x {
-                        self.doc.header.density_x = dx;
+                    if self.compare.active {
+                        self.compare.apply_density(density_x, density_y);
+                        self.state.set_status(
+                            "1 cm yoğunluk tüm karşılaştırma kalıplarına uygulandı.",
+                            false,
+                        );
+                    } else {
+                        self.state.editing_cell = None;
+                        self.push_undo("İlmek yoğunluğu");
+                        if let Some(dx) = density_x {
+                            self.doc.header.density_x = dx;
+                        }
+                        if let Some(dy) = density_y {
+                            self.doc.header.density_y = dy;
+                        }
+                        recalc_document_for_density_change(&mut self.doc);
+                        sync_all_mirrored_elements(&mut self.doc);
+                        auto_sync_closing_lines(&mut self.doc);
+                        self.state.set_status("İlmek yoğunluğu güncellendi.", false);
                     }
-                    if let Some(dy) = density_y {
-                        self.doc.header.density_y = dy;
-                    }
-                    recalc_document_for_density_change(&mut self.doc);
-                    sync_all_mirrored_elements(&mut self.doc);
-                    auto_sync_closing_lines(&mut self.doc);
-                    self.state.set_status("İlmek yoğunluğu güncellendi.", false);
                 }
                 AppAction::CutTypeChanged => {
                     self.catalog
@@ -1507,8 +2272,12 @@ impl KalipEditorApp {
                                 self.state.user_settings.default_template_index = new_idx;
                                 self.state.preset_save_name.clear();
                                 let _ = self.state.user_settings.save();
+                                let saved_to = self.catalog.active_user_template_shp_path();
                                 self.state.set_status(
-                                    r"Özel şablon %APPDATA%\kalipeditor\defaultform_user.shp içine kaydedildi.",
+                                    format!(
+                                        "Özel şablon kaydedildi: {}",
+                                        saved_to.display()
+                                    ),
                                     false,
                                 );
                             }
@@ -1543,12 +2312,19 @@ impl KalipEditorApp {
                     }
                 }
                 AppAction::ExportSettingsBundle => {
+                    let _topmost_guard =
+                        stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("kalipeditor_ayarlar.kalipcfg")
                         .add_filter("Kalıp Editörü Ayarları (*.kalipcfg)", &["kalipcfg"])
                         .save_file()
                     {
-                        match export_settings_bundle(&self.state.user_settings, &path) {
+                        let tpl_path = self.catalog.active_user_template_shp_path();
+                        match export_settings_bundle_with_template_path(
+                            &self.state.user_settings,
+                            &path,
+                            &tpl_path,
+                        ) {
                             Ok(()) => self.state.set_status(
                                 format!("Ayarlar dışa aktarıldı: {}", path.display()),
                                 false,
@@ -1558,11 +2334,23 @@ impl KalipEditorApp {
                     }
                 }
                 AppAction::ImportSettingsBundle => {
+                    let _topmost_guard =
+                        stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("Kalıp Editörü Ayarları (*.kalipcfg)", &["kalipcfg"])
                         .pick_file()
                     {
-                        match import_settings_bundle(&path) {
+                        let active_tpl_dir = self
+                            .catalog
+                            .active_user_template_shp_path()
+                            .parent()
+                            .map(|p| p.to_path_buf());
+                        let import_res = match active_tpl_dir {
+                            Some(ref dir) => import_settings_bundle_to_dir(&path, dir)
+                                .or_else(|_| import_settings_bundle(&path)),
+                            None => import_settings_bundle(&path),
+                        };
+                        match import_res {
                             Ok((loaded, tpl_imported)) => {
                                 self.state.show_dimensions = loaded.show_dimensions;
                                 self.state.show_detail_columns = loaded.show_detail_columns;
@@ -1613,7 +2401,9 @@ impl KalipEditorApp {
             return;
         };
         let copy_comment = self.state.preset_name_as_comment;
-        if let Some(el) = self.doc.elements.get_mut(self.state.selected_elem) {
+        let elem_idx = self.state.selected_elem;
+        let mut applied = false;
+        if let Some(el) = self.doc.elements.get_mut(elem_idx) {
             if !element_auto_detects_shaping(el.element_type()) {
                 return;
             }
@@ -1624,8 +2414,12 @@ impl KalipEditorApp {
                     if copy_comment && !preset.template_line.comment.is_empty() {
                         target.comment = preset.template_line.comment.clone();
                     }
+                    applied = true;
                 }
             }
+        }
+        if applied && !preset.template_line.points.is_empty() {
+            refresh_line_point_tag_ids(&mut self.doc, elem_idx, side, pos);
         }
     }
 
@@ -1708,22 +2502,27 @@ impl KalipEditorApp {
     }
 
     fn do_new_file(&mut self) {
-        self.doc = FormDocument::new_default_template();
-        self.doc.header.density_x = self.state.user_settings.density_x_per_100mm();
-        self.doc.header.density_y = self.state.user_settings.density_y_per_100mm();
-        self.catalog
-            .reload_for_cut_type(ShapeCutType::from_id(self.doc.header.cut_type));
-        self.undo.clear();
-        self.cad_canvas.clear_drag();
-        self.reset_document_ui_state();
-        self.state.directive_narrowing = self.doc.guidelines.std_narrow_w.clamp(1, 20);
-        self.state.directive_widening = self.doc.guidelines.std_widen_w.clamp(1, 20);
+        let mut new_doc = FormDocument::new_default_template();
+        new_doc.header.density_x = self.state.user_settings.density_x_per_100mm();
+        new_doc.header.density_y = self.state.user_settings.density_y_per_100mm();
+        if self.is_active_doc_blank_clean() {
+            self.doc = new_doc;
+            self.catalog
+                .reload_for_cut_type(ShapeCutType::from_id(self.doc.header.cut_type));
+            self.undo.clear();
+            self.cached_geom = None;
+            self.cad_canvas.clear_drag();
+            self.reset_document_ui_state();
+        } else {
+            self.push_and_activate_new_slot(new_doc);
+        }
         self.state.selected_rows.clear();
         self.state.focused_cell = None;
         self.state.set_status("Yeni kalıp oluşturuldu.", false);
     }
 
     fn prompt_import_dxf(&mut self) {
+        let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
         if let Some(p) = rfd::FileDialog::new()
             .add_filter("DXF 2D Kontur (*.dxf)", &["dxf"])
             .pick_file()
@@ -1746,12 +2545,24 @@ impl KalipEditorApp {
     }
 
     fn prompt_open_dialog(&mut self, filter_label: &str, exts: &[&str]) {
-        if let Some(path) = rfd::FileDialog::new()
+        let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
+        let mut dlg = rfd::FileDialog::new()
             .add_filter(filter_label, exts)
-            .add_filter("Tüm Stoll Kalıpları (*.shp, *.shv)", &["shp", "shv"])
-            .pick_file()
-        {
-            self.open_file_from_path(path);
+            .add_filter("Tüm Stoll Kalıpları (*.shp, *.shv)", &["shp", "shv"]);
+        if let Some(dir) = self.doc.file_path.as_ref().and_then(|p| p.parent()) {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(paths) = dlg.pick_files() {
+            let count = paths.len();
+            for path in paths {
+                self.open_file_from_path(path);
+            }
+            if count > 1 {
+                self.state.set_status(
+                    format!("{count} kalıp açıldı (Pencere menüsünde veya Ctrl+Tab ile geçin)."),
+                    false,
+                );
+            }
         }
     }
 
@@ -1761,6 +2572,7 @@ impl KalipEditorApp {
         } else {
             &self.doc.header.name
         };
+        let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
         let Some(path) = rfd::FileDialog::new()
             .set_file_name(&format!("{base_name}.csv"))
             .add_filter("CSV Tablo (*.csv)", &["csv"])
@@ -1899,86 +2711,216 @@ impl KalipEditorApp {
         self.format_convert_dlg
             .show(ctx, &mut self.doc, &mut self.undo, &mut self.state);
 
-        // 6. Dirty save confirmation ("Kesim kaydedilsin mi?")
+        // 6. Dirty save confirmation ("Kesim kaydedilsin mi?" — single & multi-doc exit queue)
         if let Some(pending) = self.state.pending_dirty_action.clone() {
             let mut open = true;
+            // 0 = Cancel, 1 = Save this, 2 = Don't save this, 3 = Save ALL (multi-doc ExitQueue)
             let mut choice: Option<u8> = None;
+            let is_multi_exit = matches!(pending, PendingDirtyAction::ExitQueue { .. });
+            let cur_title = doc_display_title(&self.doc);
+            let prompt_msg = match &pending {
+                PendingDirtyAction::ExitQueue {
+                    total_dirty, step, ..
+                } => format!(
+                    "{cur_title} ({step}/{total_dirty})\nDeğişiklikler kaydedilsin mi?"
+                ),
+                PendingDirtyAction::CloseActiveDoc | PendingDirtyAction::Exit => {
+                    format!("{cur_title} — Değişiklikler kaydedilsin mi?")
+                }
+                _ => "Kesim değiştirildi. Değişiklikler kaydedilsin mi?".to_string(),
+            };
+            let modal_w = if is_multi_exit { 430.0 } else { 370.0 };
+            let modal_h = if is_multi_exit { 134.0 } else { 124.0 };
+
             show_modal_backdrop(ctx, "dirty_confirm_backdrop", true);
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("dirty_confirm_modal"),
                 "Stoll Kalıp Editörü — Kaydedilsin mi?",
                 &mut open,
-                vec2(360.0, 124.0),
+                vec2(modal_w, modal_h),
                 false,
                 true,
                 true,
                 |ui| {
                     ui.add_space(6.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new("Kesim değiştirildi. Değişiklikler kaydedilsin mi?")
-                                .font(bold_font(12.0)),
-                        );
+                        ui.label(egui::RichText::new(&prompt_msg).font(bold_font(12.0)));
                     });
                     ui.add_space(14.0);
-                    let row_w = 3.0 * 74.0 + 2.0 * 8.0;
-                    let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add_space(pad);
-                        let yes_resp = win32_button(ui, "Evet", vec2(74.0, 24.0), true);
-                        let no_resp = win32_button(ui, "Hayır", vec2(74.0, 24.0), true);
-                        let cancel_resp = win32_button(ui, "İptal", vec2(74.0, 24.0), true);
-                        if !yes_resp.has_focus() && !no_resp.has_focus() && !cancel_resp.has_focus() {
-                            yes_resp.request_focus();
-                        }
-                        if yes_resp.clicked()
-                            || (!no_resp.has_focus()
+                    if is_multi_exit {
+                        let row_w = 110.0 + 74.0 + 82.0 + 70.0 + 3.0 * 6.0;
+                        let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add_space(pad);
+                            let all_resp =
+                                win32_button(ui, "Tümünü Kaydet", vec2(110.0, 24.0), true);
+                            let yes_resp = win32_button(ui, "Kaydet", vec2(74.0, 24.0), true);
+                            let no_resp = win32_button(ui, "Kaydetme", vec2(82.0, 24.0), true);
+                            let cancel_resp = win32_button(ui, "İptal", vec2(70.0, 24.0), true);
+                            if all_resp.clicked() {
+                                choice = Some(3);
+                            } else if yes_resp.clicked() {
+                                choice = Some(1);
+                            } else if no_resp.clicked() {
+                                choice = Some(2);
+                            } else if cancel_resp.clicked() {
+                                choice = Some(0);
+                            }
+                        });
+                    } else {
+                        let row_w = 3.0 * 78.0 + 2.0 * 8.0;
+                        let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add_space(pad);
+                            let yes_resp = win32_button(ui, "Kaydet", vec2(78.0, 24.0), true);
+                            let no_resp = win32_button(ui, "Kaydetme", vec2(78.0, 24.0), true);
+                            let cancel_resp = win32_button(ui, "İptal", vec2(78.0, 24.0), true);
+                            if !yes_resp.has_focus()
+                                && !no_resp.has_focus()
                                 && !cancel_resp.has_focus()
-                                && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)))
-                        {
-                            choice = Some(1);
-                        } else if no_resp.clicked() {
-                            choice = Some(2);
-                        } else if cancel_resp.clicked() {
-                            choice = Some(0);
-                        }
-                    });
+                            {
+                                yes_resp.request_focus();
+                            }
+                            if yes_resp.clicked()
+                                || (!no_resp.has_focus()
+                                    && !cancel_resp.has_focus()
+                                    && ui.input(|i| {
+                                        i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)
+                                    }))
+                            {
+                                choice = Some(1);
+                            } else if no_resp.clicked() {
+                                choice = Some(2);
+                            } else if cancel_resp.clicked() {
+                                choice = Some(0);
+                            }
+                        });
+                    }
                 },
             );
             if !open {
                 choice = Some(0);
             }
             if let Some(c) = choice {
-                let proceed = match c {
-                    1 => self.do_save(false),
-                    2 => true,
-                    _ => false,
-                };
-                if c != 1 || proceed {
-                    self.state.pending_dirty_action = None;
-                }
-                if proceed {
-                    match pending {
-                        PendingDirtyAction::NewFile => self.do_new_file(),
-                        PendingDirtyAction::OpenShv => {
-                            self.prompt_open_dialog("Stoll mm Kalıbı (*.shv)", &["shv", "shp"]);
+                match pending {
+                    PendingDirtyAction::ExitQueue {
+                        mut remaining,
+                        total_dirty,
+                        step,
+                    } => {
+                        match c {
+                            3 => {
+                                // Save ONLY the current doc + remaining queued dirty docs (never previously skipped docs)
+                                let mut to_save = vec![self.active_doc_idx];
+                                for &sid in &remaining {
+                                    if let Some(idx) =
+                                        self.open_docs.iter().position(|s| s.slot_id == sid)
+                                    {
+                                        if !to_save.contains(&idx) {
+                                            to_save.push(idx);
+                                        }
+                                    }
+                                }
+                                if self.do_save_indices(&to_save) {
+                                    self.state.pending_dirty_action = None;
+                                    self.allow_close = true;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            }
+                            1 | 2 => {
+                                let ok = if c == 1 { self.do_save(false) } else { true };
+                                if ok {
+                                    // Find next still-dirty doc in remaining queue by stable slot_id
+                                    let next_dirty = remaining.iter().position(|&sid| {
+                                        self.open_docs
+                                            .iter()
+                                            .position(|s| s.slot_id == sid)
+                                            .is_some_and(|idx| {
+                                                if idx == self.active_doc_idx {
+                                                    self.doc.dirty
+                                                } else {
+                                                    self.open_docs[idx].doc.dirty
+                                                }
+                                            })
+                                    });
+                                    if let Some(pos) = next_dirty {
+                                        let next_sid = remaining.remove(pos);
+                                        if let Some(next_idx) = self
+                                            .open_docs
+                                            .iter()
+                                            .position(|s| s.slot_id == next_sid)
+                                        {
+                                            self.switch_to_doc(next_idx);
+                                            self.state.pending_dirty_action =
+                                                Some(PendingDirtyAction::ExitQueue {
+                                                    remaining,
+                                                    total_dirty,
+                                                    step: step + 1,
+                                                });
+                                        } else {
+                                            self.state.pending_dirty_action = None;
+                                            self.allow_close = true;
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        }
+                                    } else {
+                                        self.state.pending_dirty_action = None;
+                                        self.allow_close = true;
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    }
+                                }
+                            }
+                            _ => {
+                                self.state.pending_dirty_action = None;
+                            }
                         }
-                        PendingDirtyAction::OpenShp => {
-                            self.prompt_open_dialog("Stoll İlmek Kalıbı (*.shp)", &["shp", "shv"]);
+                    }
+                    other => {
+                        let proceed = match c {
+                            1 => self.do_save(false),
+                            2 => true,
+                            _ => false,
+                        };
+                        if c != 1 || proceed {
+                            self.state.pending_dirty_action = None;
                         }
-                        PendingDirtyAction::OpenShpx => {
-                            self.prompt_open_dialog("Stoll Kalıp (*.shp, *.shv)", &["shp", "shv"]);
-                        }
-                        PendingDirtyAction::ImportDxf => self.prompt_import_dxf(),
-                        PendingDirtyAction::OpenPath(p) => self.open_file_from_path(p),
-                        PendingDirtyAction::OpenPresetPath { path, is_user } => {
-                            self.open_preset_path(path, is_user);
-                        }
-                        PendingDirtyAction::Exit => {
-                            self.allow_close = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if proceed {
+                            match other {
+                                PendingDirtyAction::NewFile => self.do_new_file(),
+                                PendingDirtyAction::OpenShv => {
+                                    self.prompt_open_dialog(
+                                        "Stoll mm Kalıbı (*.shv)",
+                                        &["shv", "shp"],
+                                    );
+                                }
+                                PendingDirtyAction::OpenShp => {
+                                    self.prompt_open_dialog(
+                                        "Stoll İlmek Kalıbı (*.shp)",
+                                        &["shp", "shv"],
+                                    );
+                                }
+                                PendingDirtyAction::OpenShpx => {
+                                    self.prompt_open_dialog(
+                                        "Stoll Kalıp (*.shp, *.shv)",
+                                        &["shp", "shv"],
+                                    );
+                                }
+                                PendingDirtyAction::ImportDxf => self.prompt_import_dxf(),
+                                PendingDirtyAction::OpenPath(p) => self.open_file_from_path(p),
+                                PendingDirtyAction::OpenPresetPath { path, is_user } => {
+                                    self.open_preset_path(path, is_user);
+                                }
+                                PendingDirtyAction::CloseActiveDoc => {
+                                    self.close_active_doc_confirmed();
+                                }
+                                PendingDirtyAction::Exit => {
+                                    self.allow_close = true;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                PendingDirtyAction::ExitQueue { .. } => {}
+                            }
                         }
                     }
                 }
@@ -2061,7 +3003,8 @@ impl KalipEditorApp {
                     ui.horizontal(|ui| {
                         if win32_button(ui, "Dosyadan Yükle...", vec2(115.0, 22.0), true).clicked()
                         {
-                            if let Some(p) = rfd::FileDialog::new()
+                            let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
+        if let Some(p) = rfd::FileDialog::new()
                                 .add_filter("Tablo (*.csv, *.tsv, *.txt)", &["csv", "tsv", "txt"])
                                 .pick_file()
                             {
@@ -2482,35 +3425,393 @@ impl KalipEditorApp {
             }
         }
 
-        // 11. Help dialog
+        // 10b. Comment-column preset takeover confirmation (`Möchten Sie die Standard-Attribute zuweisen?`)
+        if let Some(req) = self.state.pending_preset_takeover.clone() {
+            if let Some(preset) = self
+                .catalog
+                .presets(req.preset_is_user)
+                .get(req.preset_idx)
+                .cloned()
+            {
+                let mut open = true;
+                // 0 = Cancel, 1 = Yes (apply properties + comment), 2 = Comment only
+                let mut choice: Option<u8> = None;
+                let preset_name = if !preset.template_line.comment.trim().is_empty() {
+                    preset.template_line.comment.trim().to_string()
+                } else {
+                    preset.display_name.clone()
+                };
+                show_modal_backdrop(ctx, "preset_takeover_backdrop", true);
+                show_studio_modal_window(
+                    ctx,
+                    egui::Id::new("preset_takeover_modal"),
+                    "Stoll Kalıp Editörü — Standart Özellikler",
+                    &mut open,
+                    vec2(430.0, 136.0),
+                    false,
+                    true,
+                    true,
+                    |ui| {
+                        ui.add_space(6.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "\"{}\" standart özellikleri Satır {} üzerine devralınsın mı?",
+                                    preset.display_name,
+                                    req.row_idx + 1
+                                ))
+                                .font(bold_font(11.5)),
+                            );
+                        });
+                        ui.add_space(14.0);
+                        let row_w = 78.0 + 148.0 + 74.0 + 2.0 * 8.0;
+                        let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add_space(pad);
+                            let yes_btn = egui::Button::new("Evet")
+                                .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                                .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                                .corner_radius(CornerRadius::ZERO);
+                            let yes_r = ui.add_sized(vec2(78.0, 24.0), yes_btn);
+                            let only_r =
+                                win32_button(ui, "Hayır (Yalnızca Yorum)", vec2(148.0, 24.0), true);
+                            let cancel_r = win32_button(ui, "İptal", vec2(74.0, 24.0), true);
+                            if !yes_r.has_focus() && !only_r.has_focus() && !cancel_r.has_focus() {
+                                yes_r.request_focus();
+                            }
+                            if yes_r.clicked()
+                                || (!only_r.has_focus()
+                                    && !cancel_r.has_focus()
+                                    && ui.input(|i| {
+                                        i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)
+                                    }))
+                            {
+                                choice = Some(1);
+                            } else if only_r.clicked() {
+                                choice = Some(2);
+                            } else if cancel_r.clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape))
+                            {
+                                choice = Some(0);
+                            }
+                        });
+                    },
+                );
+                if !open {
+                    choice = Some(0);
+                }
+                if let Some(c) = choice {
+                    self.state.pending_preset_takeover = None;
+                    match c {
+                        1 => {
+                            self.push_undo("Standart özellikler devir al");
+                            let mut copied_points = false;
+                            if let Some(el) = self.doc.elements.get_mut(req.elem_idx) {
+                                if let Some(target) = el.lines_mut(req.side).get_mut(req.row_idx) {
+                                    apply_standard_preset_to_line(target, &preset.template_line);
+                                    target.comment = preset_name;
+                                    copied_points = !preset.template_line.points.is_empty();
+                                }
+                            }
+                            if copied_points {
+                                refresh_line_point_tag_ids(
+                                    &mut self.doc,
+                                    req.elem_idx,
+                                    req.side,
+                                    req.row_idx,
+                                );
+                            }
+                            if self
+                                .doc
+                                .elements
+                                .get(req.elem_idx)
+                                .is_some_and(|e| e.mirrored)
+                                && req.side == LineSide::Left
+                            {
+                                sync_mirrored_right_lines(&mut self.doc, req.elem_idx);
+                            }
+                            auto_sync_closing_lines(&mut self.doc);
+                            self.doc.dirty = true;
+                            self.state.set_status(
+                                format!(
+                                    "Satır {} için '{}' özellikleri devralındı.",
+                                    req.row_idx + 1,
+                                    preset.display_name
+                                ),
+                                false,
+                            );
+                        }
+                        2 => {
+                            self.push_undo("Yorum değiştir");
+                            if let Some(el) = self.doc.elements.get_mut(req.elem_idx) {
+                                if let Some(target) = el.lines_mut(req.side).get_mut(req.row_idx) {
+                                    target.comment = preset_name;
+                                }
+                                if el.mirrored && req.side == LineSide::Left {
+                                    sync_mirrored_right_lines(&mut self.doc, req.elem_idx);
+                                }
+                            }
+                            self.doc.dirty = true;
+                            self.state.set_status(
+                                format!("Satır {} yorumu güncellendi.", req.row_idx + 1),
+                                false,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                self.state.pending_preset_takeover = None;
+            }
+        }
+
+        // 11. Tabbed F1 Help & Shortcuts Dialog (`Yardım konuları`)
         if self.state.help_open {
             let mut open = self.state.help_open;
+            let tabs = [
+                "Genel & Çoklu Kalıp",
+                "Tablo & Yönergeler",
+                "Çizgi Editörü & Modüller",
+                "Karşılaştırma",
+                "Kısayollar",
+            ];
+            if self.state.help_active_tab >= tabs.len() {
+                self.state.help_active_tab = 0;
+            }
             show_modal_backdrop(ctx, "help_modal_backdrop", false);
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("help_modal"),
-                "Yardım konuları",
+                "Stoll Kalıp Editörü — Yardım ve Kullanım Kılavuzu (F1)",
                 &mut open,
-                vec2(420.0, 160.0),
+                vec2(660.0, 470.0),
                 false,
                 false,
                 false,
                 |ui| {
-                    ui.label(egui::RichText::new("Kısayollar:").font(bold_font(11.5)));
-                    ui.label(
-                        "Ctrl+N: Yeni   |   Ctrl+O: Aç   |   Ctrl+S: Kaydet   |   F12: Farklı Kaydet",
-                    );
-                    ui.label("F7 / F8: Sol / Sağ çizgiler   |   F9 / F10: Sol / Sağ işaretler");
-                    ui.label(
-                        "Insert: Araya çizgi ekle   |   Delete: Çizgi sil   |   Ctrl+C / Ctrl+Shift+V / Ctrl+V: Kopyala / Ekle+Yapıştır / Yapıştır",
-                    );
-                    ui.label(
-                        "Ctrl+Z / Ctrl+Y: Geri al / İleri al   |   Tek tık: Hücre düzenle / Fonksiyon özellikleri",
-                    );
-                    ui.add_space(6.0);
-                    if win32_button(ui, "Tamam", vec2(74.0, 22.0), true).clicked() {
-                        self.state.help_open = false;
-                    }
+                    // Tab bar
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (ti, title) in tabs.iter().enumerate() {
+                            let active = self.state.help_active_tab == ti;
+                            if ui
+                                .selectable_label(
+                                    active,
+                                    egui::RichText::new(*title).font(if active {
+                                        bold_font(11.0)
+                                    } else {
+                                        regular_font(11.0)
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                self.state.help_active_tab = ti;
+                            }
+                        }
+                    });
+                    ui.separator();
+
+                    let help_section = |ui: &mut egui::Ui, heading: &str, items: &[&str]| {
+                        ui.label(
+                            egui::RichText::new(heading)
+                                .font(bold_font(11.5))
+                                .color(colors::WIN_BLUE),
+                        );
+                        ui.add_space(2.0);
+                        for item in items {
+                            ui.label(
+                                egui::RichText::new(format!("• {item}"))
+                                    .font(regular_font(10.8))
+                                    .color(colors::TEXT_BLACK),
+                            );
+                        }
+                        ui.add_space(8.0);
+                    };
+
+                    egui::ScrollArea::vertical()
+                        .max_height(360.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            match self.state.help_active_tab {
+                                0 => {
+                                    help_section(
+                                        ui,
+                                        "Dosya Formatları & Uyumluluk",
+                                        &[
+                                            "Orijinal Stoll M1plus .shp (İlmek/May) ve .shv (mm) kalıplarını kayıpsız (OLE2/CFB) açar ve kaydeder.",
+                                            "DXF kontur içe aktarma, harici tablo (.csv/.tsv) alma ve CSV / yazdırılabilir HTML dışa aktarma destekler.",
+                                            "Ayarlar -> M1plus Entegrasyonu ile kurulu M1plus sürümünde varsayılan kalıp editörü olarak atanabilir (orijinal editör yedeklenir).",
+                                        ],
+                                    );
+                                    help_section(
+                                        ui,
+                                        "Çoklu Kalıp & Pencere Menüsü",
+                                        &[
+                                            "Dosya -> Aç penceresinde birden fazla kalıp seçebilir veya Windows Gezgini'nde çoklu dosya seçip sağ tık -> Aç ile tek editörde açabilirsiniz.",
+                                            "Açık tüm kalıplar üstteki Pencere menüsünde numaralı listelenir; her kalıp kendi Geri Al/İleri Al geçmişini ve seçimini izole tutar.",
+                                            "Ctrl+Tab / Ctrl+Shift+Tab ile açık kalıplar arasında hızla geçiş yapılır; Ctrl+Shift+S tüm değiştirilmiş kalıpları tek seferde kaydeder.",
+                                            "Kaydedilmemiş birden fazla kalıp varken çıkıldığında her biri sırayla sorulur veya 'Tümünü Kaydet' ile tek tıkla kaydedilir.",
+                                        ],
+                                    );
+                                    help_section(
+                                        ui,
+                                        "Şablonlar (Stoll & Kendinin / Özel)",
+                                        &[
+                                            "M1plus kuruluysa aktif sürümün ConfigData\\defaultform.shp ve defaultform_user.shp dosyalarıyla birebir senkron çalışır (tüm sürümler otomatik tanınır).",
+                                            "Ayarlar'dan seçili satırı doğrudan kendi özel şablonunuz olarak kaydedebilir veya silebilirsiniz.",
+                                        ],
+                                    );
+                                }
+                                1 => {
+                                    help_section(
+                                        ui,
+                                        "Tablo Düzenleme & Birimler",
+                                        &[
+                                            "Üst araç çubuğundaki '1 cm Yoğunluk' (En × Boy) değiştiğinde cm görünümleri ve orantılı dönüşümler anında güncellenir.",
+                                            "Tablo başlığından 'İğne / May' veya 'cm' görünümü arasında anında geçiş yapılabilir.",
+                                            "Çizgiler-Giriş menüsünden 'Sağa + / Sola -' veya 'Arttır + / Reglan -' işaret kuralı seçilebilir (kalıcı olarak hatırlanır).",
+                                            "'Detaylar' açıldığında Boy Basamak, En Basamak, Faktör, Boy/En Arta kalan ve Grup sütunları orijinal Stoll hesabıyla salt-okunur görüntülenir.",
+                                        ],
+                                    );
+                                    help_section(
+                                        ui,
+                                        "Yorum Sütunu Asansörü & Standart Özellik Devralma",
+                                        &[
+                                            "Yorum hücresinin sol kısmına tıklayarak serbest yorum metni yazabilirsiniz.",
+                                            "Sağdaki '▾' asansörüne tıklandığında aktif şablon (Stoll veya Kendinin/Özel) listesi açılır ve satıra uyan şablon işaretli görünür.",
+                                            "Listeden şablon seçildiğinde 'Standart özellikler devralınsın mı?' onayı çıkar: Evet tüm örgü modüllerini + yorumu uygular, Hayır yalnızca yorumu değiştirir.",
+                                        ],
+                                    );
+                                    help_section(
+                                        ui,
+                                        "Yönergeler (Reglan, Artırma, Boy) & Elemanlar",
+                                        &[
+                                            "Üst özet şeridindeki Reglan, Artırma ve Boy asansörleri değiştirildiğinde seçili satır(lar)ın basamaklamasına anında uygulanır (Ctrl+Z ile geri alınabilir).",
+                                            "Sol alttaki Elemanlar şeridinden Ana Kesim, Yaka Kesimi, Kol Oyuntusu, Tiktak, Pens ve İşaretleme elemanları eklenebilir; göz ikonu tüm elemanları birlikte gösterir.",
+                                            "Aynalama açıkken Sol çizgilerde yapılan her değişiklik Sağ çizgilere otomatik yansıtılır.",
+                                        ],
+                                    );
+                                }
+                                2 => {
+                                    help_section(
+                                        ui,
+                                        "Çizgi Editörü (Kavis & Eğri Tasarımı)",
+                                        &[
+                                            "Tablodaki Kavis sütununa tıklayarak bağımsız Çizgi Editörü penceresini açabilirsiniz (her zaman Kalıp Editörü üzerinde durur).",
+                                            "Düz çizgi, Basamak, J-eğrisi, Ters J ve S-eğrisi otomatik kapalı adım tabloları üretir; 'Çift May', 'Tek Sistem', 'Min May' ve 'Kavis derinliği' desteklenir.",
+                                            "Sağdaki canlı grafikte sağ tıkla kontrol noktası ekleyip sürükleyerek özel kavis çizebilir, .FormCurve dosyası yükleyip kaydedebilirsiniz.",
+                                        ],
+                                    );
+                                    help_section(
+                                        ui,
+                                        "Çizgi Özellikleri & M1plus'tan Modül Sürükle-Bırak",
+                                        &[
+                                            "Fonksiyon hücresine veya Çizgi Editörü içindeki özellik butonuna tıklayarak 8 sekmeli (Genel, Reglan, Artırma, Remayözleme, Kenar düzeltme, Başlama, Bitiş, Bağlantılar) pencereyi açabilirsiniz.",
+                                            "Stoll M1plus Modül Gezgini'nden herhangi bir modülü sürükleyip 6 modül sekmesinin tamamında soldaki 'Modül düzeni' örgü türü satırlarına veya sağdaki 'Modül:' asansörüne bırakabilirsiniz.",
+                                            "Stoll veritabanı dışındaki desen içi yerel modüller de adıyla otomatik tanınır ve .shp dosyasına kaydedilir.",
+                                        ],
+                                    );
+                                }
+                                3 => {
+                                    help_section(
+                                        ui,
+                                        "Kalıp Karşılaştırma (Hayalet Modu)",
+                                        &[
+                                            "Araç çubuğundaki 'Karşılaştır' butonuyla açık tüm kalıpları veya birden fazla .shp/.shv dosyasını üst üste bindirerek inceleyebilirsiniz.",
+                                            "Sağdaki listede herhangi bir kalıp kartına (veya Baz radyosuna) tıklayarak o kalıbı Baz yapabilirsiniz: Baz net düz çizgi, diğerleri otomatik hayalet (kesikli) olur.",
+                                            "Hizalama (Alt Orta / Üst Orta), Fark Modu (Baz'a Göre / Önceki Bedene Göre serileme sıçraması) ve Eleman filtresi (Tümü veya sadece Yaka Kesimi vb.) anlık çalışır.",
+                                            "Karşılaştırmada üst yoğunluğu geçici olarak değiştirip gerçek kalıplara zarar vermeden test edebilir, 'Editöre Dön' ile seçili Baz kalıbı doğrudan düzenlemeye geçebilirsiniz.",
+                                        ],
+                                    );
+                                }
+                                _ => {
+                                    // Tab 4: Kısayollar (Clean 2-column table)
+                                    let groups: &[(&str, &[(&str, &str)])] = &[
+                                        (
+                                            "Dosya & Çoklu Kalıp",
+                                            &[
+                                                ("Ctrl + N", "Yeni boş kalıp aç"),
+                                                ("Ctrl + O", "Kalıp aç (çoklu seçim destekli)"),
+                                                ("Ctrl + S", "Aktif kalıbı kaydet"),
+                                                ("Ctrl + Shift + S", "Açık tüm değiştirilmiş kalıpları kaydet"),
+                                                ("F12", "Farklı adla kaydet"),
+                                                ("Ctrl + Tab", "Sonraki açık kalıba geç"),
+                                                ("Ctrl + Shift + Tab", "Önceki açık kalıba geç"),
+                                                ("Ctrl + W", "Aktif kalıbı kapat"),
+                                                ("Alt + F4", "Uygulamadan çık"),
+                                            ],
+                                        ),
+                                        (
+                                            "Tablo & Düzenleme",
+                                            &[
+                                                ("Ctrl + Z / Ctrl + Y", "Geri al / İleri al (kalıp bazlı izole)"),
+                                                ("Insert", "Seçili satırın önüne yeni satır/işaret ekle"),
+                                                ("Delete", "Seçili satır(lar)ı sil"),
+                                                ("Ctrl + C", "Seçili satır(lar)ı kopyala"),
+                                                ("Ctrl + V", "Kopyalanan satırları üzerine yapıştır"),
+                                                ("Ctrl + Shift + V", "Kopyalanan satırları araya ekle + yapıştır"),
+                                                ("Esc", "Seçimi kaldır / aktif düzenlemeyi iptal et"),
+                                            ],
+                                        ),
+                                        (
+                                            "Görünüm & Fare",
+                                            &[
+                                                ("F1", "Bu Yardım ve Kısayollar penceresini aç"),
+                                                ("F7 / F8", "Sol / Sağ çizgiler tablosuna geç"),
+                                                ("F9 / F10", "Sol / Sağ işaretler tablosuna geç"),
+                                                ("Fare Tekerleği", "2D tuvalde yakınlaştır / uzaklaştır; açılır listelerde hızlı gezin"),
+                                                ("Shift + Tık / Ctrl + Tık", "Tabloda aralık veya çoklu satır seçimi"),
+                                                ("Dosya Sürükle-Bırak", "Tek dosya: aç | Çoklu dosya: Karşılaştırma modunda aç"),
+                                            ],
+                                        ),
+                                    ];
+                                    for (g_title, rows) in groups {
+                                        ui.label(
+                                            egui::RichText::new(*g_title)
+                                                .font(bold_font(11.5))
+                                                .color(colors::WIN_BLUE),
+                                        );
+                                        ui.add_space(2.0);
+                                        egui::Grid::new(("help_sc_grid", *g_title))
+                                            .num_columns(2)
+                                            .spacing([14.0, 3.0])
+                                            .striped(true)
+                                            .show(ui, |ui| {
+                                                for (k, desc) in *rows {
+                                                    ui.label(
+                                                        egui::RichText::new(*k)
+                                                            .font(bold_font(10.5))
+                                                            .color(colors::TEXT_BLACK),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(*desc)
+                                                            .font(regular_font(10.5))
+                                                            .color(colors::TEXT_BLACK),
+                                                    );
+                                                    ui.end_row();
+                                                }
+                                            });
+                                        ui.add_space(8.0);
+                                    }
+                                }
+                            }
+                        });
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Stoll Kalıp Editörü v{CURRENT_VERSION}"))
+                                .font(regular_font(10.0))
+                                .color(colors::TEXT_SECONDARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if win32_button(ui, "Kapat", vec2(78.0, 24.0), true).clicked() {
+                                self.state.help_open = false;
+                            }
+                        });
+                    });
                 },
             );
             if !open {
@@ -2772,6 +4073,15 @@ impl KalipEditorApp {
 }
 
 impl eframe::App for KalipEditorApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [
+            colors::CHROME_BG.r() as f32 / 255.0,
+            colors::CHROME_BG.g() as f32 / 255.0,
+            colors::CHROME_BG.b() as f32 / 255.0,
+            1.0,
+        ]
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist_window_settings_now();
     }
@@ -2804,30 +4114,94 @@ impl eframe::App for KalipEditorApp {
                 &mut self.state,
             );
         }
-        if close_requested && self.doc.dirty && !self.allow_close {
+        if close_requested && !self.dirty_doc_indices().is_empty() && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.pending_dirty_action = Some(PendingDirtyAction::Exit);
+            self.initiate_exit(ctx);
         } else if close_requested {
             self.persist_window_settings_now();
         }
 
-        // Handle drag-and-drop `.shp` / `.shv` files
-        let dropped: Option<PathBuf> = ctx.input(|i| {
+        // Register Win32 OLE IDropTarget for M1plus `M3Modules` + `CF_HDROP` file drops
+        crate::ui::ole_drop::ensure_registered_for_thread_windows(ctx);
+
+        // Handle drag-and-drop `.shp` / `.shv` files (single -> open; multiple or in compare mode -> compare!)
+        let mut dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
                 .iter()
-                .find_map(|f| f.path.clone())
+                .filter_map(|f| f.path.clone())
+                .collect()
         });
+        for p in crate::ui::ole_drop::take_dropped_files() {
+            if !dropped.contains(&p) {
+                dropped.push(p);
+            }
+        }
         let mut actions: Vec<AppAction> = Vec::new();
-        if let Some(p) = dropped {
+
+        // Poll files forwarded by secondary Windows Explorer launches (single-instance IPC)
+        // Pause while a dirty/exit confirmation modal is active so ExitQueue cannot be disrupted.
+        if self.capture.is_none() && self.state.pending_dirty_action.is_none() {
+            if self.last_ipc_poll.elapsed() >= Duration::from_millis(180) {
+                self.last_ipc_poll = Instant::now();
+                let forwarded = crate::single_instance::poll_forwarded_paths();
+                for p in forwarded {
+                    actions.push(AppAction::OpenPath(p));
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+
+        // Consume Ctrl+Tab / Ctrl+Shift+Tab BEFORE any egui widget sees Key::Tab
+        // so switching open patterns NEVER moves focus across menus or inputs!
+        if !self.state.any_modal_open() {
+            let mut switched_tab = 0i8;
+            ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+                    switched_tab = -1;
+                } else if i.consume_key(Modifiers::CTRL, Key::Tab) {
+                    switched_tab = 1;
+                }
+            });
+            if switched_tab != 0 {
+                // Cancel egui's internal `focus_direction` (set in `begin_pass` on Key::Tab)
+                // so Ctrl+Tab NEVER cycles focus across menus or inputs!
+                ctx.memory_mut(|m| {
+                    if let Some(prev) = m.focused() {
+                        m.surrender_focus(prev);
+                    }
+                    let sink = egui::Id::new("__ctrl_tab_focus_sink");
+                    m.interested_in_focus(sink, egui::LayerId::background());
+                    m.surrender_focus(sink);
+                });
+            }
+            if switched_tab > 0 {
+                actions.push(AppAction::NextDoc);
+            } else if switched_tab < 0 {
+                actions.push(AppAction::PrevDoc);
+            }
+        }
+
+        if dropped.len() >= 2 || (self.compare.active && !dropped.is_empty()) {
+            actions.push(AppAction::OpenComparePaths(dropped));
+        } else if let Some(p) = dropped.into_iter().next() {
             actions.push(AppAction::OpenPath(p));
         }
 
-        // Global shortcuts
-        self.handle_shortcuts(ctx, &mut actions);
+        // Global shortcuts (in Compare mode allow Ctrl+Shift+S; Ctrl+Tab is already consumed above)
+        if !self.compare.active {
+            self.handle_shortcuts(ctx, &mut actions);
+        } else {
+            ctx.input(|i| {
+                if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::S) {
+                    actions.push(AppAction::SaveAll);
+                }
+            });
+        }
 
         // Evaluate 2D geometry (cached when doc.header & doc.elements are unchanged)
         let geom = self.eval_cached_geometry();
+        let open_doc_summaries = self.open_doc_summaries();
 
         // ── Top Chrome: Menu Bar + Streamlined Studio Toolbar ──────────────────
         egui::TopBottomPanel::top("menu_and_toolbar_panel")
@@ -2839,6 +4213,8 @@ impl eframe::App for KalipEditorApp {
                     &mut self.doc,
                     &mut self.undo,
                     &mut self.state,
+                    &open_doc_summaries,
+                    self.compare.active,
                     &mut actions,
                 );
                 let available_update_tag = self
@@ -2860,6 +4236,8 @@ impl eframe::App for KalipEditorApp {
                     &mut self.undo,
                     &mut self.state,
                     available_update_tag.as_deref(),
+                    self.compare.active,
+                    self.compare.active_density(),
                     &mut actions,
                 );
             });
@@ -2884,7 +4262,19 @@ impl eframe::App for KalipEditorApp {
                         ui.label(egui::RichText::new(msg).font(regular_font(10.5)).color(col));
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if let Some(eg) = geom.elements.get(self.state.selected_elem) {
+                            if self.compare.active {
+                                if let Some((lbl, el_cnt, w_st, w_cm, h_r, h_cm)) =
+                                    self.compare.base_status_summary()
+                                {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Baz: {lbl} ({el_cnt} eleman)  |  En: {w_st} iğne ({w_cm:.1} cm)  |  Boy: {h_r} may ({h_cm:.1} cm)"
+                                        ))
+                                        .font(regular_font(10.5))
+                                        .color(colors::TEXT_SECONDARY),
+                                    );
+                                }
+                            } else if let Some(eg) = geom.elements.get(self.state.selected_elem) {
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "Eleman {}/{}  |  En: {} iğne ({:.1} cm)  |  Boy: {} may ({:.1} cm)",
@@ -2904,6 +4294,19 @@ impl eframe::App for KalipEditorApp {
                 });
         }
 
+        if self.compare.active {
+            let cmp_actions = show_compare_view(ctx, &mut self.compare);
+            for ca in cmp_actions {
+                match ca {
+                    CompareViewAction::AddFilesDialog => {
+                        actions.push(AppAction::OpenCompareDialog);
+                    }
+                    CompareViewAction::ExitCompare => {
+                        self.exit_compare_to_base_doc();
+                    }
+                }
+            }
+        } else {
         // ── Left Pane (resizable splitter): Live Interactive CAD Canvas + Elemanlar ──
         ctx.style_mut(|s| {
             s.interaction.resize_grab_radius_side = 6.0;
@@ -3009,15 +4412,17 @@ impl eframe::App for KalipEditorApp {
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                show_summary_strip(ui, &self.doc, &geom, &self.state);
+                show_summary_strip(ui, &self.doc, &geom, &mut self.state, &mut actions);
                 show_grid_area(
                     ui,
                     &mut self.doc,
                     &mut self.undo,
                     &mut self.state,
+                    &self.catalog,
                     &mut actions,
                 );
             });
+        }
 
         // Execute emitted actions
         if !actions.is_empty() {

@@ -1,9 +1,9 @@
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui};
 
-use stoll_kalip_editoru::io::save_file;
+use stoll_kalip_editoru::io::prepare_and_save_doc;
 use stoll_kalip_editoru::math::{
-    convert_input_format, mm_to_rows, mm_to_stitches, recalc_document_for_density_change,
-    rows_to_mm, stitches_to_mm, sync_mirrored_right_lines,
+    auto_sync_closing_lines, convert_input_format, mm_to_rows, mm_to_stitches,
+    recalc_document_for_density_change, rows_to_mm, stitches_to_mm, sync_mirrored_right_lines,
 };
 use stoll_kalip_editoru::model::{DisplayUnit, FormDocument, FormHeader, InputFormat, LineSide, UndoStack};
 
@@ -392,6 +392,9 @@ impl FormatConvertDialogState {
 
         if commit {
             self.apply_conversion(doc, undo, state, &preview_header);
+            if self.save_as_after {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
 
         if close {
@@ -444,6 +447,7 @@ impl FormatConvertDialogState {
         }
 
         convert_input_format(doc, self.target_format);
+        auto_sync_closing_lines(doc);
 
         for ei in 0..doc.elements.len() {
             sync_mirrored_right_lines(doc, ei);
@@ -458,6 +462,8 @@ impl FormatConvertDialogState {
                 doc.header.name.trim()
             };
             let default_name = format!("{base_name}.{default_ext}");
+            let _topmost_guard =
+                stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
             let dialog = rfd::FileDialog::new()
                 .set_file_name(&default_name)
                 .add_filter(
@@ -471,15 +477,8 @@ impl FormatConvertDialogState {
                 .add_filter("Tüm Stoll Kalıpları (*.shp, *.shv)", &["shp", "shv"]);
 
             if let Some(path) = dialog.save_file() {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if !stem.trim().is_empty() {
-                        doc.header.name = stem.to_string();
-                    }
-                }
-                match save_file(doc, &path) {
-                    Ok(()) => {
-                        doc.file_path = Some(path.clone());
-                        doc.dirty = false;
+                match prepare_and_save_doc(doc, &path, true) {
+                    Ok(_) => {
                         state.recent_files.retain(|p| p != &path);
                         state.recent_files.insert(0, path.clone());
                         state.recent_files.truncate(8);

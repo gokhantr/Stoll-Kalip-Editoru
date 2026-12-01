@@ -547,6 +547,187 @@ mod win32_monitor {
             ))
         }
     }
+
+    /// Query the effective DPI scale factor for the monitor nearest to physical rect `(x, y, w, h)`
+    /// via `shcore.dll!GetDpiForMonitor`, falling back to `primary_monitor_scale_factor()`.
+    pub fn monitor_scale_factor_for_rect(x: i32, y: i32, w: i32, h: i32) -> f32 {
+        const MONITOR_DEFAULTTONEAREST: u32 = 2;
+        const MDT_EFFECTIVE_DPI: i32 = 0;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut core::ffi::c_void;
+        }
+
+        let rect = WinRect {
+            left: x,
+            top: y,
+            right: x.saturating_add(w.max(1)),
+            bottom: y.saturating_add(h.max(1)),
+        };
+        unsafe {
+            let hmon = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+            if !hmon.is_null() {
+                let shcore = LoadLibraryA(b"shcore.dll\0".as_ptr());
+                if !shcore.is_null() {
+                    let proc = GetProcAddress(shcore, b"GetDpiForMonitor\0".as_ptr());
+                    if !proc.is_null() {
+                        let func: extern "system" fn(
+                            *mut core::ffi::c_void,
+                            i32,
+                            *mut u32,
+                            *mut u32,
+                        ) -> i32 = core::mem::transmute(proc);
+                        let mut dpi_x: u32 = 0;
+                        let mut dpi_y: u32 = 0;
+                        if func(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                            && (48..=960).contains(&dpi_x)
+                        {
+                            return (dpi_x as f32 / 96.0).max(0.5);
+                        }
+                    }
+                }
+            }
+        }
+        primary_monitor_scale_factor()
+    }
+
+    /// RAII guard that temporarily lowers `WS_EX_TOPMOST` on all thread windows while a
+    /// native modal `rfd::FileDialog` is open, restoring `HWND_TOPMOST` on drop so the
+    /// OS file dialog is never trapped behind an Always-On-Top editor window.
+    pub struct TopmostSuspendGuard {
+        hwnds: Vec<isize>,
+    }
+
+    impl TopmostSuspendGuard {
+        pub fn suspend() -> Self {
+            const GWL_EXSTYLE: i32 = -20;
+            const WS_EX_TOPMOST: i32 = 0x0000_0008;
+            const HWND_NOTOPMOST: isize = -2;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetCurrentThreadId() -> u32;
+            }
+            #[link(name = "user32")]
+            extern "system" {
+                fn EnumThreadWindows(
+                    dw_thread_id: u32,
+                    lpfn: unsafe extern "system" fn(isize, isize) -> i32,
+                    lparam: isize,
+                ) -> i32;
+                fn IsWindowVisible(hwnd: isize) -> i32;
+                fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
+                fn SetWindowPos(
+                    hwnd: isize,
+                    hwnd_insert_after: isize,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    u_flags: u32,
+                ) -> i32;
+            }
+
+            unsafe extern "system" fn collect_topmost(hwnd: isize, lparam: isize) -> i32 {
+                if IsWindowVisible(hwnd) != 0 && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 {
+                    let list = &mut *(lparam as *mut Vec<isize>);
+                    list.push(hwnd);
+                }
+                1
+            }
+
+            let mut hwnds = Vec::new();
+            unsafe {
+                let tid = GetCurrentThreadId();
+                EnumThreadWindows(tid, collect_topmost, (&mut hwnds as *mut Vec<isize>) as isize);
+                for &hwnd in &hwnds {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            Self { hwnds }
+        }
+    }
+
+    impl Drop for TopmostSuspendGuard {
+        fn drop(&mut self) {
+            const HWND_TOPMOST: isize = -1;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+
+            #[link(name = "user32")]
+            extern "system" {
+                fn IsWindow(hwnd: isize) -> i32;
+                fn SetWindowPos(
+                    hwnd: isize,
+                    hwnd_insert_after: isize,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    u_flags: u32,
+                ) -> i32;
+            }
+            for &hwnd in &self.hwnds {
+                unsafe {
+                    if IsWindow(hwnd) != 0 {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Temporarily suspend `AlwaysOnTop` on all thread windows while a native file dialog is shown.
+#[cfg(windows)]
+pub type TopmostSuspendGuard = win32_monitor::TopmostSuspendGuard;
+
+#[cfg(not(windows))]
+pub struct TopmostSuspendGuard;
+
+pub fn suspend_topmost_for_native_dialog() -> TopmostSuspendGuard {
+    #[cfg(windows)]
+    {
+        win32_monitor::TopmostSuspendGuard::suspend()
+    }
+    #[cfg(not(windows))]
+    {
+        TopmostSuspendGuard
+    }
+}
+
+/// DPI scale factor for the monitor nearest to physical rectangle `(x, y, w, h)` (`1.0` for 96 DPI).
+pub fn monitor_scale_factor_for_rect(x: i32, y: i32, w: i32, h: i32) -> f32 {
+    #[cfg(windows)]
+    {
+        win32_monitor::monitor_scale_factor_for_rect(x, y, w, h)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, w, h);
+        1.0
+    }
 }
 
 /// Ensure Windows Per-Monitor DPI awareness is active before querying monitor coordinates.

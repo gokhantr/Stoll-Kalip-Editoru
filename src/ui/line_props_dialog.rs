@@ -10,7 +10,8 @@ use stoll_kalip_editoru::catalog::{
     KNITTING_STRUCTURES,
 };
 use stoll_kalip_editoru::math::{
-    apply_standard_preset_to_line, auto_sync_closing_lines, sync_mirrored_right_lines,
+    apply_standard_preset_to_line, auto_sync_closing_lines, refresh_line_point_tag_ids,
+    sync_mirrored_right_lines,
 };
 use stoll_kalip_editoru::model::{
     ConnectPoint, FormDocument, KanteChildSlot, LineFunction, LineSegment, LineSide,
@@ -120,6 +121,15 @@ pub struct LinePropsDialogState {
     texture_cache: HashMap<String, Option<TextureHandle>>,
     /// Cached dropdown choices keyed by `(category, structure_id, norm_guid, ext_count)`.
     cached_cat_choices: Option<((PreviewCategory, i32, String, usize), Vec<(String, String)>)>,
+    /// Secondary OS viewport state (used when opened on top of `Çizgi editörü`).
+    vp_open_pos: Option<egui::Pos2>,
+    vp_just_opened: bool,
+    vp_owner_attached: bool,
+    last_vp_always_on_top: Option<bool>,
+    /// Transient per-frame Stoll M1plus OLE `M3Modules` drag-and-drop state.
+    pending_m3_hover: Option<(String, Option<String>, egui::Pos2)>,
+    pending_m3_drop: Option<(String, Option<String>, egui::Pos2)>,
+    dropped_local_module: Option<(String, String)>,
 }
 
 impl Default for LinePropsDialogState {
@@ -140,6 +150,13 @@ impl Default for LinePropsDialogState {
             resolved_cache: HashMap::new(),
             texture_cache: HashMap::new(),
             cached_cat_choices: None,
+            vp_open_pos: None,
+            vp_just_opened: false,
+            vp_owner_attached: false,
+            last_vp_always_on_top: None,
+            pending_m3_hover: None,
+            pending_m3_drop: None,
+            dropped_local_module: None,
         }
     }
 }
@@ -158,6 +175,8 @@ impl LinePropsDialogState {
         let Some(req) = state.line_props_req else {
             self.active_req = None;
             self.help_popup_open = false;
+            self.vp_owner_attached = false;
+            self.last_vp_always_on_top = None;
             return;
         };
 
@@ -221,7 +240,14 @@ impl LinePropsDialogState {
                         get_or_default_module(&b.modules, sid, fa).id
                     })
                     .unwrap_or_default();
-                self.bind_off_type_idx = catalog.bind_off_type_for_guid(&cur_bo_guid);
+                let cur_bo_ext_name = doc
+                    .header
+                    .external_local_modules
+                    .iter()
+                    .find(|ext| normalize_guid(&ext.guid) == normalize_guid(&cur_bo_guid))
+                    .map(|ext| ext.name.as_str());
+                self.bind_off_type_idx =
+                    catalog.bind_off_type_for_guid_with_name(&cur_bo_guid, cur_bo_ext_name);
 
                 self.selected_conn_idx = self
                     .working
@@ -229,6 +255,37 @@ impl LinePropsDialogState {
                     .as_ref()
                     .and_then(|cp| if cp.points.is_empty() { None } else { Some(0) });
                 self.help_popup_open = false;
+                self.vp_open_pos = ctx.input(|i| i.viewport().outer_rect).map(|main_r| {
+                    let ppp = ctx.pixels_per_point().max(0.5);
+                    let mut x = (main_r.center().x - 568.0 * 0.5).round();
+                    let mut y = (main_r.center().y - 610.0 * 0.5).round();
+                    let px_x = (x * ppp).round() as i32;
+                    let px_y = (y * ppp).round() as i32;
+                    let px_w = (568.0 * ppp).round() as i32;
+                    let px_h = (610.0 * ppp).round() as i32;
+                    if let Some((_hmon, work)) = stoll_kalip_editoru::catalog::monitor_work_area_for_rect(
+                        (main_r.min.x * ppp).round() as i32,
+                        (main_r.min.y * ppp).round() as i32,
+                        (main_r.width() * ppp).round().max(1.0) as i32,
+                        (main_r.height() * ppp).round().max(1.0) as i32,
+                    ) {
+                        let (cx, cy, _cw, _ch) =
+                            stoll_kalip_editoru::catalog::clamp_rect_to_work_area(
+                                px_x, px_y, px_w, px_h, work,
+                            )
+                            .unwrap_or_else(|| {
+                                stoll_kalip_editoru::catalog::relocate_rect_into_work_area(
+                                    px_w, px_h, work,
+                                )
+                            });
+                        x = (cx as f32 / ppp).round();
+                        y = (cy as f32 / ppp).round();
+                    }
+                    pos2(x, y)
+                });
+                self.vp_just_opened = true;
+                self.vp_owner_attached = false;
+                self.last_vp_always_on_top = None;
             } else {
                 state.line_props_req = None;
                 self.active_req = None;
@@ -261,179 +318,199 @@ impl LinePropsDialogState {
         let mut do_close = false;
         let mut open_window = true;
 
-        // Keyboard shortcuts (`DLG-09`): Esc = İptal, Enter (when not typing in a TextEdit) = Tamam
-        if !self.help_popup_open && !ctx.wants_keyboard_input() {
-            ctx.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
-                    do_close = true;
-                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
-                    do_apply = true;
-                    do_close = true;
-                }
-            });
-        }
-
-        // Keep table rows bright & clickable while LinePropsDialog is open so user can switch rows live!
-        let def_pos = if state.curve_editor_req.is_some() {
-            let sr = ctx.screen_rect();
-            let base = centered_modal_pos(ctx, vec2(560.0, 480.0));
-            pos2((base.x + 36.0).min(sr.right() - 570.0).max(sr.left() + 8.0), (base.y + 20.0).min(sr.bottom() - 490.0).max(sr.top() + 8.0))
-        } else {
-            centered_modal_pos(ctx, vec2(560.0, 480.0))
-        };
-
-        egui::Window::new(&title)
-            .id(egui::Id::new("line_props_modal"))
-            .title_bar(false)
-            .collapsible(false)
-            .movable(true)
-            .resizable(false)
-            .default_pos(def_pos)
-            .frame(
-                Frame::NONE
-                    .fill(colors::CHROME_BG)
-                    .stroke(Stroke::new(1.5_f32, colors::BORDER_DARK))
-                    .shadow(modal_shadow())
-                    .inner_margin(Margin::ZERO),
-            )
-            .show(ctx, |ui| {
-                ui.set_min_width(552.0);
-                ui.set_max_width(566.0);
-
-                // Classic Win32 white `#FFFFFF` titlebar (`222026.png`–`222125.png`, `DLG-01`)
-                if paint_win32_dialog_titlebar(ui, &title, "lp_close_x") {
-                    open_window = false;
-                }
-
-                Frame::NONE
-                    .fill(colors::CHROME_BG)
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        // ── 1. Classic Win32 8-Tab Strip (`222026.png` – `222125.png`) ──
-                        self.show_tab_strip(ui, is_kw, is_base_line);
-
-                        // ── 2. Active Tab Body inside classic raised white/light tab pane ─
-                        Frame::NONE
-                            .fill(TAB_PANE_BG)
-                            .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
-                            .inner_margin(Margin {
-                                left: 10,
-                                right: 10,
-                                top: 10,
-                                bottom: 10,
-                            })
-                            .show(ui, |ui| {
-                                ui.allocate_ui_with_layout(
-                                    vec2(518.0, 448.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.set_min_size(vec2(518.0, 448.0));
-
-                                        match self.active_tab {
-                                            0 => self.show_tab_genel(ui, is_kw, elem_art_id, is_base_line),
-                                            1 => self.show_tab_reglan(
-                                                ui,
-                                                ctx,
-                                                catalog,
-                                                &doc_ext_modules,
-                                                is_kw,
-                                                elem_art_id,
-                                            ),
-                                            2 => self.show_tab_artirma(ui, ctx, catalog, &doc_ext_modules),
-                                            3 => self.show_tab_remayozleme(ui, ctx, catalog, &doc_ext_modules),
-                                            4 => self.show_tab_kenar_duzeltme(ui, ctx, catalog, &doc_ext_modules),
-                                            5 => self.show_tab_point(
-                                                ui,
-                                                ctx,
-                                                catalog,
-                                                &doc_ext_modules,
-                                                0,
-                                                PreviewCategory::PointStart,
-                                                elem_art_id,
-                                            ),
-                                            6 => self.show_tab_point(
-                                                ui,
-                                                ctx,
-                                                catalog,
-                                                &doc_ext_modules,
-                                                1,
-                                                PreviewCategory::PointEnd,
-                                                elem_art_id,
-                                            ),
-                                            7 => self.show_tab_baglantilar(ui),
-                                            _ => {}
-                                        }
-                                    },
-                                );
-                            });
-
-                        ui.add_space(8.0);
-
-                        // Compute dirty AFTER tab body so focus-loss numeric commits enable `Uygula` immediately!
-                        let is_dirty = self.working != self.original;
-
-                        // ── 3. Footer Buttons: Tamam | İptal | Uygula | Yardım ──────────
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-
-                            if win32_button(ui, "Yardım", vec2(72.0, 23.0), true).clicked() {
-                                self.help_popup_open = !self.help_popup_open;
+        if state.curve_editor_req.is_some() {
+            // Render as a dedicated OS window owned by `Çizgi editörü` so it ALWAYS opens
+            // in front of `Çizgi editörü` (never hidden underneath it!).
+            let vp_id = egui::ViewportId::from_hash_of("line_props_os_viewport");
+            let mut vp_builder = egui::ViewportBuilder::default()
+                .with_title(&title)
+                .with_inner_size([568.0, 610.0])
+                .with_resizable(false)
+                .with_minimize_button(false)
+                .with_maximize_button(false);
+            if let Some(pos) = self.vp_open_pos {
+                vp_builder = vp_builder.with_position(pos);
+            }
+            ctx.show_viewport_immediate(vp_id, vp_builder, |vp_ctx, class| {
+                if class == egui::ViewportClass::Embedded {
+                    let def_pos = centered_modal_pos(vp_ctx, vec2(560.0, 480.0));
+                    egui::Window::new(&title)
+                        .id(egui::Id::new("line_props_modal"))
+                        .title_bar(false)
+                        .collapsible(false)
+                        .movable(true)
+                        .resizable(false)
+                        .default_pos(def_pos)
+                        .frame(
+                            Frame::NONE
+                                .fill(colors::CHROME_BG)
+                                .stroke(Stroke::new(1.5_f32, colors::BORDER_DARK))
+                                .shadow(modal_shadow())
+                                .inner_margin(Margin::ZERO),
+                        )
+                        .show(vp_ctx, |ui| {
+                            ui.set_min_width(552.0);
+                            ui.set_max_width(566.0);
+                            if paint_win32_dialog_titlebar(ui, &title, "lp_close_x") {
+                                open_window = false;
                             }
-                            ui.add_space(10.0);
-                            if win32_button(ui, "Uygula", vec2(72.0, 23.0), is_dirty).clicked() {
-                                do_apply = true;
-                            }
-                            if win32_button(ui, "İptal", vec2(72.0, 23.0), true).clicked() {
+                            self.show_dialog_body(
+                                ui,
+                                vp_ctx,
+                                catalog,
+                                &doc_ext_modules,
+                                is_kw,
+                                elem_art_id,
+                                is_base_line,
+                                &mut do_apply,
+                                &mut do_close,
+                            );
+                        });
+                } else {
+                    vp_ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                        vp_ctx.screen_rect(),
+                        0.0,
+                        colors::CHROME_BG,
+                    );
+                    crate::ui::ole_drop::ensure_registered_for_thread_windows(vp_ctx);
+                    self.pending_m3_hover =
+                        crate::ui::ole_drop::active_hover_module(vp_ctx, Some(&title));
+                    self.pending_m3_drop =
+                        crate::ui::ole_drop::take_dropped_module(vp_ctx, Some(&title));
+                    if !self.vp_owner_attached {
+                        self.vp_owner_attached =
+                            attach_line_props_window_owner(&title, state.always_on_top);
+                    }
+                    let want_top = state.always_on_top;
+                    if self.last_vp_always_on_top != Some(want_top) {
+                        self.last_vp_always_on_top = Some(want_top);
+                        vp_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if want_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        }));
+                        self.vp_owner_attached =
+                            attach_line_props_window_owner(&title, want_top);
+                    }
+                    if self.vp_just_opened {
+                        self.vp_just_opened = false;
+                        vp_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    if vp_ctx.input(|i| i.viewport().close_requested()) {
+                        do_close = true;
+                    }
+                    if !self.help_popup_open && !vp_ctx.wants_keyboard_input() {
+                        vp_ctx.input_mut(|i| {
+                            if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
                                 do_close = true;
-                            }
-                            let ok_btn = egui::Button::new("Tamam")
-                                .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
-                                .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
-                                .corner_radius(CornerRadius::ZERO);
-                            if ui.add_sized(vec2(72.0, 23.0), ok_btn).clicked() {
+                            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
                                 do_apply = true;
                                 do_close = true;
                             }
                         });
-                    });
+                    }
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE.fill(colors::CHROME_BG).inner_margin(Margin::ZERO))
+                        .show(vp_ctx, |ui| {
+                            self.show_dialog_body(
+                                ui,
+                                vp_ctx,
+                                catalog,
+                                &doc_ext_modules,
+                                is_kw,
+                                elem_art_id,
+                                is_base_line,
+                                &mut do_apply,
+                                &mut do_close,
+                            );
+                        });
+                    self.show_help_popup(vp_ctx);
+                }
             });
+        } else {
+            crate::ui::ole_drop::ensure_registered_for_thread_windows(ctx);
+            self.pending_m3_hover =
+                crate::ui::ole_drop::active_hover_module(ctx, Some("Kalıp Editörü"));
+            self.pending_m3_drop =
+                crate::ui::ole_drop::take_dropped_module(ctx, Some("Kalıp Editörü"));
+
+            // Keyboard shortcuts (`DLG-09`): Esc = İptal, Enter (when not typing in a TextEdit) = Tamam
+            if !self.help_popup_open && !ctx.wants_keyboard_input() {
+                ctx.input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                        do_close = true;
+                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                        do_apply = true;
+                        do_close = true;
+                    }
+                });
+            }
+
+            // Keep table rows bright & clickable while LinePropsDialog is open so user can switch rows live!
+            let def_pos = centered_modal_pos(ctx, vec2(560.0, 480.0));
+
+            egui::Window::new(&title)
+                .id(egui::Id::new("line_props_modal"))
+                .title_bar(false)
+                .collapsible(false)
+                .movable(true)
+                .resizable(false)
+                .default_pos(def_pos)
+                .frame(
+                    Frame::NONE
+                        .fill(colors::CHROME_BG)
+                        .stroke(Stroke::new(1.5_f32, colors::BORDER_DARK))
+                        .shadow(modal_shadow())
+                        .inner_margin(Margin::ZERO),
+                )
+                .show(ctx, |ui| {
+                    ui.set_min_width(552.0);
+                    ui.set_max_width(566.0);
+
+                    // Classic Win32 white `#FFFFFF` titlebar (`222026.png`–`222125.png`, `DLG-01`)
+                    if paint_win32_dialog_titlebar(ui, &title, "lp_close_x") {
+                        open_window = false;
+                    }
+
+                    self.show_dialog_body(
+                        ui,
+                        ctx,
+                        catalog,
+                        &doc_ext_modules,
+                        is_kw,
+                        elem_art_id,
+                        is_base_line,
+                        &mut do_apply,
+                        &mut do_close,
+                    );
+                });
+
+            self.show_help_popup(ctx);
+        }
 
         if !open_window {
             do_close = true;
         }
 
-        // Contextual Help Popup
-        if self.help_popup_open {
-            let mut h_open = self.help_popup_open;
-            let help_pos = centered_modal_pos(ctx, vec2(360.0, 180.0));
-            egui::Window::new(format!("Yardım — {}", TAB_LABELS[self.active_tab]))
-                .id(egui::Id::new("line_props_help_popup"))
-                .open(&mut h_open)
-                .collapsible(false)
-                .movable(true)
-                .resizable(false)
-                .default_pos(pos2(help_pos.x + 30.0, help_pos.y + 30.0))
-                .frame(
-                    Frame::NONE
-                        .fill(colors::CARD_BG)
-                        .stroke(Stroke::new(1.5_f32, colors::BORDER_DARK))
-                        .shadow(modal_shadow())
-                        .inner_margin(Margin::same(10)),
-                )
-                .show(ctx, |ui| {
-                    ui.set_min_width(340.0);
-                    ui.label(egui::RichText::new(TAB_LABELS[self.active_tab]).font(bold_font(12.0)));
-                    ui.add_space(4.0);
-                    ui.label(tab_help_text_tr(self.active_tab));
-                    ui.add_space(8.0);
-                    if ui.button("Kapat").clicked() {
-                        self.help_popup_open = false;
-                    }
-                });
-            if !h_open {
-                self.help_popup_open = false;
+        // Register any dropped non-DB local M1plus module in `[Form] GuidExterneLokaleModule`
+        if let Some((guid, name)) = self.dropped_local_module.take() {
+            let norm = normalize_guid(&guid);
+            if !norm.is_empty() && norm != ZERO_GUID {
+                if !doc
+                    .header
+                    .external_local_modules
+                    .iter()
+                    .any(|m| normalize_guid(&m.guid) == norm)
+                {
+                    doc.header
+                        .external_local_modules
+                        .push(stoll_kalip_editoru::model::ExternalLocalModule { guid, name });
+                    self.cached_cat_choices = None;
+                }
             }
         }
+        self.pending_m3_hover = None;
+        self.pending_m3_drop = None;
 
         if do_apply {
             if self.working != self.original {
@@ -463,8 +540,154 @@ impl LinePropsDialogState {
         }
 
         if do_close {
+            if state.curve_editor_req.is_some() {
+                handoff_focus_from_line_props(&title);
+            }
             state.line_props_req = None;
             self.active_req = None;
+            self.help_popup_open = false;
+            self.vp_owner_attached = false;
+            self.last_vp_always_on_top = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_dialog_body(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        catalog: &StollCatalog,
+        doc_ext_modules: &[(String, String)],
+        is_kw: bool,
+        elem_art_id: i32,
+        is_base_line: bool,
+        do_apply: &mut bool,
+        do_close: &mut bool,
+    ) {
+        Frame::NONE
+            .fill(colors::CHROME_BG)
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                // ── 1. Classic Win32 8-Tab Strip (`222026.png` – `222125.png`) ──
+                self.show_tab_strip(ui, is_kw, is_base_line);
+
+                // ── 2. Active Tab Body inside classic raised white/light tab pane ─
+                Frame::NONE
+                    .fill(TAB_PANE_BG)
+                    .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 10,
+                        top: 10,
+                        bottom: 10,
+                    })
+                    .show(ui, |ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(518.0, 448.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_size(vec2(518.0, 448.0));
+
+                                match self.active_tab {
+                                    0 => self.show_tab_genel(ui, is_kw, elem_art_id, is_base_line),
+                                    1 => self.show_tab_reglan(
+                                        ui,
+                                        ctx,
+                                        catalog,
+                                        doc_ext_modules,
+                                        is_kw,
+                                        elem_art_id,
+                                    ),
+                                    2 => self.show_tab_artirma(ui, ctx, catalog, doc_ext_modules),
+                                    3 => self.show_tab_remayozleme(ui, ctx, catalog, doc_ext_modules),
+                                    4 => self.show_tab_kenar_duzeltme(ui, ctx, catalog, doc_ext_modules),
+                                    5 => self.show_tab_point(
+                                        ui,
+                                        ctx,
+                                        catalog,
+                                        doc_ext_modules,
+                                        0,
+                                        PreviewCategory::PointStart,
+                                        elem_art_id,
+                                    ),
+                                    6 => self.show_tab_point(
+                                        ui,
+                                        ctx,
+                                        catalog,
+                                        doc_ext_modules,
+                                        1,
+                                        PreviewCategory::PointEnd,
+                                        elem_art_id,
+                                    ),
+                                    7 => self.show_tab_baglantilar(ui),
+                                    _ => {}
+                                }
+                            },
+                        );
+                    });
+
+                ui.add_space(8.0);
+
+                // Compute dirty AFTER tab body so focus-loss numeric commits enable `Uygula` immediately!
+                let is_dirty = self.working != self.original;
+
+                // ── 3. Footer Buttons: Tamam | İptal | Uygula | Yardım ──────────
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    if win32_button(ui, "Yardım", vec2(72.0, 23.0), true).clicked() {
+                        self.help_popup_open = !self.help_popup_open;
+                    }
+                    ui.add_space(10.0);
+                    if win32_button(ui, "Uygula", vec2(72.0, 23.0), is_dirty).clicked() {
+                        *do_apply = true;
+                    }
+                    if win32_button(ui, "İptal", vec2(72.0, 23.0), true).clicked() {
+                        *do_close = true;
+                    }
+                    let ok_btn = egui::Button::new("Tamam")
+                        .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                        .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                        .corner_radius(CornerRadius::ZERO);
+                    if ui.add_sized(vec2(72.0, 23.0), ok_btn).clicked() {
+                        *do_apply = true;
+                        *do_close = true;
+                    }
+                });
+            });
+    }
+
+    fn show_help_popup(&mut self, ctx: &egui::Context) {
+        if !self.help_popup_open {
+            return;
+        }
+        let mut h_open = self.help_popup_open;
+        let help_pos = centered_modal_pos(ctx, vec2(360.0, 180.0));
+        egui::Window::new(format!("Yardım — {}", TAB_LABELS[self.active_tab]))
+            .id(egui::Id::new("line_props_help_popup"))
+            .open(&mut h_open)
+            .collapsible(false)
+            .movable(true)
+            .resizable(false)
+            .default_pos(pos2(help_pos.x + 30.0, help_pos.y + 30.0))
+            .frame(
+                Frame::NONE
+                    .fill(colors::CARD_BG)
+                    .stroke(Stroke::new(1.5_f32, colors::BORDER_DARK))
+                    .shadow(modal_shadow())
+                    .inner_margin(Margin::same(10)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(340.0);
+                ui.label(egui::RichText::new(TAB_LABELS[self.active_tab]).font(bold_font(12.0)));
+                ui.add_space(4.0);
+                ui.label(tab_help_text_tr(self.active_tab));
+                ui.add_space(8.0);
+                if ui.button("Kapat").clicked() {
+                    self.help_popup_open = false;
+                }
+            });
+        if !h_open {
             self.help_popup_open = false;
         }
     }
@@ -1347,6 +1570,8 @@ impl LinePropsDialogState {
             PreviewCategory::BindOff
         };
 
+        let prev_struct = cur_struct;
+        let prev_bo_type = bo_type;
         let mut guid_changed = false;
         win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
             guid_changed = self.show_module_picker_body(
@@ -1366,6 +1591,18 @@ impl LinePropsDialogState {
             );
         });
 
+        // If the user switched structure (and didn't manually toggle Remayözleme-tipi),
+        // re-infer Modül vs RA for the newly selected structure's assigned module.
+        if cur_struct != prev_struct && bo_type == prev_bo_type {
+            let next_guid = get_or_default_module(&props.modules, cur_struct as i32, for_all_flag).id;
+            if !next_guid.is_empty() && !next_guid.eq_ignore_ascii_case(ZERO_GUID) {
+                let ext_name = choices
+                    .iter()
+                    .find(|(g, _)| g.eq_ignore_ascii_case(&next_guid))
+                    .map(|(_, n)| n.as_str());
+                bo_type = catalog.bind_off_type_for_guid_with_name(&next_guid, ext_name);
+            }
+        }
         self.bind_off_type_idx = bo_type;
         self.selected_struct[2] = cur_struct;
         props.for_all_structures = encode_for_all_structures(for_all_flag, cur_struct);
@@ -1810,6 +2047,7 @@ impl LinePropsDialogState {
                         ui.set_width(184.0);
                         ui.set_min_height(list_h);
                         let row_h = list_h / 12.0;
+                        let drop_hi_stroke = Stroke::new(2.0_f32, Color32::from_rgb(0x16, 0xA3, 0x4A));
                         if multistage_mode {
                             let (row_rect, _) =
                                 ui.allocate_exact_size(vec2(182.0, row_h), Sense::hover());
@@ -1822,6 +2060,33 @@ impl LinePropsDialogState {
                                 regular_font(10.5),
                                 Color32::WHITE,
                             );
+                            if self
+                                .pending_m3_hover
+                                .as_ref()
+                                .is_some_and(|(_, _, pos)| row_rect.contains(*pos))
+                            {
+                                painter.rect_stroke(
+                                    row_rect,
+                                    CornerRadius::ZERO,
+                                    drop_hi_stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if self
+                                .pending_m3_drop
+                                .as_ref()
+                                .is_some_and(|(_, _, pos)| row_rect.contains(*pos))
+                            {
+                                if let Some((guid, local_name, _)) = self.pending_m3_drop.take() {
+                                    *cur_guid = guid.clone();
+                                    guid_changed = true;
+                                    self.cached_cat_choices = None;
+                                    if let Some(name) = local_name {
+                                        self.dropped_local_module = Some((guid, name));
+                                    }
+                                    ctx.request_repaint();
+                                }
+                            }
                         } else {
                             for (idx, ks) in KNITTING_STRUCTURES.iter().take(12).enumerate() {
                                 let (row_rect, resp) =
@@ -1868,6 +2133,35 @@ impl LinePropsDialogState {
                                             regular_font(10.5),
                                             Color32::WHITE,
                                         );
+                                        if self
+                                            .pending_m3_hover
+                                            .as_ref()
+                                            .is_some_and(|(_, _, pos)| row_rect.contains(*pos))
+                                        {
+                                            painter.rect_stroke(
+                                                row_rect,
+                                                CornerRadius::ZERO,
+                                                drop_hi_stroke,
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                        if self
+                                            .pending_m3_drop
+                                            .as_ref()
+                                            .is_some_and(|(_, _, pos)| row_rect.contains(*pos))
+                                        {
+                                            if let Some((guid, local_name, _)) =
+                                                self.pending_m3_drop.take()
+                                            {
+                                                *cur_guid = guid.clone();
+                                                guid_changed = true;
+                                                self.cached_cat_choices = None;
+                                                if let Some(name) = local_name {
+                                                    self.dropped_local_module = Some((guid, name));
+                                                }
+                                                ctx.request_repaint();
+                                            }
+                                        }
                                     } else {
                                         // Rows 1..11: solid black background + crisp red `X` (`222038.png`, `222102.png`, `222110.png`)
                                         painter.rect_filled(
@@ -1891,14 +2185,20 @@ impl LinePropsDialogState {
                                 } else {
                                     // Individual per-structure mode (`222054.png`, `222119.png`, `222125.png`)
                                     let is_sel = *selected_struct == idx;
-                                    let bg = if is_sel {
+                                    let is_drop_hover = self
+                                        .pending_m3_hover
+                                        .as_ref()
+                                        .is_some_and(|(_, _, pos)| row_rect.contains(*pos));
+                                    let bg = if is_drop_hover {
+                                        Color32::from_rgb(0xDC, 0xFC, 0xE7)
+                                    } else if is_sel {
                                         colors::WIN_BLUE
                                     } else if resp.hovered() {
                                         colors::WIN_BLUE_HOVER
                                     } else {
                                         colors::INPUT_BG
                                     };
-                                    let fg = if is_sel {
+                                    let fg = if is_sel && !is_drop_hover {
                                         Color32::WHITE
                                     } else {
                                         colors::TEXT_BLACK
@@ -1911,9 +2211,35 @@ impl LinePropsDialogState {
                                         regular_font(10.5),
                                         fg,
                                     );
+                                    if is_drop_hover {
+                                        painter.rect_stroke(
+                                            row_rect,
+                                            CornerRadius::ZERO,
+                                            drop_hi_stroke,
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
                                     if resp.clicked() && *selected_struct != idx {
                                         *selected_struct = idx;
                                         ctx.request_repaint();
+                                    }
+                                    if self
+                                        .pending_m3_drop
+                                        .as_ref()
+                                        .is_some_and(|(_, _, pos)| row_rect.contains(*pos))
+                                    {
+                                        if let Some((guid, local_name, _)) =
+                                            self.pending_m3_drop.take()
+                                        {
+                                            *selected_struct = idx;
+                                            *cur_guid = guid.clone();
+                                            guid_changed = true;
+                                            self.cached_cat_choices = None;
+                                            if let Some(name) = local_name {
+                                                self.dropped_local_module = Some((guid, name));
+                                            }
+                                            ctx.request_repaint();
+                                        }
                                     }
                                 }
                             }
@@ -1981,8 +2307,13 @@ impl LinePropsDialogState {
                     }
                 }
 
-                // Resolve display name of current GUID first (populates `self.resolved_cache`)
-                let selected_label = self.resolve_display_name(catalog, cur_guid);
+                // Resolve display name of current GUID first (check local/external `choices`
+                // before DB lookup so dropped/local modules show their name, never raw GUID!)
+                let selected_label = choices
+                    .iter()
+                    .find(|(g, _)| g.eq_ignore_ascii_case(cur_guid))
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_else(|| self.resolve_display_name(catalog, cur_guid));
                 let show_all_active = show_all_models.as_deref().copied().unwrap_or(false);
                 let effective_struct_id: i32 = if multistage_mode || show_all_active {
                     -1
@@ -2024,37 +2355,83 @@ impl LinePropsDialogState {
                     self.cached_cat_choices = Some((cache_key, built.clone()));
                     built
                 };
+                let combo_salt = format!(
+                    "lp_mod_combo_{id_tag}_{}_{}_{}",
+                    effective_struct_id,
+                    if active_category == PreviewCategory::BindOffCa { 1 } else { 0 },
+                    if show_all_active { 1 } else { 0 }
+                );
+                let scroll_flag_id = ui.make_persistent_id(format!("{combo_salt}_was_open"));
+                let was_open_prev = ui.ctx().data(|d| d.get_temp::<bool>(scroll_flag_id).unwrap_or(false));
+                let mut is_open_now = false;
                 let combo_resp = win32_combo_scope(ui, |ui| {
-                    egui::ComboBox::from_id_salt(format!(
-                        "lp_mod_combo_{id_tag}_{}_{}_{}",
-                        effective_struct_id,
-                        if active_category == PreviewCategory::BindOffCa { 1 } else { 0 },
-                        if show_all_active { 1 } else { 0 }
-                    ))
-                    .width(216.0)
-                    .selected_text(&selected_label)
-                    .show_ui(ui, |ui| {
-                        // `(Modül yok)` option
-                        if ui
-                            .selectable_label(
-                                cur_guid.is_empty() || cur_guid.eq_ignore_ascii_case(ZERO_GUID),
-                                "(Modül yok)",
-                            )
-                            .clicked()
-                        {
-                            *cur_guid = ZERO_GUID.to_string();
-                            guid_changed = true;
-                        }
-                        for (guid, name) in &cat_choices {
-                            let is_sel = cur_guid.eq_ignore_ascii_case(guid);
-                            if ui.selectable_label(is_sel, name).clicked() {
-                                *cur_guid = guid.clone();
+                    egui::ComboBox::from_id_salt(&combo_salt)
+                        .width(216.0)
+                        .selected_text(&selected_label)
+                        .show_ui(ui, |ui| {
+                            is_open_now = true;
+                            let just_opened = !was_open_prev;
+                            // `(Modül yok)` option
+                            let none_sel =
+                                cur_guid.is_empty() || cur_guid.eq_ignore_ascii_case(ZERO_GUID);
+                            let none_resp = ui.selectable_label(none_sel, "(Modül yok)");
+                            if just_opened && none_sel {
+                                none_resp.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if none_resp.clicked() {
+                                *cur_guid = ZERO_GUID.to_string();
                                 guid_changed = true;
                             }
-                        }
-                    })
-                    .response
+                            for (guid, name) in &cat_choices {
+                                let is_sel = cur_guid.eq_ignore_ascii_case(guid);
+                                let item_resp = ui.selectable_label(is_sel, name);
+                                if just_opened && is_sel {
+                                    item_resp.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if item_resp.clicked() {
+                                    *cur_guid = guid.clone();
+                                    guid_changed = true;
+                                }
+                            }
+                        })
+                        .response
                 });
+                ui.ctx().data_mut(|d| d.insert_temp(scroll_flag_id, is_open_now));
+                // Accept M1plus `M3Modules` drag-and-drop directly onto the `Modül:` dropdown
+                let combo_drop_rect = combo_resp.rect.expand(3.0);
+                if self
+                    .pending_m3_hover
+                    .as_ref()
+                    .is_some_and(|(_, _, pos)| combo_drop_rect.contains(*pos))
+                {
+                    ui.painter().rect_stroke(
+                        combo_drop_rect,
+                        CornerRadius::ZERO,
+                        Stroke::new(2.0_f32, Color32::from_rgb(0x16, 0xA3, 0x4A)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if self
+                    .pending_m3_drop
+                    .as_ref()
+                    .is_some_and(|(_, _, pos)| combo_drop_rect.contains(*pos))
+                {
+                    if let Some((guid, local_name, _)) = self.pending_m3_drop.take() {
+                        *cur_guid = guid.clone();
+                        guid_changed = true;
+                        self.cached_cat_choices = None;
+                        if let Some(ref mut bo_idx) = bind_off_type {
+                            **bo_idx = catalog.bind_off_type_for_guid_with_name(
+                                &guid,
+                                local_name.as_deref(),
+                            );
+                        }
+                        if let Some(name) = local_name {
+                            self.dropped_local_module = Some((guid, name));
+                        }
+                        ctx.request_repaint();
+                    }
+                }
                 let wheel_step = combo_wheel_step(ui, &combo_resp);
                 if wheel_step != 0 {
                     let cur_pos = if cur_guid.is_empty() || cur_guid.eq_ignore_ascii_case(ZERO_GUID) {
@@ -3563,7 +3940,7 @@ impl RefLineSelectDialogState {
                     undo.push("Referans çizgi özelliklerini al", doc);
                     if let Some(el) = doc.elements.get_mut(elem_idx) {
                         let lines = el.lines_mut(side);
-                        for r in effective_targets {
+                        for &r in &effective_targets {
                             if let Some(dst) = lines.get_mut(r) {
                                 apply_standard_preset_to_line(dst, &src_line);
                                 if state.preset_name_as_comment && !src_line.comment.is_empty() {
@@ -3571,10 +3948,17 @@ impl RefLineSelectDialogState {
                                 }
                             }
                         }
-                        if side == LineSide::Left && el.mirrored {
-                            sync_mirrored_right_lines(doc, elem_idx);
-                        }
                         doc.dirty = true;
+                    }
+                    if !src_line.points.is_empty() {
+                        for r in &effective_targets {
+                            refresh_line_point_tag_ids(doc, elem_idx, side, *r);
+                        }
+                    }
+                    if side == LineSide::Left
+                        && doc.elements.get(elem_idx).is_some_and(|e| e.mirrored)
+                    {
+                        sync_mirrored_right_lines(doc, elem_idx);
                     }
                     state.set_status(
                         format!(
@@ -3593,3 +3977,191 @@ impl RefLineSelectDialogState {
         }
     }
 }
+
+/// Attach `Çizgi editörü` (or main `Kalıp Editörü`) as the Win32 owner (`GWLP_HWNDPARENT`)
+/// of the `LinePropsDialog` OS window so it ALWAYS stays above `Çizgi editörü`.
+#[cfg(windows)]
+fn attach_line_props_window_owner(props_title: &str, always_on_top: bool) -> bool {
+    type Hwnd = isize;
+    const GWLP_HWNDPARENT: i32 = -8;
+    const HWND_TOP: Hwnd = 0;
+    const HWND_TOPMOST: Hwnd = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumThreadWindows(
+            dw_thread_id: u32,
+            lpfn: extern "system" fn(Hwnd, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    struct Found<'a> {
+        props_title: &'a str,
+        props_hwnd: Hwnd,
+        curve_hwnd: Hwnd,
+        main_hwnd: Hwnd,
+    }
+
+    extern "system" fn enum_proc(hwnd: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            let found = &mut *(lparam as *mut Found<'_>);
+            if title == found.props_title {
+                found.props_hwnd = hwnd;
+            } else if title.starts_with("Çizgi editörü") {
+                found.curve_hwnd = hwnd;
+            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+                found.main_hwnd = hwnd;
+            }
+        }
+        1
+    }
+
+    let mut found = Found {
+        props_title,
+        props_hwnd: 0,
+        curve_hwnd: 0,
+        main_hwnd: 0,
+    };
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, enum_proc, (&mut found as *mut Found<'_>) as isize);
+        let owner = if found.curve_hwnd != 0 {
+            found.curve_hwnd
+        } else {
+            found.main_hwnd
+        };
+        if found.props_hwnd != 0 && owner != 0 && found.props_hwnd != owner {
+            SetWindowLongPtrW(found.props_hwnd, GWLP_HWNDPARENT, owner);
+            let insert_after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
+            SetWindowPos(
+                found.props_hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn attach_line_props_window_owner(_props_title: &str, _always_on_top: bool) -> bool {
+    true
+}
+
+/// Detach Win32 owner and explicitly activate `Çizgi editörü` (or `Kalıp Editörü`) right
+/// before `LinePropsDialog` is destroyed so Windows never drops our app behind Explorer.
+#[cfg(windows)]
+fn handoff_focus_from_line_props(props_title: &str) {
+    type Hwnd = isize;
+    const GWLP_HWNDPARENT: i32 = -8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumThreadWindows(
+            dw_thread_id: u32,
+            lpfn: extern "system" fn(Hwnd, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+        fn BringWindowToTop(hwnd: Hwnd) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    }
+
+    struct Found<'a> {
+        props_title: &'a str,
+        props_hwnd: Hwnd,
+        curve_hwnd: Hwnd,
+        main_hwnd: Hwnd,
+    }
+
+    extern "system" fn enum_proc(hwnd: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            let found = &mut *(lparam as *mut Found<'_>);
+            if title == found.props_title {
+                found.props_hwnd = hwnd;
+            } else if title.starts_with("Çizgi editörü") {
+                found.curve_hwnd = hwnd;
+            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+                found.main_hwnd = hwnd;
+            }
+        }
+        1
+    }
+
+    let mut found = Found {
+        props_title,
+        props_hwnd: 0,
+        curve_hwnd: 0,
+        main_hwnd: 0,
+    };
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, enum_proc, (&mut found as *mut Found<'_>) as isize);
+        if found.props_hwnd != 0 {
+            SetWindowLongPtrW(found.props_hwnd, GWLP_HWNDPARENT, 0);
+        }
+        let target = if found.curve_hwnd != 0 {
+            found.curve_hwnd
+        } else {
+            found.main_hwnd
+        };
+        if target != 0 {
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn handoff_focus_from_line_props(_props_title: &str) {}

@@ -18,14 +18,12 @@ pub fn stoll_round(v: f64) -> i32 {
 /// Match the sign of `target` onto `val` (keeping zero as zero).
 #[inline]
 fn sign_match(val: i32, target: i32) -> i32 {
-    if val == 0 {
+    if val == 0 || target == 0 {
         0
     } else if target < 0 {
         -val.abs()
-    } else if target > 0 {
-        val.abs()
     } else {
-        val
+        val.abs()
     }
 }
 
@@ -76,10 +74,19 @@ pub fn calculate_and_set_stufung(line: &mut LineSegment, in_sx: i32, in_sy: i32)
         return;
     }
 
-    if in_sx == 0 {
-        let f = (r / in_sy).abs().max(1);
+    if in_sx == 0 || n == 0 {
+        if r == 0 {
+            line.step_factor = 1;
+            line.step_x = n;
+            line.step_y = 0;
+            line.rest_x = 0;
+            line.rest_y = 0;
+            return;
+        }
+        let sy_mag = in_sy.abs().min(r.abs()).max(1);
+        let f = (r.abs() / sy_mag).max(1);
         let sx = sign_match(n / f, n);
-        let sy = sign_match(in_sy, r);
+        let sy = sign_match(sy_mag, r);
         line.step_factor = f;
         line.step_x = sx;
         line.step_y = sy;
@@ -88,9 +95,10 @@ pub fn calculate_and_set_stufung(line: &mut LineSegment, in_sx: i32, in_sy: i32)
         return;
     }
 
-    if in_sy == 0 {
-        let f = (n / in_sx).abs().max(1);
-        let sx = sign_match(in_sx, n);
+    if in_sy == 0 || r == 0 {
+        let sx_mag = in_sx.abs().min(n.abs()).max(1);
+        let f = (n.abs() / sx_mag).max(1);
+        let sx = sign_match(sx_mag, n);
         let sy = sign_match(r / f, r);
         line.step_factor = f;
         line.step_x = sx;
@@ -100,10 +108,14 @@ pub fn calculate_and_set_stufung(line: &mut LineSegment, in_sx: i32, in_sy: i32)
         return;
     }
 
-    // Both non-zero
-    let f = (n / in_sx).abs().max(1);
-    let sx = sign_match(in_sx, n);
-    let sy = sign_match(in_sy, r);
+    // Both non-zero (and both n != 0, r != 0):
+    // Clamp step magnitudes to |n|/|r| and bound factor by min(|n|/|sx|, |r|/|sy|)
+    // so neither rest_x nor rest_y ever flips sign opposite to n / r.
+    let sx_mag = in_sx.abs().min(n.abs()).max(1);
+    let sy_mag = in_sy.abs().min(r.abs()).max(1);
+    let f = (n.abs() / sx_mag).min(r.abs() / sy_mag).max(1);
+    let sx = sign_match(sx_mag, n);
+    let sy = sign_match(sy_mag, r);
     line.step_factor = f;
     line.step_x = sx;
     line.step_y = sy;
@@ -374,6 +386,39 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
     }
 }
 
+/// Auto-compute Stoll `Stufung` (`Boy Basamak / En Basamak / Faktör / Arta kalan`) for a straight
+/// diagonal shaping line (`rows > 0 && stitches != 0`) using `preferred_step_x` (e.g. `1` or the
+/// previous curve's `En basamak` / Yönergeler step — never the transfer-deck width `MindernBreite`)
+/// whenever `step_factor <= 1`.
+pub fn apply_default_stufung_for_guidelines(
+    line: &mut LineSegment,
+    guidelines: &crate::model::Guidelines,
+) {
+    apply_default_stufung_with_step(line, guidelines.max_narrowing_step);
+}
+
+/// Variant taking an explicit preferred `En Basamak` magnitude (`>= 1`).
+pub fn apply_default_stufung_with_step(line: &mut LineSegment, preferred_step_x: i32) {
+    if line.is_curve() || line.rows <= 0 || line.stitches == 0 || line.step_factor > 1 {
+        return;
+    }
+    if !matches!(
+        line.function,
+        LineFunction::Narrowing | LineFunction::NarrowingMulti | LineFunction::Widening
+    ) {
+        return;
+    }
+    let step_mag = if preferred_step_x > 0 {
+        preferred_step_x
+    } else {
+        1
+    };
+    if line.stitches.abs() >= step_mag {
+        let sx = if line.stitches < 0 { -step_mag } else { step_mag };
+        calculate_and_set_stufung(line, sx, 0);
+    }
+}
+
 /// Recalculate `stitches`, `rows`, and steps after editing `line.width_mm` or `line.height_mm`.
 pub fn recalc_line_from_mm(line: &mut LineSegment, header: &FormHeader) {
     let saved_w = line.width_mm;
@@ -461,6 +506,7 @@ pub fn recalc_line_from_step_edit_for_element(
 
 /// Recalculate all lines & element offsets across a document when stitch density (`MaschenDichteX/Y/Auf`) changes.
 pub fn recalc_document_for_density_change(doc: &mut FormDocument) {
+    let endline_dists = crate::math::geometry::snapshot_endline_distances(doc);
     let hdr = doc.header.clone();
     for el in &mut doc.elements {
         match hdr.input_format {
@@ -486,6 +532,9 @@ pub fn recalc_document_for_density_change(doc: &mut FormDocument) {
                 }
             }
         }
+    }
+    if hdr.input_format == InputFormat::Mm {
+        crate::math::geometry::sync_all_endline_elements(doc, &endline_dists);
     }
     doc.dirty = true;
 }

@@ -7,7 +7,7 @@ use stoll_kalip_editoru::io::{load_form_curve, save_form_curve};
 use stoll_kalip_editoru::math::{
     apply_curve_to_line, auto_detect_line_function_in_context, auto_sync_closing_line_for_side,
     check_curve_feasibility, curve_steps_sum_slice, detect_curve_formula_from_steps,
-    detect_even_courses_from_steps, element_auto_detects_shaping, element_distance_from_top,
+    detect_even_courses_from_steps, element_distance_from_top,
     generate_curve_steps, normalize_curve_groups, recalc_line_from_stitches_and_rows_for_side,
     resample_user_curve, resolve_curve_module_widths, sync_endline_element_y,
     sync_mirrored_right_lines, CourseParityMode, CurveGenParams, CurveStepDrive,
@@ -102,6 +102,15 @@ pub struct CurveEditorDialogState {
     table_gen: u64,
     /// Tracks whether `LinePropsDialog` was open on the previous frame so closing it refreshes `default_widths`.
     prev_line_props_open: bool,
+    /// Remembered OS window position & size across close/reopen.
+    saved_vp_pos: Option<Pos2>,
+    saved_vp_size: Option<egui::Vec2>,
+    /// Frozen initial position & size for the current open session (prevents SetWindowPos jitter loop!).
+    vp_open_pos: Option<Pos2>,
+    vp_open_size: Option<egui::Vec2>,
+    vp_just_opened: bool,
+    vp_owner_attached: bool,
+    last_vp_always_on_top: Option<bool>,
 }
 
 impl Default for CurveEditorDialogState {
@@ -144,6 +153,13 @@ impl Default for CurveEditorDialogState {
             open_gen: 0,
             table_gen: 0,
             prev_line_props_open: false,
+            saved_vp_pos: None,
+            saved_vp_size: None,
+            vp_open_pos: None,
+            vp_open_size: None,
+            vp_just_opened: false,
+            vp_owner_attached: false,
+            last_vp_always_on_top: None,
         }
     }
 }
@@ -339,9 +355,6 @@ impl CurveEditorDialogState {
         side: LineSide,
         guidelines: &Guidelines,
     ) -> (i32, i32, i32) {
-        if !element_auto_detects_shaping(elem_type) && line.function == LineFunction::None {
-            return (0, 0, 0);
-        }
         let mut probe = line.clone();
         if probe.function == LineFunction::None && !probe.user_set_function {
             let is_closing = row_idx > 0
@@ -484,6 +497,22 @@ impl CurveEditorDialogState {
                 self.active_req = Some(req);
                 self.open_gen = self.open_gen.wrapping_add(1);
                 self.table_gen = self.table_gen.wrapping_add(1);
+                // Keep position/size in RAM for the current session; on first open after app start,
+                // center Curve Editor over the main Kalıp Editörü window.
+                self.vp_open_size = self.saved_vp_size;
+                self.vp_open_pos = self.saved_vp_pos.or_else(|| {
+                    ctx.input(|i| i.viewport().outer_rect).map(|main_r| {
+                        let sz = self.vp_open_size.unwrap_or_else(|| vec2(860.0, 560.0));
+                        pos2(
+                            (main_r.center().x - sz.x * 0.5).round(),
+                            (main_r.center().y - sz.y * 0.5).round(),
+                        )
+                    })
+                });
+                self.vp_just_opened = true;
+                self.vp_owner_attached = false;
+                self.last_vp_always_on_top = None;
+                self.last_vp_always_on_top = None;
                 self.target_dx = line.stitches;
                 self.target_dy = line.rows;
                 self.is_widening = line.function == LineFunction::Widening;
@@ -629,126 +658,165 @@ impl CurveEditorDialogState {
             (center.y - def_h * 0.5).max(8.0),
         );
 
-        egui::Window::new(&title)
-            .id(egui::Id::new("curve_editor_modal"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(true)
-            .default_pos(def_pos)
-            .default_size(vec2(def_w, def_h))
-            .min_size(vec2(min_w, min_h))
-            .frame(
-                Frame::NONE
-                    .fill(colors::CHROME_BG)
-                    .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
-                    .inner_margin(Margin::ZERO),
-            )
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                // Classic Win32 white `#FFFFFF` titlebar (`DLG-01`)
-                if paint_win32_curve_titlebar(ui, &title) {
-                    do_close = true;
-                }
+        let use_embedded =
+            cfg!(test) || std::env::var_os("KALIPEDITOR_CAPTURE_DIR").is_some();
 
-                Frame::NONE
-                    .fill(colors::CHROME_BG)
-                    .inner_margin(Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-
-                        // ── 1. Top Toolbar (`TOOLBAR 12105` + Load/Save `.FormCurve` + Presets) ──
-                        self.show_toolbar(ui, req.side, &mut open_props_after);
-
-                        ui.add_space(4.0);
-
-                        // ── 2. Split View: Left Step Matrix Grid | Right Live Curve Plot ─
-                        // Exact non-growing geometry: `left_w + gap + right_w <= total_w` and
-                        // `body_h + item_spacing + footer_box_h <= available_height` so egui::Window
-                        // never auto-expands frame-over-frame.
-                        let total_w = ui.available_width().floor().max(560.0);
-                        let gap = 8.0_f32;
-                        let max_left = (total_w - gap - 200.0).max(360.0);
-                        let min_left = 468.0_f32.min(max_left);
-                        let left_w = (total_w * 0.62).clamp(min_left, max_left).floor();
-                        let right_w = (total_w - left_w - gap).max(190.0).floor();
-
-                        let footer_box_h = 34.0_f32;
-                        let body_h = (ui.available_height() - footer_box_h - 4.0)
-                            .floor()
-                            .max(180.0);
-
-                        ui.allocate_ui_with_layout(
-                            vec2(total_w, body_h),
-                            egui::Layout::left_to_right(egui::Align::Min),
-                            |ui| {
-                                ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-
-                                // Left Pane: Step Grid + Live Closure Badge
-                                ui.allocate_ui_with_layout(
-                                    vec2(left_w, body_h),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
-                                        let closure_h = 28.0_f32;
-                                        let table_h = (body_h - closure_h - 4.0).max(120.0);
-                                        self.show_step_table(ui, left_w, table_h, req.side);
-                                        self.show_closure_bar(ui, left_w, closure_h);
-                                    },
-                                );
-
-                                // Right Pane: Live 2D Staircase Curve Canvas (`#F4F6FA`)
-                                self.show_curve_plot(ui, vec2(right_w, body_h), req.side);
-                            },
-                        );
-
-                        // ── 3. Footer: Notice + Tamam | İptal et | Uygula ────────────────
-                        ui.allocate_ui_with_layout(
-                            vec2(total_w, footer_box_h),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
-                                ui.separator();
-                                ui.horizontal(|ui| {
-                                    if let Some((ref msg, is_err)) = self.notice {
-                                        ui.label(
-                                            egui::RichText::new(msg)
-                                                .font(regular_font(10.5))
-                                                .color(if is_err {
-                                                    colors::STATUS_ERR_RED
-                                                } else {
-                                                    colors::STATUS_OK_GREEN
-                                                }),
-                                        );
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            if win32_button(ui, "Uygula", vec2(74.0, 23.0), true)
-                                                .clicked()
-                                            {
-                                                do_apply = true;
-                                            }
-                                            if win32_button(ui, "İptal et", vec2(74.0, 23.0), true)
-                                                .clicked()
-                                            {
-                                                do_close = true;
-                                            }
-                                            let ok_btn = egui::Button::new("Tamam")
-                                                .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
-                                                .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
-                                                .corner_radius(CornerRadius::ZERO);
-                                            if ui.add_sized(vec2(74.0, 23.0), ok_btn).clicked() {
-                                                do_apply = true;
-                                                do_close = true;
-                                            }
-                                        },
+        if use_embedded {
+            egui::Window::new(&title)
+                .id(egui::Id::new("curve_editor_modal"))
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(true)
+                .default_pos(def_pos)
+                .default_size(vec2(def_w, def_h))
+                .min_size(vec2(min_w, min_h))
+                .frame(
+                    Frame::NONE
+                        .fill(colors::CHROME_BG)
+                        .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
+                        .inner_margin(Margin::ZERO),
+                )
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                    if paint_win32_curve_titlebar(ui, &title) {
+                        do_close = true;
+                    }
+                    Frame::NONE
+                        .fill(colors::CHROME_BG)
+                        .inner_margin(Margin::same(6))
+                        .show(ui, |ui| {
+                            self.show_body_contents(
+                                ui,
+                                req.side,
+                                &mut open_props_after,
+                                &mut do_apply,
+                                &mut do_close,
+                            );
+                        });
+                });
+        } else {
+            let vp_id = egui::ViewportId::from_hash_of("curve_editor_os_viewport");
+            // IMPORTANT: Use frozen `vp_open_pos` / `vp_open_size` so ViewportBuilder stays
+            // constant while the window is open (prevents Windows SetWindowPos feedback jitter
+            // and OpenGL clear-color black flashing!).
+            let init_sz = self
+                .vp_open_size
+                .map(|s| vec2(s.x.max(min_w), s.y.max(min_h)))
+                .unwrap_or_else(|| vec2(def_w, def_h));
+            let mut vp_builder = egui::ViewportBuilder::default()
+                .with_title(&title)
+                .with_inner_size([init_sz.x, init_sz.y])
+                .with_min_inner_size([min_w, min_h]);
+            if let Some(pos) = self.vp_open_pos {
+                vp_builder = vp_builder.with_position(pos);
+            }
+            ctx.show_viewport_immediate(vp_id, vp_builder, |vp_ctx, class| {
+                if class == egui::ViewportClass::Embedded {
+                    egui::Window::new(&title)
+                        .id(egui::Id::new("curve_editor_modal"))
+                        .title_bar(false)
+                        .collapsible(false)
+                        .resizable(true)
+                        .default_pos(def_pos)
+                        .default_size(vec2(def_w, def_h))
+                        .min_size(vec2(min_w, min_h))
+                        .frame(
+                            Frame::NONE
+                                .fill(colors::CHROME_BG)
+                                .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
+                                .inner_margin(Margin::ZERO),
+                        )
+                        .show(vp_ctx, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                            if paint_win32_curve_titlebar(ui, &title) {
+                                do_close = true;
+                            }
+                            Frame::NONE
+                                .fill(colors::CHROME_BG)
+                                .inner_margin(Margin::same(6))
+                                .show(ui, |ui| {
+                                    self.show_body_contents(
+                                        ui,
+                                        req.side,
+                                        &mut open_props_after,
+                                        &mut do_apply,
+                                        &mut do_close,
                                     );
                                 });
-                            },
-                        );
+                        });
+                } else {
+                    // Paint full viewport background first so OpenGL swapchain never flashes black
+                    vp_ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                        vp_ctx.screen_rect(),
+                        0.0,
+                        colors::CHROME_BG,
+                    );
+
+                    // Quietly record latest OS window position & size for the NEXT time it opens
+                    let (outer_r, inner_r) = vp_ctx.input(|i| {
+                        (i.viewport().outer_rect, i.viewport().inner_rect)
                     });
+                    if let Some(or) = outer_r {
+                        self.saved_vp_pos = Some(or.min);
+                    }
+                    if let Some(ir) = inner_r {
+                        let sz = ir.size();
+                        if sz.x >= min_w * 0.8 && sz.y >= min_h * 0.8 {
+                            self.saved_vp_size = Some(sz);
+                        }
+                    }
+
+                    // Attach main window as Win32 owner so Curve Editor ALWAYS stays above Kalıp Editörü
+                    // (both in Normal mode and when AlwaysOnTop is active, even when clicking main window).
+                    if !self.vp_owner_attached {
+                        self.vp_owner_attached = attach_curve_window_owner(state.always_on_top);
+                    }
+
+                    // Match AlwaysOnTop state with main window
+                    let want_top = state.always_on_top;
+                    if self.last_vp_always_on_top != Some(want_top) {
+                        self.last_vp_always_on_top = Some(want_top);
+                        vp_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if want_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        }));
+                        // Re-assert Curve Editor above owner after z-band transition
+                        self.vp_owner_attached = attach_curve_window_owner(want_top);
+                    }
+                    if self.vp_just_opened {
+                        self.vp_just_opened = false;
+                        vp_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+
+                    if vp_ctx.input(|i| i.viewport().close_requested()) {
+                        do_close = true;
+                    }
+                    if !was_editing_cell
+                        && !line_props_open_now
+                        && !vp_ctx.wants_keyboard_input()
+                        && vp_ctx.input(|i| i.key_pressed(Key::Escape))
+                    {
+                        do_close = true;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(
+                            Frame::NONE
+                                .fill(colors::CHROME_BG)
+                                .inner_margin(Margin::same(6)),
+                        )
+                        .show(vp_ctx, |ui| {
+                            self.show_body_contents(
+                                ui,
+                                req.side,
+                                &mut open_props_after,
+                                &mut do_apply,
+                                &mut do_close,
+                            );
+                        });
+                }
             });
+        }
 
         if open_props_after {
             self.flush_active_edit();
@@ -774,11 +842,111 @@ impl CurveEditorDialogState {
         }
 
         if do_close {
+            handoff_focus_from_curve_editor();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             state.curve_editor_req = None;
             self.active_req = None;
             self.editing_cell = None;
             self.row_drag_selecting = None;
+            self.vp_owner_attached = false;
+            self.last_vp_always_on_top = None;
         }
+    }
+
+    fn show_body_contents(
+        &mut self,
+        ui: &mut Ui,
+        side: LineSide,
+        open_props_after: &mut bool,
+        do_apply: &mut bool,
+        do_close: &mut bool,
+    ) {
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+
+        // ── 1. Top Toolbar (`TOOLBAR 12105` + Load/Save `.FormCurve` + Presets) ──
+        self.show_toolbar(ui, side, open_props_after);
+
+        ui.add_space(4.0);
+
+        // ── 2. Split View: Left Step Matrix Grid | Right Live Curve Plot ─
+        let total_w = ui.available_width().floor().max(560.0);
+        let gap = 8.0_f32;
+        let max_left = (total_w - gap - 200.0).max(360.0);
+        let min_left = 468.0_f32.min(max_left);
+        let left_w = (total_w * 0.62).clamp(min_left, max_left).floor();
+        let right_w = (total_w - left_w - gap).max(190.0).floor();
+
+        let footer_box_h = 34.0_f32;
+        let body_h = (ui.available_height() - footer_box_h - 4.0)
+            .floor()
+            .max(180.0);
+
+        ui.allocate_ui_with_layout(
+            vec2(total_w, body_h),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+
+                // Left Pane: Step Grid + Live Closure Badge
+                ui.allocate_ui_with_layout(
+                    vec2(left_w, body_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+                        let closure_h = 28.0_f32;
+                        let table_h = (body_h - closure_h - 4.0).max(120.0);
+                        self.show_step_table(ui, left_w, table_h, side);
+                        self.show_closure_bar(ui, left_w, closure_h);
+                    },
+                );
+
+                // Right Pane: Live 2D Staircase Curve Canvas (`#F4F6FA`)
+                self.show_curve_plot(ui, vec2(right_w, body_h), side);
+            },
+        );
+
+        // ── 3. Footer: Notice + Tamam | İptal et | Uygula ────────────────
+        ui.allocate_ui_with_layout(
+            vec2(total_w, footer_box_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if let Some((ref msg, is_err)) = self.notice {
+                        ui.label(
+                            egui::RichText::new(msg)
+                                .font(regular_font(10.5))
+                                .color(if is_err {
+                                    colors::STATUS_ERR_RED
+                                } else {
+                                    colors::STATUS_OK_GREEN
+                                }),
+                        );
+                    }
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if win32_button(ui, "Uygula", vec2(74.0, 23.0), true).clicked() {
+                                *do_apply = true;
+                            }
+                            if win32_button(ui, "İptal et", vec2(74.0, 23.0), true).clicked() {
+                                *do_close = true;
+                            }
+                            let ok_btn = egui::Button::new("Tamam")
+                                .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                                .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                                .corner_radius(CornerRadius::ZERO);
+                            if ui.add_sized(vec2(74.0, 23.0), ok_btn).clicked() {
+                                *do_apply = true;
+                                *do_close = true;
+                            }
+                        },
+                    );
+                });
+            },
+        );
     }
 
     fn show_toolbar(&mut self, ui: &mut Ui, side: LineSide, open_props_after: &mut bool) {
@@ -799,6 +967,8 @@ impl CurveEditorDialogState {
                         false,
                     ) {
                         self.editing_cell = None;
+                        let _topmost_guard =
+                            stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Stoll Eğri Dosyası (*.FormCurve)", &["FormCurve", "formcurve"])
                             .add_filter("Tüm Dosyalar (*.*)", &["*"])
@@ -862,6 +1032,8 @@ impl CurveEditorDialogState {
                                 }
                             }
                         }
+                        focus_curve_editor_window();
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
 
                     if tb_icon_btn(
@@ -872,6 +1044,8 @@ impl CurveEditorDialogState {
                         false,
                     ) {
                         self.flush_active_edit();
+                        let _topmost_guard =
+                            stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name("egri.FormCurve")
                             .add_filter("Stoll Eğri Dosyası (*.FormCurve)", &["FormCurve", "formcurve"])
@@ -894,6 +1068,8 @@ impl CurveEditorDialogState {
                                 }
                             }
                         }
+                        focus_curve_editor_window();
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
 
                     ui.separator();
@@ -2935,6 +3111,10 @@ impl CurveEditorDialogState {
                     line.stitches = self.target_dx;
                     line.rows = self.target_dy;
                     recalc_line_from_stitches_and_rows_for_side(line, &hdr, req.side);
+                    stoll_kalip_editoru::math::apply_default_stufung_with_step(
+                        line,
+                        self.step_x_mag.max(1),
+                    );
                 } else {
                     normalize_curve_groups(&mut self.steps);
                     let prev_fn = line.function;
@@ -2984,11 +3164,6 @@ impl CurveEditorDialogState {
                                     if fn_changed && st.fade_out_width == 0 {
                                         st.fade_out_width = fn_fw;
                                     }
-                                }
-                                LineFunction::None if !element_auto_detects_shaping(elem_type) => {
-                                    st.narrowing_width = 0;
-                                    st.widening_width = 0;
-                                    st.fade_out_width = 0;
                                 }
                                 _ => {}
                             }
@@ -3513,6 +3688,236 @@ fn dist_to_poly(p: Pos2, pts: &[Pos2]) -> f32 {
     }
     best
 }
+
+/// Attach the main `Kalıp Editörü` window as the Win32 owner (`GWLP_HWNDPARENT`) of the
+/// `Çizgi editörü` OS window so Windows ALWAYS keeps `Çizgi editörü` above `Kalıp Editörü`
+/// in both Normal and AlwaysOnTop modes (even when the user clicks `Kalıp Editörü`).
+#[cfg(windows)]
+fn attach_curve_window_owner(always_on_top: bool) -> bool {
+    type Hwnd = isize;
+    const GWLP_HWNDPARENT: i32 = -8;
+    const HWND_TOP: Hwnd = 0;
+    const HWND_TOPMOST: Hwnd = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumThreadWindows(
+            dw_thread_id: u32,
+            lpfn: extern "system" fn(Hwnd, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    struct Found {
+        main_hwnd: Hwnd,
+        curve_hwnd: Hwnd,
+    }
+
+    extern "system" fn enum_proc(hwnd: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            let found = &mut *(lparam as *mut Found);
+            if title.starts_with("Çizgi editörü") {
+                found.curve_hwnd = hwnd;
+            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+                found.main_hwnd = hwnd;
+            }
+        }
+        1
+    }
+
+    let mut found = Found {
+        main_hwnd: 0,
+        curve_hwnd: 0,
+    };
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, enum_proc, (&mut found as *mut Found) as isize);
+        if found.curve_hwnd != 0 && found.main_hwnd != 0 && found.curve_hwnd != found.main_hwnd {
+            SetWindowLongPtrW(found.curve_hwnd, GWLP_HWNDPARENT, found.main_hwnd);
+            let insert_after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
+            SetWindowPos(
+                found.curve_hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn attach_curve_window_owner(_always_on_top: bool) -> bool {
+    true
+}
+
+/// Detach Win32 owner and explicitly activate `Kalıp Editörü` right before `Çizgi editörü`
+/// is destroyed so Windows never drops `Kalıp Editörü` behind other apps (e.g. Explorer).
+#[cfg(windows)]
+fn handoff_focus_from_curve_editor() {
+    type Hwnd = isize;
+    const GWLP_HWNDPARENT: i32 = -8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumThreadWindows(
+            dw_thread_id: u32,
+            lpfn: extern "system" fn(Hwnd, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+        fn BringWindowToTop(hwnd: Hwnd) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    }
+
+    struct Found {
+        main_hwnd: Hwnd,
+        curve_hwnd: Hwnd,
+        props_hwnd: Hwnd,
+    }
+
+    extern "system" fn enum_proc(hwnd: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            let found = &mut *(lparam as *mut Found);
+            if title.starts_with("Çizgi editörü") {
+                found.curve_hwnd = hwnd;
+            } else if title.starts_with("Sol çizgiler") || title.starts_with("Sağ çizgiler") {
+                found.props_hwnd = hwnd;
+            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+                found.main_hwnd = hwnd;
+            }
+        }
+        1
+    }
+
+    let mut found = Found {
+        main_hwnd: 0,
+        curve_hwnd: 0,
+        props_hwnd: 0,
+    };
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, enum_proc, (&mut found as *mut Found) as isize);
+        // Re-parent any open LinePropsDialog window from Curve Editor back to Main Window
+        if found.props_hwnd != 0 && found.main_hwnd != 0 {
+            SetWindowLongPtrW(found.props_hwnd, GWLP_HWNDPARENT, found.main_hwnd);
+        }
+        if found.curve_hwnd != 0 {
+            SetWindowLongPtrW(found.curve_hwnd, GWLP_HWNDPARENT, 0);
+        }
+        if found.main_hwnd != 0 {
+            BringWindowToTop(found.main_hwnd);
+            SetForegroundWindow(found.main_hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn handoff_focus_from_curve_editor() {}
+
+/// Re-focus `Çizgi editörü` after an OS `rfd::FileDialog` closes.
+#[cfg(windows)]
+fn focus_curve_editor_window() {
+    type Hwnd = isize;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumThreadWindows(
+            dw_thread_id: u32,
+            lpfn: extern "system" fn(Hwnd, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn BringWindowToTop(hwnd: Hwnd) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    }
+
+    extern "system" fn enum_proc(hwnd: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title.starts_with("Çizgi editörü") {
+                *(lparam as *mut Hwnd) = hwnd;
+            }
+        }
+        1
+    }
+
+    let mut curve_hwnd: Hwnd = 0;
+    unsafe {
+        let tid = GetCurrentThreadId();
+        EnumThreadWindows(tid, enum_proc, (&mut curve_hwnd as *mut Hwnd) as isize);
+        if curve_hwnd != 0 {
+            BringWindowToTop(curve_hwnd);
+            SetForegroundWindow(curve_hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_curve_editor_window() {}
 
 #[cfg(test)]
 mod tests {

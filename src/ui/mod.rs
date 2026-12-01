@@ -1,4 +1,5 @@
 pub mod cad_canvas;
+pub mod compare_view;
 pub mod curve_editor_dialog;
 pub mod format_convert_dialog;
 pub mod graphics_window;
@@ -7,6 +8,7 @@ pub mod icons;
 pub mod left_panel;
 pub mod line_props_dialog;
 pub mod menu_toolbar;
+pub mod ole_drop;
 pub mod point_multiply_dialog;
 pub mod theme;
 pub mod top_panel;
@@ -105,7 +107,27 @@ pub struct FormatConvertRequest {
     pub save_as_after: bool,
 }
 
+/// Lightweight summary of an open document for the `Pencere` menu.
+#[derive(Debug, Clone)]
+pub struct OpenDocSummary {
+    pub title: String,
+    pub dirty: bool,
+    pub active: bool,
+}
+
+/// Pending confirmation when the user picks a template from a row's `Yorum` dropdown
+/// (matching original Stoll `"Möchten Sie die Standard-Attribute zuweisen?"`).
+#[derive(Debug, Clone)]
+pub struct PendingPresetTakeover {
+    pub elem_idx: usize,
+    pub side: LineSide,
+    pub row_idx: usize,
+    pub preset_idx: usize,
+    pub preset_is_user: bool,
+}
+
 /// Pending file action awaiting dirty-save confirmation ("Kesim kaydedilsin mi?").
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum PendingDirtyAction {
     NewFile,
@@ -118,7 +140,15 @@ pub enum PendingDirtyAction {
         path: std::path::PathBuf,
         is_user: bool,
     },
+    CloseActiveDoc,
     Exit,
+    /// Multi-document exit confirmation queue: prompts each dirty doc one by one
+    /// with an option to `Tümünü Kaydet`. Stores stable `slot_id`s (never raw indices).
+    ExitQueue {
+        remaining: Vec<u64>,
+        total_dirty: usize,
+        step: usize,
+    },
 }
 
 /// Shared UI state owned by `app.rs` and passed cleanly to panels, grid, and `ui-dialogs`.
@@ -144,11 +174,10 @@ pub struct UiState {
     /// Which table side owns `editing_cell` so cross-table clicks commit cleanly.
     pub editing_side: LineSide,
 
-    /// Preserved narrowing/widening defaults.
-    #[allow(dead_code)]
+    /// Yönergeler (`Reglan`, `Artırma`, `Boy`) step directives.
     pub directive_narrowing: i32,
-    #[allow(dead_code)]
     pub directive_widening: i32,
+    pub directive_height: i32,
 
     /// Top panel `Standart özellikler` selection.
     pub preset_is_user: bool,
@@ -183,6 +212,9 @@ pub struct UiState {
     pub format_convert_req: Option<FormatConvertRequest>,
     pub about_open: bool,
     pub help_open: bool,
+    pub help_active_tab: usize,
+    pub comment_dropdown_open: Option<(usize, LineSide, usize, egui::Rect)>,
+    pub pending_preset_takeover: Option<PendingPresetTakeover>,
     pub neckline_props_open: bool,
     pub ref_line_select_open: bool,
     pub print_preview_open: bool,
@@ -218,6 +250,7 @@ impl Default for UiState {
             editing_side: LineSide::Left,
             directive_narrowing: 1,
             directive_widening: 1,
+            directive_height: 1,
             preset_is_user: false,
             selected_preset_idx: 1, // "2 : CMS  >6< / <1>" default as in screenshot 222001.png
             always_on_top: false,
@@ -240,6 +273,9 @@ impl Default for UiState {
             format_convert_req: None,
             about_open: false,
             help_open: false,
+            help_active_tab: 0,
+            comment_dropdown_open: None,
+            pending_preset_takeover: None,
             neckline_props_open: false,
             ref_line_select_open: false,
             print_preview_open: false,
@@ -284,6 +320,7 @@ impl UiState {
             || self.print_preview_open
             || self.external_import_open
             || self.pending_mirror_confirm
+            || self.pending_preset_takeover.is_some()
             || self.pending_dirty_action.is_some()
             || self.m1_prompt_open
             || self.settings_popover_open
@@ -305,9 +342,17 @@ pub enum AppAction {
     OpenShpx,
     ImportDxf,
     OpenPath(std::path::PathBuf),
+    OpenCompareDialog,
+    ToggleCompareMode,
+    OpenComparePaths(Vec<std::path::PathBuf>),
     OpenPresetFile { kind: &'static str },
     Save,
     SaveAs,
+    SaveAll,
+    SwitchToDoc(usize),
+    NextDoc,
+    PrevDoc,
+    CloseActiveDoc,
     RecalcSaveAs,
     ConvertFormat(InputFormat),
     Exit,
@@ -359,6 +404,7 @@ pub enum AppAction {
     },
 
     // Top panel actions
+    ApplyDirectivesLive,
     ApplyStandardPreset,
 
     // Left panel actions

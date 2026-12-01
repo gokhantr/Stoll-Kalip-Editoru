@@ -1,9 +1,11 @@
 ﻿use egui::{pos2, vec2, Align2, Color32, CornerRadius, Frame, Key, Margin, Rect, Sense, Stroke, Ui};
 
+use stoll_kalip_editoru::catalog::{StandardPreset, StollCatalog};
 use stoll_kalip_editoru::math::{
-    auto_detect_line_function_in_context, auto_sync_closing_lines, closing_line_index,
-    detect_curve_formula_from_steps, evaluate_document_geometry, evaluate_row_errors, mm_to_rows,
-    mm_to_stitches, recalc_line_from_mm_for_side, recalc_line_from_step_edit_for_element,
+    apply_default_stufung_with_step, auto_detect_line_function_in_context,
+    auto_sync_closing_lines, closing_line_index, detect_curve_formula_from_steps,
+    evaluate_document_geometry, evaluate_row_errors, mm_to_rows, mm_to_stitches,
+    recalc_line_from_mm_for_side, recalc_line_from_step_edit_for_element,
     recalc_line_from_stitches_and_rows_for_side, rows_to_mm, snapshot_endline_distances,
     stitches_to_mm, sync_all_endline_elements, sync_mirrored_right_lines,
 };
@@ -19,7 +21,7 @@ use crate::ui::theme::{
 };
 use crate::ui::{
     line_function_default_tab, line_function_grid_label_tr, marker_function_label_tr, AppAction,
-    SignMode, TableMode, UiState,
+    PendingPresetTakeover, SignMode, TableMode, UiState,
 };
 
 /// Column definitions for the 14-column Lines Grid (`Sol çizgiler` / `Sağ çizgiler`).
@@ -196,6 +198,7 @@ pub fn show_grid_area(
     doc: &mut FormDocument,
     undo: &mut UndoStack,
     state: &mut UiState,
+    catalog: &StollCatalog,
     actions: &mut Vec<AppAction>,
 ) {
     let elem = doc.elements.get(state.selected_elem);
@@ -240,6 +243,7 @@ pub fn show_grid_area(
                             doc,
                             undo,
                             state,
+                            catalog,
                             actions,
                             LineSide::Left,
                             false,
@@ -277,6 +281,7 @@ pub fn show_grid_area(
                                 doc,
                                 undo,
                                 state,
+                                catalog,
                                 actions,
                                 LineSide::Right,
                                 mirrored,
@@ -936,6 +941,7 @@ fn show_lines_grid_for_side(
     doc: &mut FormDocument,
     undo: &mut UndoStack,
     state: &mut UiState,
+    catalog: &StollCatalog,
     actions: &mut Vec<AppAction>,
     side: LineSide,
     read_only_mirrored: bool,
@@ -1140,8 +1146,16 @@ fn show_lines_grid_for_side(
                                     Some((er, ec, _)) if er == r && ec == vis_ci
                                 );
 
+                            let is_sloped = line_snap.stitches != 0 && line_snap.rows != 0;
                             let editable = !read_only_mirrored
-                                && is_line_cell_editable(col, has_curve, is_base_row, is_closing, func_id);
+                                && is_line_cell_editable(
+                                    col,
+                                    has_curve,
+                                    is_base_row,
+                                    is_closing,
+                                    func_id,
+                                    is_sloped,
+                                );
 
                             // Highlight full selected row cleanly (both single-row & multi-row selection!)
                             let multi_selected = is_row_selected && state.selected_rows.len() > 1;
@@ -1163,6 +1177,12 @@ fn show_lines_grid_for_side(
                                     } else {
                                         Color32::from_rgb(0xE2, 0xEC, 0xE6)
                                     }
+                                }
+                                LineCol::RestY if !has_curve && line_snap.rest_y != 0 => {
+                                    Color32::from_rgb(0x7D, 0xD3, 0xFC)
+                                }
+                                LineCol::RestX if !has_curve && line_snap.rest_x != 0 => {
+                                    Color32::from_rgb(0x7D, 0xD3, 0xFC)
                                 }
                                 _ => {
                                     if is_row_selected && !is_focused {
@@ -1372,6 +1392,21 @@ fn show_lines_grid_for_side(
                                 } else {
                                     colors::TEXT_BLACK
                                 };
+                                let has_comment_dd = col == LineCol::Comment
+                                    && !read_only_mirrored
+                                    && !is_base_row
+                                    && !is_closing
+                                    && !catalog.presets(state.preset_is_user).is_empty();
+                                let arrow_w = if has_comment_dd { 16.0_f32 } else { 0.0_f32 };
+                                let text_clip_r = if has_comment_dd {
+                                    Rect::from_min_max(
+                                        cell_r.min,
+                                        pos2((cell_r.right() - arrow_w - 1.0).max(cell_r.left() + 4.0), cell_r.bottom()),
+                                    )
+                                } else {
+                                    cell_r.shrink(1.0)
+                                };
+
                                 if col == LineCol::Function {
                                     if !text.is_empty() {
                                         painter
@@ -1386,8 +1421,65 @@ fn show_lines_grid_for_side(
                                     }
                                 } else if !text.is_empty() {
                                     painter
-                                        .with_clip_rect(cell_r.shrink(1.0))
+                                        .with_clip_rect(text_clip_r)
                                         .text(pos, align, text, font, text_col);
+                                }
+
+                                // Comment column dropdown arrow (`▾`) to apply active template presets
+                                if has_comment_dd {
+                                    let arrow_r = Rect::from_min_max(
+                                        pos2(cell_r.right() - arrow_w, cell_r.top() + 1.0),
+                                        pos2(cell_r.right() - 1.0, cell_r.bottom() - 1.0),
+                                    );
+                                    let arrow_resp = ui.interact(
+                                        arrow_r,
+                                        ui.id().with(("comment_dd_btn", elem_idx, side as u8, r)),
+                                        Sense::click(),
+                                    );
+                                    let dd_open_here = state
+                                        .comment_dropdown_open
+                                        .is_some_and(|(e, s, rr, _)| e == elem_idx && s == side && rr == r);
+                                    let arrow_bg = if dd_open_here || arrow_resp.hovered() {
+                                        Color32::from_rgb(0xE2, 0xE8, 0xF0)
+                                    } else if is_row_selected {
+                                        Color32::from_rgb(0xBF, 0xDB, 0xFE)
+                                    } else {
+                                        Color32::from_rgb(0xF1, 0xF5, 0xF9)
+                                    };
+                                    painter.rect_filled(arrow_r, CornerRadius::ZERO, arrow_bg);
+                                    painter.line_segment(
+                                        [pos2(arrow_r.left(), arrow_r.top()), pos2(arrow_r.left(), arrow_r.bottom())],
+                                        Stroke::new(0.8_f32, colors::BORDER_LIGHT),
+                                    );
+                                    let c = arrow_r.center();
+                                    let tri_col = if dd_open_here || arrow_resp.hovered() || is_row_selected {
+                                        colors::TEXT_BLACK
+                                    } else {
+                                        colors::TEXT_SECONDARY
+                                    };
+                                    painter.add(egui::Shape::convex_polygon(
+                                        vec![
+                                            pos2(c.x - 3.5, c.y - 1.5),
+                                            pos2(c.x + 3.5, c.y - 1.5),
+                                            pos2(c.x, c.y + 2.5),
+                                        ],
+                                        tri_col,
+                                        Stroke::NONE,
+                                    ));
+                                    if arrow_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if arrow_resp.clicked() {
+                                        flush_pending = true;
+                                        state.active_table_side = side;
+                                        state.select_single_row(r);
+                                        state.focused_cell = Some((r, vis_ci));
+                                        if dd_open_here {
+                                            state.comment_dropdown_open = None;
+                                        } else {
+                                            state.comment_dropdown_open = Some((elem_idx, side, r, cell_r));
+                                        }
+                                    }
                                 }
 
                                 // Interaction (`#48.1` & `#48.2` + Bug #4 multi-row selection):
@@ -1396,8 +1488,16 @@ fn show_lines_grid_for_side(
                                 } else {
                                     Sense::click()
                                 };
+                                let interact_r = if has_comment_dd {
+                                    Rect::from_min_max(
+                                        cell_r.min,
+                                        pos2((cell_r.right() - arrow_w).max(cell_r.left() + 4.0), cell_r.bottom()),
+                                    )
+                                } else {
+                                    cell_r
+                                };
                                 let mut resp = ui.interact(
-                                    cell_r,
+                                    interact_r,
                                     ui.id().with(("line_cell", elem_idx, side as u8, r, vis_ci)),
                                     sense,
                                 );
@@ -1664,6 +1764,7 @@ fn show_lines_grid_for_side(
                             &new_val,
                             sign_mode,
                             unit_cm,
+                            (state.directive_narrowing, state.directive_widening),
                         );
                         state.editing_cell = None;
                         ui.ctx().data_mut(|d| d.remove::<(usize, u8, usize, usize)>(edit_init_id));
@@ -1728,6 +1829,193 @@ fn show_lines_grid_for_side(
                     }
                 });
         });
+
+    // Floating preset dropdown popup for `Yorum` column (`▾`)
+    if let Some((dd_elem, dd_side, dd_row, anchor_r)) = state.comment_dropdown_open {
+        if dd_elem == elem_idx && dd_side == side {
+            let presets = catalog.presets(state.preset_is_user);
+            let line_opt = doc
+                .elements
+                .get(dd_elem)
+                .and_then(|e| e.lines(dd_side).get(dd_row));
+            if presets.is_empty() || line_opt.is_none() {
+                state.comment_dropdown_open = None;
+            } else {
+                let line = line_opt.unwrap();
+                let matched_idx =
+                    detect_matching_preset_idx(line, presets, state.selected_preset_idx);
+                let sr = ui.ctx().screen_rect();
+                let popup_w = anchor_r.width().max(220.0).min(320.0);
+                let est_h = (presets.len() as f32 * 22.0 + 12.0).min(260.0);
+                let px = anchor_r.left().min(sr.right() - popup_w - 6.0).max(sr.left() + 4.0);
+                let py = if anchor_r.bottom() + est_h <= sr.bottom() - 8.0 {
+                    anchor_r.bottom() + 1.0
+                } else {
+                    (anchor_r.top() - est_h - 1.0).max(sr.top() + 4.0)
+                };
+
+                let mut close_dd = false;
+                let mut picked_idx: Option<usize> = None;
+
+                if ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+                    close_dd = true;
+                }
+
+                let area_resp = egui::Area::new(ui.id().with("comment_preset_dd_popup"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(pos2(px, py))
+                    .show(ui.ctx(), |ui| {
+                        Frame::NONE
+                            .fill(Color32::WHITE)
+                            .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
+                            .inner_margin(Margin::same(3))
+                            .show(ui, |ui| {
+                                ui.set_min_width(popup_w);
+                                ui.set_max_width(popup_w);
+                                let src_lbl = if state.preset_is_user {
+                                    "Kendinin / Özel şablonlar"
+                                } else {
+                                    "Stoll standart şablonlar"
+                                };
+                                ui.label(
+                                    egui::RichText::new(src_lbl)
+                                        .font(bold_font(10.0))
+                                        .color(colors::TEXT_SECONDARY),
+                                );
+                                ui.separator();
+                                egui::ScrollArea::vertical()
+                                    .max_height(220.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        for (pi, preset) in presets.iter().enumerate() {
+                                            let is_match = pi == matched_idx;
+                                            let lbl = if is_match {
+                                                format!("✓ {}", preset.display_name)
+                                            } else {
+                                                format!("   {}", preset.display_name)
+                                            };
+                                            let resp = ui.add_sized(
+                                                vec2(popup_w - 8.0, 20.0),
+                                                egui::SelectableLabel::new(
+                                                    is_match,
+                                                    egui::RichText::new(lbl).font(if is_match {
+                                                        bold_font(10.5)
+                                                    } else {
+                                                        regular_font(10.5)
+                                                    }),
+                                                ),
+                                            );
+                                            if resp.clicked() {
+                                                picked_idx = Some(pi);
+                                                close_dd = true;
+                                            }
+                                        }
+                                    });
+                            });
+                    });
+
+                // Close if clicked outside both the popup and the anchor arrow button
+                if ui.ctx().input(|i| i.pointer.any_click()) {
+                    if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        if !area_resp.response.rect.contains(pos) && !anchor_r.contains(pos) {
+                            close_dd = true;
+                        }
+                    }
+                }
+
+                if let Some(pi) = picked_idx {
+                    state.pending_preset_takeover = Some(PendingPresetTakeover {
+                        elem_idx: dd_elem,
+                        side: dd_side,
+                        row_idx: dd_row,
+                        preset_idx: pi,
+                        preset_is_user: state.preset_is_user,
+                    });
+                }
+                if close_dd {
+                    state.comment_dropdown_open = None;
+                }
+            }
+        }
+    }
+}
+
+/// Detect which preset in `presets` best matches `line` (by assigned `(module GUID, width)` pairs first,
+/// breaking ties with `default_used` / comment, then by comment/display name, falling back to `default_idx`).
+fn detect_matching_preset_idx(
+    line: &LineSegment,
+    presets: &[StandardPreset],
+    default_idx: usize,
+) -> usize {
+    fn first_guid_width(
+        mods: &[stoll_kalip_editoru::model::ModuleAssignment],
+    ) -> Option<(&str, i32)> {
+        mods.iter()
+            .find(|m| {
+                let g = m.id.trim();
+                !g.is_empty()
+                    && !g.eq_ignore_ascii_case("{00000000-0000-0000-0000-000000000000}")
+            })
+            .map(|m| (m.id.trim(), m.width))
+    }
+    let line_ng = line.narrowing.as_ref().and_then(|p| first_guid_width(&p.modules));
+    let line_wg = line.widening.as_ref().and_then(|p| first_guid_width(&p.modules));
+    let line_bg = line.binding_off.as_ref().and_then(|p| first_guid_width(&p.modules));
+    let line_fg = line.fade_out.as_ref().and_then(|p| first_guid_width(&p.modules));
+    let line_comment = line.comment.trim();
+
+    let mut best_score = 0usize;
+    let mut best_idx: Option<usize> = None;
+    for (i, pr) in presets.iter().enumerate() {
+        let t = &pr.template_line;
+        let mut score = 0usize;
+        let mut mismatch = false;
+        for (a, b) in [
+            (line_ng, t.narrowing.as_ref().and_then(|p| first_guid_width(&p.modules))),
+            (line_wg, t.widening.as_ref().and_then(|p| first_guid_width(&p.modules))),
+            (line_bg, t.binding_off.as_ref().and_then(|p| first_guid_width(&p.modules))),
+            (line_fg, t.fade_out.as_ref().and_then(|p| first_guid_width(&p.modules))),
+        ] {
+            if let (Some((ga, wa)), Some((gb, wb))) = (a, b) {
+                if ga.eq_ignore_ascii_case(gb) {
+                    score += if wa == wb { 4 } else { 2 };
+                } else {
+                    mismatch = true;
+                }
+            }
+        }
+        if !mismatch && score > 0 {
+            if line.default_used > 0 && line.default_used == pr.id {
+                score += 1;
+            }
+            if !line_comment.is_empty()
+                && (t.comment.trim().eq_ignore_ascii_case(line_comment)
+                    || pr.display_name.trim().eq_ignore_ascii_case(line_comment))
+            {
+                score += 1;
+            }
+            if score > best_score {
+                best_score = score;
+                best_idx = Some(i);
+            }
+        }
+    }
+    if let Some(idx) = best_idx {
+        return idx;
+    }
+
+    let c = line.comment.trim();
+    if !c.is_empty() {
+        if let Some(idx) = presets.iter().position(|p| {
+            p.template_line.comment.trim().eq_ignore_ascii_case(c)
+                || p.display_name.trim().eq_ignore_ascii_case(c)
+        }) {
+            return idx;
+        }
+    }
+
+    default_idx.min(presets.len().saturating_sub(1))
 }
 
 fn show_markers_grid_for_side(
@@ -2803,7 +3091,8 @@ fn handle_lines_grid_keyboard(
                     let func_id = line.function.to_id();
                     let is_base = el.is_base_line_row(side, r);
                     let is_closing = closing_line_index(el, side) == Some(r);
-                    if is_line_cell_editable(col, has_curve, is_base, is_closing, func_id) {
+                    let is_sloped = line.stitches != 0 && line.rows != 0;
+                    if is_line_cell_editable(col, has_curve, is_base, is_closing, func_id, is_sloped) {
                         let init = if clear_init {
                             String::new()
                         } else {
@@ -2845,7 +3134,8 @@ fn handle_lines_grid_keyboard(
                     let func_id = line.function.to_id();
                     let is_base = el.is_base_line_row(side, r);
                     let is_closing = closing_line_index(el, side) == Some(r);
-                    if is_line_cell_editable(col, has_curve, is_base, is_closing, func_id) {
+                    let is_sloped = line.stitches != 0 && line.rows != 0;
+                    if is_line_cell_editable(col, has_curve, is_base, is_closing, func_id, is_sloped) {
                         let ch = txt.chars().next().unwrap_or('\0');
                         let allow = if col == LineCol::Comment {
                             !ch.is_control()
@@ -2968,7 +3258,8 @@ fn next_editable_line_cell(
         let func_id = line.function.to_id();
         let is_base = el.is_base_line_row(side, r);
         let is_closing = closing_idx == Some(r);
-        if is_line_cell_editable(visible_cols[c].0, has_curve, is_base, is_closing, func_id) {
+        let is_sloped = line.stitches != 0 && line.rows != 0;
+        if is_line_cell_editable(visible_cols[c].0, has_curve, is_base, is_closing, func_id, is_sloped) {
             return (r, c);
         }
     }
@@ -2981,13 +3272,23 @@ fn is_line_cell_editable(
     is_base_row: bool,
     is_closing: bool,
     func_id: i32,
+    is_sloped: bool,
 ) -> bool {
     match col {
-        LineCol::No | LineCol::LineEditor | LineCol::RestY | LineCol::RestX | LineCol::Function | LineCol::Group => false,
+        LineCol::No
+        | LineCol::LineEditor
+        | LineCol::StepY
+        | LineCol::StepX
+        | LineCol::Factor
+        | LineCol::RestY
+        | LineCol::RestX
+        | LineCol::Function
+        | LineCol::Group => false,
         LineCol::Rows => !has_curve && !is_base_row,
         LineCol::Stitches => !has_curve && !is_closing,
-        LineCol::StepY | LineCol::StepX | LineCol::Factor => !has_curve && !is_base_row && !is_closing,
-        LineCol::WidthNarrow => matches!(func_id, 1 | 2 | 9),
+        LineCol::WidthNarrow => {
+            !is_base_row && !is_closing && (matches!(func_id, 1 | 2 | 9) || (func_id == 0 && is_sloped))
+        }
         LineCol::WidthFadeOut => !is_base_row,
         LineCol::Comment => true,
     }
@@ -3068,8 +3369,11 @@ fn format_line_cell(
             }
         }
         LineCol::WidthNarrow => {
-            // Blank on non-Reglan/Artırma rows (matches Screenshot 222001.png & #12/#28 audit!)
-            if !matches!(func_id, 1 | 2 | 9) {
+            let is_sloped = line.stitches != 0 && line.rows != 0;
+            if is_base_row
+                || (line.rows == 0 && line.default_widening == 1)
+                || !(matches!(func_id, 1 | 2 | 9) || (func_id == 0 && is_sloped))
+            {
                 return String::new();
             }
             if func_id == 2 {
@@ -3604,6 +3908,7 @@ pub fn flush_active_grid_edit(doc: &mut FormDocument, undo: &mut UndoStack, stat
                 &buf,
                 state.sign_mode,
                 state.grid_unit_cm,
+                (state.directive_narrowing, state.directive_widening),
             );
         }
     } else {
@@ -3621,6 +3926,7 @@ fn commit_line_cell_edit(
     raw_text: &str,
     sign_mode: SignMode,
     unit_cm: bool,
+    directive_steps: (i32, i32),
 ) {
     let hdr = doc.header.clone();
     let is_mm = hdr.input_format == InputFormat::Mm;
@@ -3813,8 +4119,9 @@ fn commit_line_cell_edit(
         }
         LineCol::StepY => {
             if let Ok(v) = trimmed.parse::<i32>() {
-                if v != line.step_y {
-                    line.step_y = v;
+                let val = v.max(0);
+                if val != line.step_y {
+                    line.step_y = val;
                     let is_closing = is_last_row
                         && line.rows == 0
                         && (line.default_widening == 1 || sum_x_others + line.stitches == 0);
@@ -3937,6 +4244,15 @@ fn commit_line_cell_edit(
                 }
             }
         }
+        LineCol::Group => {
+            if let Ok(v) = trimmed.parse::<i32>() {
+                let val = v.clamp(0, 99);
+                if val != line.group {
+                    line.group = val;
+                    changed = true;
+                }
+            }
+        }
         LineCol::Comment => {
             if line.comment != raw_text {
                 line.comment = raw_text.to_string();
@@ -3947,6 +4263,18 @@ fn commit_line_cell_edit(
     }
 
     if changed {
+        if matches!(col, LineCol::Rows | LineCol::Stitches) {
+            if let Some(el) = doc.elements.get_mut(elem_idx) {
+                if let Some(l) = el.lines_mut(side).get_mut(row_idx) {
+                    let pref = if l.function.to_id() == 2 {
+                        directive_steps.1
+                    } else {
+                        directive_steps.0
+                    };
+                    apply_default_stufung_with_step(l, pref);
+                }
+            }
+        }
         undo.push("Hücre düzenleme", &snapshot);
         if mirrored && side == LineSide::Left {
             sync_mirrored_right_lines(doc, elem_idx);

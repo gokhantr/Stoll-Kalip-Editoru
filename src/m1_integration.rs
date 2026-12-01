@@ -84,6 +84,7 @@ pub fn discover_m1_installations(custom_defaultform: Option<&Path>) -> Vec<M1Ins
         PathBuf::from(r"C:\Program Files (x86)\Stoll\M1plus"),
         PathBuf::from(r"C:\Program Files\Stoll\M1plus"),
         PathBuf::from(r"D:\Stoll\M1plus"),
+        PathBuf::from(r"E:\Stoll\M1plus"),
     ];
     if let Some(p) = custom_defaultform {
         for anc in p.ancestors() {
@@ -129,8 +130,21 @@ pub fn discover_m1_installations(custom_defaultform: Option<&Path>) -> Vec<M1Ins
         }
     }
 
-    out.sort_by(|a, b| b.version_label.cmp(&a.version_label));
+    out.sort_by(|a, b| {
+        parse_m1_version_key(&b.version_label)
+            .cmp(&parse_m1_version_key(&a.version_label))
+            .then_with(|| b.version_label.cmp(&a.version_label))
+    });
     out
+}
+
+/// Extract numeric version components from an M1plus folder name (e.g. `"10.0.1"` > `"9.2.0"`).
+fn parse_m1_version_key(label: &str) -> Vec<u32> {
+    label
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u32>().ok())
+        .collect()
 }
 
 pub fn is_running_inside_m1_bin() -> bool {
