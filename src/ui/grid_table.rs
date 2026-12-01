@@ -2,10 +2,10 @@
 
 use stoll_kalip_editoru::math::{
     auto_detect_line_function_in_context, auto_sync_closing_lines, closing_line_index,
-    detect_curve_formula_from_steps, mm_to_rows, mm_to_stitches, recalc_line_from_mm_for_side,
-    recalc_line_from_step_edit_for_element, recalc_line_from_stitches_and_rows_for_side,
-    rows_to_mm, snapshot_endline_distances, stitches_to_mm, sync_all_endline_elements,
-    sync_mirrored_right_lines,
+    detect_curve_formula_from_steps, evaluate_document_geometry, evaluate_row_errors, mm_to_rows,
+    mm_to_stitches, recalc_line_from_mm_for_side, recalc_line_from_step_edit_for_element,
+    recalc_line_from_stitches_and_rows_for_side, rows_to_mm, snapshot_endline_distances,
+    stitches_to_mm, sync_all_endline_elements, sync_mirrored_right_lines,
 };
 use stoll_kalip_editoru::model::{
     CurveForm, FormDocument, InputFormat, KanteChildSlot, LineSegment, LineSide,
@@ -982,6 +982,21 @@ fn show_lines_grid_for_side(
         .get(elem_idx)
         .and_then(|el| closing_line_index(el, side));
 
+    let row_errors: Vec<Option<String>> = {
+        let doc_geom = evaluate_document_geometry(doc);
+        doc.elements
+            .get(elem_idx)
+            .zip(doc_geom.elements.get(elem_idx))
+            .map(|(el, eg)| {
+                let (l_errs, r_errs) = evaluate_row_errors(el, eg);
+                match side {
+                    LineSide::Left => l_errs,
+                    LineSide::Right => r_errs,
+                }
+            })
+            .unwrap_or_default()
+    };
+
     let header_h = metrics.header_h;
     let row_h = metrics.row_h;
     let empty_card_h = if row_count == 0 && !read_only_mirrored {
@@ -1345,7 +1360,10 @@ fn show_lines_grid_for_side(
                                 } else {
                                     regular_font(metrics.cell_font_sz)
                                 };
-                                let text_col = if col == LineCol::No && multi_selected {
+                                let row_err = row_errors.get(r).and_then(|o| o.as_deref());
+                                let text_col = if row_err.is_some() {
+                                    colors::STATUS_ERR_RED
+                                } else if col == LineCol::No && multi_selected {
                                     Color32::from_rgb(0x1E, 0x3A, 0x8A)
                                 } else if col == LineCol::Function && func_id == 0 {
                                     colors::TEXT_SECONDARY
@@ -1378,11 +1396,14 @@ fn show_lines_grid_for_side(
                                 } else {
                                     Sense::click()
                                 };
-                                let resp = ui.interact(
+                                let mut resp = ui.interact(
                                     cell_r,
                                     ui.id().with(("line_cell", elem_idx, side as u8, r, vis_ci)),
                                     sense,
                                 );
+                                if let Some(err_msg) = row_err {
+                                    resp = resp.on_hover_text(err_msg);
+                                }
 
                                 if col == LineCol::No {
                                     let pressed = ui.input(|i| {

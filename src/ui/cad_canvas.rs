@@ -5,7 +5,7 @@ use egui::{
 
 use stoll_kalip_editoru::math::{
     auto_detect_line_function_in_context, auto_sync_closing_line_for_side,
-    element_distance_from_top, mm_to_rows, mm_to_stitches,
+    element_distance_from_top, evaluate_row_errors, mm_to_rows, mm_to_stitches,
     rows_to_mm, stitches_to_mm, sync_endline_element_y, sync_mirrored_right_lines,
     DocumentGeometry, SegmentSpan,
 };
@@ -967,6 +967,12 @@ impl CadCanvasState {
                 paint_concave_polygon_fill(&painter, &poly, studio::PRIMARY_FILL);
             }
 
+            let (left_errs, right_errs) = doc
+                .elements
+                .get(ei)
+                .map(|el| evaluate_row_errors(el, eg))
+                .unwrap_or_default();
+
             let (ref l_pts, ref r_pts) = projected_elems[ei];
             let sides: [(LineSide, &[SegmentSpan], &[Vec<Pos2>]); 2] = [
                 (LineSide::Left, &eg.left_segments, l_pts),
@@ -974,11 +980,19 @@ impl CadCanvasState {
             ];
 
             for (side, segs, pts_list) in sides {
+                let side_errs = match side {
+                    LineSide::Left => &left_errs,
+                    LineSide::Right => &right_errs,
+                };
                 for (seg, screen_pts) in segs.iter().zip(pts_list.iter()) {
                     if screen_pts.len() < 2 {
                         continue;
                     }
 
+                    let has_err = side_errs
+                        .get(seg.line_index)
+                        .and_then(|o| o.as_ref())
+                        .is_some();
                     let is_selected = ei == active_elem
                         && (side == active_side || (eg.mirrored && active_side == LineSide::Left))
                         && state.selected_rows.contains(&seg.line_index);
@@ -987,7 +1001,9 @@ impl CadCanvasState {
                         .map(|t| t.elem_idx == ei && t.side == side && t.line_idx == seg.line_index)
                         .unwrap_or(false);
 
-                    let (stroke_col, stroke_w) = if is_selected {
+                    let (stroke_col, stroke_w) = if has_err {
+                        (colors::STATUS_ERR_RED, if is_selected { 3.2_f32 } else { 2.6_f32 })
+                    } else if is_selected {
                         (studio::SELECTED_BLUE, 3.0_f32)
                     } else if is_hovered {
                         (studio::HOVER_RED, 2.5_f32)

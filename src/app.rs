@@ -51,8 +51,8 @@ use crate::ui::theme::{
 use crate::ui::top_panel::{show_settings_popover, show_summary_strip};
 use crate::ui::{
     show_modal_backdrop, show_studio_modal_window, AppAction, CurveEditorRequest,
-    FormatConvertRequest, LinePropsRequest, PendingDirtyAction, PointMultiplyRequest, TableMode,
-    UiState,
+    FormatConvertRequest, LinePropsRequest, PendingDirtyAction, PointMultiplyRequest, SignMode,
+    TableMode, UiState,
 };
 
 /// Automated OpenGL screenshot capture sequence gated by `KALIPEDITOR_CAPTURE_DIR` env var.
@@ -136,6 +136,11 @@ impl KalipEditorApp {
         state.recent_files = load_mru_files();
         state.show_dimensions = settings.show_dimensions;
         state.show_detail_columns = settings.show_detail_columns;
+        state.sign_mode = if settings.sign_mode_knitting {
+            SignMode::Knitting
+        } else {
+            SignMode::Cartesian
+        };
         state.always_on_top = settings.always_on_top;
         state.preset_is_user = settings.default_template_is_user;
         state.selected_preset_idx = settings.default_template_index;
@@ -973,7 +978,11 @@ impl KalipEditorApp {
                                 LineFunction::None
                             };
                             line.rows = 0;
-                            line.stitches = if side == LineSide::Left { -100 } else { 100 };
+                            line.stitches = if has_base {
+                                if side == LineSide::Left { -100 } else { 100 }
+                            } else {
+                                0
+                            };
                             recalc_line_from_stitches_and_rows(line, &hdr);
                         }
                         self.sync_current_if_mirrored();
@@ -1468,6 +1477,8 @@ impl KalipEditorApp {
                 AppAction::SaveUserSettings => {
                     self.state.user_settings.show_dimensions = self.state.show_dimensions;
                     self.state.user_settings.show_detail_columns = self.state.show_detail_columns;
+                    self.state.user_settings.sign_mode_knitting =
+                        self.state.sign_mode == SignMode::Knitting;
                     self.state.user_settings.default_template_is_user = self.state.preset_is_user;
                     self.state.user_settings.default_template_index = self.state.selected_preset_idx;
                     if let Err(e) = self.state.user_settings.save() {
@@ -1555,6 +1566,11 @@ impl KalipEditorApp {
                             Ok((loaded, tpl_imported)) => {
                                 self.state.show_dimensions = loaded.show_dimensions;
                                 self.state.show_detail_columns = loaded.show_detail_columns;
+                                self.state.sign_mode = if loaded.sign_mode_knitting {
+                                    SignMode::Knitting
+                                } else {
+                                    SignMode::Cartesian
+                                };
                                 self.state.preset_is_user = loaded.default_template_is_user;
                                 self.state.selected_preset_idx = loaded.default_template_index;
                                 self.state.user_settings = loaded.clone();
@@ -3009,12 +3025,15 @@ impl eframe::App for KalipEditorApp {
         }
 
         // Auto-persist view preferences if changed from toolbar, menu, or CAD HUD (never in capture mode)
+        let cur_sign_knitting = self.state.sign_mode == SignMode::Knitting;
         if self.capture.is_none()
             && (self.state.show_dimensions != self.state.user_settings.show_dimensions
-                || self.state.show_detail_columns != self.state.user_settings.show_detail_columns)
+                || self.state.show_detail_columns != self.state.user_settings.show_detail_columns
+                || cur_sign_knitting != self.state.user_settings.sign_mode_knitting)
         {
             self.state.user_settings.show_dimensions = self.state.show_dimensions;
             self.state.user_settings.show_detail_columns = self.state.show_detail_columns;
+            self.state.user_settings.sign_mode_knitting = cur_sign_knitting;
             let _ = self.state.user_settings.save();
         }
 

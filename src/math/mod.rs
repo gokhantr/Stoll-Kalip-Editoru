@@ -14,10 +14,10 @@ pub use curves::{
 };
 pub use geometry::{
     compute_range_summary, element_distance_from_top, evaluate_document_geometry,
-    set_element_distance_from_bottom, set_element_distance_from_top, snapshot_endline_distances,
-    sync_all_endline_elements, sync_endline_element_y, validate_document, DocumentGeometry,
-    ElementGeometry, RangeSummary, SegmentSpan, ValidationIssue, ValidationReport,
-    ValidationSeverity, Vec2,
+    evaluate_row_errors, set_element_distance_from_bottom, set_element_distance_from_top,
+    snapshot_endline_distances, sync_all_endline_elements, sync_endline_element_y,
+    validate_document, DocumentGeometry, ElementGeometry, RangeSummary, SegmentSpan,
+    ValidationIssue, ValidationReport, ValidationSeverity, Vec2,
 };
 pub use operations::{
     add_element, append_line, apply_directives_to_lines, apply_guidelines,
