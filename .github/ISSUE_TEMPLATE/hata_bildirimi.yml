@@ -1,0 +1,58 @@
+name: Hata Bildirimi (Bug Report)
+description: Karşılaştığınız bir hatayı, örnek .shp/.shv (.zip) dosyasını ve ekran görüntüsünü paylaşın.
+title: "[Hata]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hatayı hızlıca inceleyip çözebilmemiz için aşağıdaki bilgileri mümkün olduğunca eksiksiz doldurun.
+
+  - type: input
+    id: version
+    attributes:
+      label: Editör Sürümü
+      description: Pencere başlığında yazan sürüm numarası (ör. v1.0.6).
+      placeholder: v1.0.6
+    validations:
+      required: true
+
+  - type: dropdown
+    id: launch_mode
+    attributes:
+      label: Nasıl Açtınız?
+      options:
+        - M1plus içinden (K tuşu / Varsayılan Editör)
+        - Tek başına (.exe dosyasına çift tıklayarak)
+        - Diğer
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Sorun Nedir ve Nasıl Tekrarlanır?
+      description: Hangi işlemi yaparken ne oldu? Beklediğiniz davranış neydi?
+      placeholder: |
+        Örn:
+        1. ... kalıbını açtım
+        2. Yaka elemanı ekleyip ... değerini girdim
+        3. Kaydedince M1plus açmadı / ekranda ... oldu
+    validations:
+      required: true
+
+  - type: textarea
+    id: shp_zip
+    attributes:
+      label: Örnek Kalıp Dosyası (.zip)
+      description: |
+        GitHub güvenlik nedeniyle doğrudan `.shp` / `.shv` uzantısını kabul etmez.
+        Dosyaya sağ tıklayın → **Sıkıştırılmış (zip) klasöre gönder** (veya WinRAR/7-Zip ile `.zip` yapın) ve oluşan `.zip` dosyasını bu kutuya sürükleyip bırakın.
+      placeholder: ".zip dosyasını buraya sürükleyip bırakın (isteğe bağlı ama çok yardımcı olur)..."
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Ekran Görüntüsü
+      description: Ekran görüntüsü aldıysanız `Ctrl+V` ile doğrudan bu kutuya yapıştırabilir veya sürükleyip bırakabilirsiniz.
+      placeholder: "Ekran görüntüsünü Ctrl+V ile buraya yapıştırın..."

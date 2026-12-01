@@ -1,0 +1,20 @@
+name: Özellik Önerisi (Feature Request)
+description: Yeni bir özellik veya mevcut bir işleyiş için iyileştirme önerin.
+title: "[Öneri]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Ne İstersiniz?
+      description: Eklenmesini veya geliştirilmesini istediğiniz özelliği kısaca anlatın.
+      placeholder: "Örn: ... penceresinde şu kısayol veya hesaplama eklense çok işimize yarar."
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Örnek / Ekran Görüntüsü (İsteğe Bağlı)
+      description: Varsa Stoll M1plus'taki karşılığını veya örnek bir ekran görüntüsünü `Ctrl+V` ile yapıştırabilirsiniz.
+      placeholder: "Varsa görsel veya ek açıklama..."
