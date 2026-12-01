@@ -629,6 +629,136 @@ pub fn compute_range_summary(
     })
 }
 
+/// Evaluate per-row geometric errors for `el` using its evaluated `ElementGeometry`.
+/// Returns `(left_errors, right_errors)` indexed by `line_index`.
+/// Checks only:
+/// 1) Negative height (`rows < 0` or `height_mm < 0`),
+/// 2) Crossing the symmetry centerline (`X > axis_x` on left or `X < axis_x` on right when mirrored),
+/// 3) Left/Right edge crossover (`left_x > right_x` at the same Y when unmirrored).
+pub fn evaluate_row_errors(
+    el: &ShapeElement,
+    eg: &ElementGeometry,
+) -> (Vec<Option<String>>, Vec<Option<String>>) {
+    let mut left_errs: Vec<Option<String>> = vec![None; el.left_lines.len()];
+    let mut right_errs: Vec<Option<String>> = vec![None; el.right_lines.len()];
+
+    let set_err = |slot: &mut Option<String>, msg: &str| {
+        if slot.is_none() {
+            *slot = Some(msg.to_string());
+        }
+    };
+
+    // 1. Negative height check
+    for (i, line) in el.left_lines.iter().enumerate() {
+        if line.rows < 0 || line.height_mm < -1e-4 {
+            set_err(&mut left_errs[i], "Negatif boy değeri (Sıra < 0).");
+        }
+    }
+    for (i, line) in el.right_lines.iter().enumerate() {
+        if line.rows < 0 || line.height_mm < -1e-4 {
+            set_err(&mut right_errs[i], "Negatif boy değeri (Sıra < 0).");
+        }
+    }
+
+    // 2. Centerline crossing check (mirrored elements)
+    const TOL_MM: f64 = 0.05;
+    if el.mirrored {
+        let axis_x = eg.origin_mm.x;
+        for seg in &eg.left_segments {
+            if seg.line_index < left_errs.len()
+                && seg.polyline_mm.iter().any(|p| p.x > axis_x + TOL_MM)
+            {
+                set_err(
+                    &mut left_errs[seg.line_index],
+                    "Orta ekseni geçti (Sol kenar sağ alana taştı).",
+                );
+            }
+        }
+        if el.right_lines.is_empty() {
+            right_errs = left_errs.clone();
+        } else {
+            for seg in &eg.right_segments {
+                if seg.line_index < right_errs.len()
+                    && seg.polyline_mm.iter().any(|p| p.x < axis_x - TOL_MM)
+                {
+                    set_err(
+                        &mut right_errs[seg.line_index],
+                        "Orta ekseni geçti (Sağ kenar sol alana taştı).",
+                    );
+                }
+            }
+        }
+        return (left_errs, right_errs);
+    }
+
+    // 3. Left-Right crossover check (unmirrored elements)
+    if !eg.left_segments.is_empty() && !eg.right_segments.is_empty() {
+        let x_bounds_at_y = |segs: &[SegmentSpan], y: f64| -> Option<(f64, f64)> {
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            for s in segs {
+                for w in s.polyline_mm.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let y0 = a.y.min(b.y);
+                    let y1 = a.y.max(b.y);
+                    if y >= y0 - 1e-4 && y <= y1 + 1e-4 {
+                        let dy = b.y - a.y;
+                        if dy.abs() < 1e-6 {
+                            min_x = min_x.min(a.x.min(b.x));
+                            max_x = max_x.max(a.x.max(b.x));
+                        } else {
+                            let t = ((y - a.y) / dy).clamp(0.0, 1.0);
+                            let x = a.x + t * (b.x - a.x);
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                        }
+                    }
+                }
+            }
+            if min_x.is_finite() {
+                Some((min_x, max_x))
+            } else {
+                None
+            }
+        };
+
+        for seg in &eg.left_segments {
+            if seg.line_index >= left_errs.len() {
+                continue;
+            }
+            let crosses = seg.polyline_mm.iter().any(|p| {
+                x_bounds_at_y(&eg.right_segments, p.y)
+                    .map(|(r_min, _)| p.x > r_min + TOL_MM)
+                    .unwrap_or(false)
+            });
+            if crosses {
+                set_err(
+                    &mut left_errs[seg.line_index],
+                    "Sol kenar sağ kenar ile çakıştı.",
+                );
+            }
+        }
+        for seg in &eg.right_segments {
+            if seg.line_index >= right_errs.len() {
+                continue;
+            }
+            let crosses = seg.polyline_mm.iter().any(|p| {
+                x_bounds_at_y(&eg.left_segments, p.y)
+                    .map(|(_, l_max)| p.x < l_max - TOL_MM)
+                    .unwrap_or(false)
+            });
+            if crosses {
+                set_err(
+                    &mut right_errs[seg.line_index],
+                    "Sağ kenar sol kenar ile çakıştı.",
+                );
+            }
+        }
+    }
+
+    (left_errs, right_errs)
+}
+
 /// Compute `dist_from_top` (for `AbstandYBezugslinie == 2`, `Bitiş çizgisi`) in rows and mm.
 pub fn element_distance_from_top(doc: &FormDocument, elem_idx: usize) -> (f64, f64) {
     let basic_h_rows: i32 = doc

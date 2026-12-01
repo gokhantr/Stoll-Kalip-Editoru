@@ -18,6 +18,7 @@ pub struct UserSettings {
     pub splitter_width: Option<f32>,
     pub show_dimensions: bool,
     pub show_detail_columns: bool,
+    pub sign_mode_knitting: bool,
     pub custom_stoll_defaultform_path: Option<PathBuf>,
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
@@ -46,6 +47,7 @@ impl Default for UserSettings {
             splitter_width: None,
             show_dimensions: true,
             show_detail_columns: false,
+            sign_mode_knitting: false,
             custom_stoll_defaultform_path: None,
             window_x: None,
             window_y: None,
@@ -139,6 +141,7 @@ impl UserSettings {
              DefaultEvenCourses={}\r\n\
              show_dimensions={}\r\n\
              show_detail_columns={}\r\n\
+             sign_mode_knitting={}\r\n\
              custom_stoll_defaultform_path={}\r\n",
             self.default_density_x_per_cm,
             self.default_density_y_per_cm,
@@ -149,6 +152,7 @@ impl UserSettings {
             self.default_even_courses,
             self.show_dimensions,
             self.show_detail_columns,
+            self.sign_mode_knitting,
             custom_path,
         );
         if let Some(sw) = self.splitter_width {
@@ -280,6 +284,11 @@ impl UserSettings {
                 "show_detail_columns" => {
                     if let Some(b) = parse_bool(v) {
                         s.show_detail_columns = b;
+                    }
+                }
+                "sign_mode_knitting" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.sign_mode_knitting = b;
                     }
                 }
                 "custom_stoll_defaultform_path" => {

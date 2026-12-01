@@ -898,6 +898,7 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
         splitter_width: Some(540.0),
         show_dimensions: false,
         show_detail_columns: true,
+        sign_mode_knitting: true,
         custom_stoll_defaultform_path: Some(Path::new(r"D:\Stoll\M1plus\8.0.010\ConfigData\defaultform.shp").to_path_buf()),
         window_x: Some(-1800),
         window_y: Some(120),
