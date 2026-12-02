@@ -993,12 +993,16 @@ fn write_fade_out(out: &mut String, f: &FadeOutProps) {
 fn write_narrowing(out: &mut String, n: &NarrowingProps) {
     out.push_str("[Mindern]");
     out.push_str(CRLF);
+    let sofort_str = |nr: &NarrowingProps| -> String {
+        if nr.execute_delayed {
+            "2".to_string()
+        } else {
+            fmt_bool_preserving(&nr.raw, "SofortAusfuehren", nr.execute_immediately, false)
+        }
+    };
     let defaults: Vec<(&str, Option<String>)> = vec![
         ("FuerAlleStrickarten", Some(n.for_all_structures.to_string())),
-        (
-            "SofortAusfuehren",
-            Some(format_01(n.execute_immediately).to_string()),
-        ),
+        ("SofortAusfuehren", Some(sofort_str(n))),
         ("AnzahlMaschen", Some(n.stitch_count.to_string())),
         (
             "ModulFarbeVerwenden",
@@ -1017,8 +1021,9 @@ fn write_narrowing(out: &mut String, n: &NarrowingProps) {
             ),
             (
                 "SofortAusfuehren",
-                (n.execute_immediately != def.execute_immediately)
-                    .then(|| format_01(n.execute_immediately).to_string()),
+                (n.execute_immediately != def.execute_immediately
+                    || n.execute_delayed != def.execute_delayed)
+                    .then(|| sofort_str(n)),
             ),
             (
                 "AnzahlMaschen",
@@ -1036,7 +1041,7 @@ fn write_narrowing(out: &mut String, n: &NarrowingProps) {
         &n.raw,
         |key, _| match key {
             "FuerAlleStrickarten" => Some(n.for_all_structures.to_string()),
-            "SofortAusfuehren" => Some(fmt_bool_preserving(&n.raw, key, n.execute_immediately, false)),
+            "SofortAusfuehren" => Some(sofort_str(n)),
             "AnzahlMaschen" => Some(n.stitch_count.to_string()),
             "ModulFarbeVerwenden" => Some(fmt_bool_preserving(&n.raw, key, n.use_module_color, true)),
             _ => None,
@@ -1365,6 +1370,7 @@ fn write_connect_point(out: &mut String, cp: &ConnectPoint) {
         &cp.raw,
         defaults,
         vec![
+            ("ConnectId", Some(cp.connect_id.to_string())),
             ("ConnectType", cp.connect_type.map(|v| v.to_string())),
             (
                 "Direction",

@@ -15,7 +15,7 @@ use stoll_kalip_editoru::math::{
 };
 use stoll_kalip_editoru::model::{
     ConnectPoint, FormDocument, KanteChildSlot, LineFunction, LineSegment, LineSide,
-    ModuleAssignment, NarrowingProps, PointEntry, PointKind, PointOffset, ShapeCutType, UndoStack,
+    ModuleAssignment, PointEntry, PointKind, PointOffset, ShapeCutType, UndoStack,
 };
 
 use crate::ui::icons::{paint_icon, IconKind};
@@ -217,19 +217,26 @@ impl LinePropsDialogState {
                     };
                 }
                 self.selected_struct = [0; 6];
-                self.reglan_delayed = line
-                    .narrowing
-                    .as_ref()
-                    .and_then(|n| n.raw.get_raw("VerzoegertAusfuehren"))
-                    .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "ja" | "true"))
-                    .unwrap_or(false);
-                self.reglan_multistage = line.narrowing.as_ref().is_some_and(|n| {
-                    n.modules.iter().any(|m| {
-                        m.fair_isle_status != 0 || catalog.is_narrowing_multistage_guid(&m.id)
-                    })
+                self.reglan_delayed = line.narrowing.as_ref().is_some_and(|n| {
+                    n.execute_delayed
+                        || n.raw
+                            .get_raw("VerzoegertAusfuehren")
+                            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "ja" | "true"))
                 });
+                self.reglan_multistage = line.function == LineFunction::NarrowingMulti
+                    || line.narrowing.as_ref().is_some_and(|n| {
+                        n.modules.iter().any(|m| {
+                            m.fair_isle_status != 0 || catalog.is_narrowing_multistage_guid(&m.id)
+                        })
+                    });
                 self.show_all_models = false;
-                self.kw_sleeve_no_width = false;
+                self.kw_sleeve_no_width = doc.header.cut_type == ShapeCutType::KwSleeves.to_id()
+                    && line.narrowing.as_ref().is_some_and(|n| {
+                        let fa = is_for_all_structures(n.for_all_structures);
+                        let sid = if fa { n.for_all_structures as i32 } else { 0 };
+                        let m = get_or_default_module(&n.modules, sid, fa);
+                        m.width == 0 && !m.id.is_empty() && !m.id.eq_ignore_ascii_case(ZERO_GUID)
+                    });
 
                 let cur_bo_guid = line
                     .binding_off
@@ -360,6 +367,7 @@ impl LinePropsDialogState {
                                 catalog,
                                 &doc_ext_modules,
                                 is_kw,
+                                doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                                 elem_art_id,
                                 is_base_line,
                                 &mut do_apply,
@@ -418,6 +426,7 @@ impl LinePropsDialogState {
                                 catalog,
                                 &doc_ext_modules,
                                 is_kw,
+                                doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                                 elem_art_id,
                                 is_base_line,
                                 &mut do_apply,
@@ -478,6 +487,7 @@ impl LinePropsDialogState {
                         catalog,
                         &doc_ext_modules,
                         is_kw,
+                        doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                         elem_art_id,
                         is_base_line,
                         &mut do_apply,
@@ -559,6 +569,7 @@ impl LinePropsDialogState {
         catalog: &StollCatalog,
         doc_ext_modules: &[(String, String)],
         is_kw: bool,
+        is_kw_sleeve: bool,
         elem_art_id: i32,
         is_base_line: bool,
         do_apply: &mut bool,
@@ -595,8 +606,7 @@ impl LinePropsDialogState {
                                         ctx,
                                         catalog,
                                         doc_ext_modules,
-                                        is_kw,
-                                        elem_art_id,
+                                        is_kw_sleeve,
                                     ),
                                     2 => self.show_tab_artirma(ui, ctx, catalog, doc_ext_modules),
                                     3 => self.show_tab_remayozleme(ui, ctx, catalog, doc_ext_modules),
@@ -986,39 +996,49 @@ impl LinePropsDialogState {
                 });
             });
 
-            // Optional `İkinci ayar (NPS)` group (`15655..15658`)
-            if self.working.second_stitch_length
-                || self.working.ml_npz_front != 0
-                || self.working.ml_npz_back != 0
-            {
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(235.0);
-                    win32_group_box_on(ui, "İkinci ayar (NPS)", TAB_PANE_BG, |ui| {
-                        ui.add_enabled_ui(self.working.second_stitch_length, |ui| {
-                            egui::Grid::new("lp_genel_nps_grid")
-                                .num_columns(2)
-                                .spacing(vec2(8.0, 6.0))
-                                .show(ui, |ui| {
-                                    ui.label("Ön:");
-                                    np_tenths_edit(
-                                        ui,
-                                        "lp_npz_front_val",
-                                        &mut self.working.ml_npz_front,
-                                    );
-                                    ui.end_row();
-                                    ui.label("Arka:");
-                                    np_tenths_edit(
-                                        ui,
-                                        "lp_npz_back_val",
-                                        &mut self.working.ml_npz_back,
-                                    );
-                                    ui.end_row();
-                                });
-                        });
+            // Optional `İkinci ayar (NPS)` group (`DIALOG 4266`: `15655` / `15656` radios + `Ön` / `Arka`)
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(235.0);
+                win32_group_box_on(ui, "İkinci ayar (NPS)", TAB_PANE_BG, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .radio(!self.working.second_stitch_length, "İlmek uzunluğu")
+                            .clicked()
+                        {
+                            self.working.second_stitch_length = false;
+                        }
+                        if ui
+                            .radio(self.working.second_stitch_length, "İkinci ayar (NPS)")
+                            .clicked()
+                        {
+                            self.working.second_stitch_length = true;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(self.working.second_stitch_length, |ui| {
+                        egui::Grid::new("lp_genel_nps_grid")
+                            .num_columns(2)
+                            .spacing(vec2(8.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.label("Ön:");
+                                np_tenths_edit(
+                                    ui,
+                                    "lp_npz_front_val",
+                                    &mut self.working.ml_npz_front,
+                                );
+                                ui.end_row();
+                                ui.label("Arka:");
+                                np_tenths_edit(
+                                    ui,
+                                    "lp_npz_back_val",
+                                    &mut self.working.ml_npz_back,
+                                );
+                                ui.end_row();
+                            });
                     });
                 });
-            }
+            });
         });
 
         ui.add_space(16.0);
@@ -1033,12 +1053,6 @@ impl LinePropsDialogState {
                     self.working.change_attrib = if dont_knit { 1 } else { 0 };
                 }
             });
-            ui.add_space(48.0);
-            win32_checkbox(
-                ui,
-                &mut self.working.second_stitch_length,
-                "İkinci ayar (NPS)",
-            );
         });
     }
 
@@ -1049,8 +1063,7 @@ impl LinePropsDialogState {
         ctx: &egui::Context,
         catalog: &StollCatalog,
         choices: &[(String, String)],
-        is_kw: bool,
-        elem_art_id: i32,
+        is_kw_sleeve: bool,
     ) {
         let mut props = self.working.narrowing.clone().unwrap_or_default();
         let before_props = props.clone();
@@ -1090,14 +1103,13 @@ impl LinePropsDialogState {
 
         // Top row (hidden in `çok kademeli` mode per Stoll 0x10070590)
         if !is_multi {
-            let is_kw_sleeve = is_kw && elem_art_id == 3;
             let width_enabled = !(is_kw_sleeve && self.kw_sleeve_no_width);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(width_enabled, |ui| {
                     ui.label("Genişlik:");
                     ui.add_space(6.0);
                     if win32_int_edit(ui, "lp_reglan_width", &mut width, 40.0, 0..=999) {
-                        let m = get_or_insert_module(&mut props.modules, struct_id);
+                        let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
                         m.width = width;
                         width_changed = true;
                     }
@@ -1105,9 +1117,9 @@ impl LinePropsDialogState {
                 ui.add_space(16.0);
                 ui.label("Basamaktan sonra Remayözleme:");
                 if win32_int_edit(ui, "lp_reglan_bo_limit", &mut bo_limit, 40.0, 0..=999) {
-                    let m = get_or_insert_module(&mut props.modules, struct_id);
+                    let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
                     m.bind_off_limit = bo_limit;
-                    self.working.with_bind_off = Some(if bo_limit > 0 { 1 } else { 0 });
+                    self.working.with_bind_off = Some(if bo_limit > 0 && bo_limit < 999 { 1 } else { 0 });
                 }
                 ui.add_space(6.0);
                 if win32_button(ui, "Remayözleme >>", vec2(96.0, 21.0), true).clicked() {
@@ -1163,12 +1175,19 @@ impl LinePropsDialogState {
                                 delayed_flag = false;
                             }
                         }
-                        if is_kw && elem_art_id == 3 {
-                            win32_checkbox(
+                        if is_kw_sleeve {
+                            if win32_checkbox(
                                 ui,
                                 &mut self.kw_sleeve_no_width,
                                 "Kol reglan genişliği yok",
-                            );
+                            )
+                            .changed()
+                                && self.kw_sleeve_no_width
+                            {
+                                width = 0;
+                                get_or_insert_module(&mut props.modules, struct_id, for_all).width = 0;
+                                width_changed = true;
+                            }
                         }
                         ui.add_space(3.0);
                         ui.separator();
@@ -1217,11 +1236,20 @@ impl LinePropsDialogState {
             );
         });
         self.reglan_delayed = delayed_flag;
+        props.execute_delayed = delayed_flag;
         if delayed_toggled {
-            set_narrowing_delayed_raw(&mut props, delayed_flag);
+            props.raw.raw_entries.retain(|(k, _)| k != "VerzoegertAusfuehren");
         }
         self.reglan_multistage = is_multi;
         let multi_toggled = is_multi != prev_multi;
+        if multi_toggled {
+            if is_multi {
+                self.working.function = LineFunction::NarrowingMulti;
+                self.working.user_set_function = true;
+            } else if self.working.function == LineFunction::NarrowingMulti {
+                self.working.function = LineFunction::Narrowing;
+            }
+        }
 
         ui.add_space(4.0);
 
@@ -1367,7 +1395,7 @@ impl LinePropsDialogState {
             || guid_changed
             || ((for_all_flag || is_multi) && !props.modules.iter().any(|m| m.module_art_id == final_id))
         {
-            let m = get_or_insert_module(&mut props.modules, final_id);
+            let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if m.width == 0 && width > 0 {
                 m.width = width;
             }
@@ -1429,7 +1457,7 @@ impl LinePropsDialogState {
             ui.label("Genişlik:");
             ui.add_space(12.0);
             if win32_int_edit(ui, "lp_artirma_width", &mut width, 42.0, 0..=999) {
-                get_or_insert_module(&mut props.modules, active_id).width = width;
+                get_or_insert_module(&mut props.modules, active_id, for_all_flag).width = width;
                 width_changed = true;
             }
         });
@@ -1518,7 +1546,7 @@ impl LinePropsDialogState {
             || guid_changed
             || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
         {
-            let m = get_or_insert_module(&mut props.modules, final_id);
+            let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if m.width == 0 && width > 0 {
                 m.width = width;
             }
@@ -1592,7 +1620,7 @@ impl LinePropsDialogState {
         });
 
         // If the user switched structure (and didn't manually toggle Remayözleme-tipi),
-        // re-infer Modül vs RA for the newly selected structure's assigned module.
+        // re-infer Modül vs RA for the newly selected structure's assigned module (resetting to Modül if empty).
         if cur_struct != prev_struct && bo_type == prev_bo_type {
             let next_guid = get_or_default_module(&props.modules, cur_struct as i32, for_all_flag).id;
             if !next_guid.is_empty() && !next_guid.eq_ignore_ascii_case(ZERO_GUID) {
@@ -1601,6 +1629,8 @@ impl LinePropsDialogState {
                     .find(|(g, _)| g.eq_ignore_ascii_case(&next_guid))
                     .map(|(_, n)| n.as_str());
                 bo_type = catalog.bind_off_type_for_guid_with_name(&next_guid, ext_name);
+            } else {
+                bo_type = 0;
             }
         }
         self.bind_off_type_idx = bo_type;
@@ -1610,7 +1640,7 @@ impl LinePropsDialogState {
         if guid_changed
             || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
         {
-            let m = get_or_insert_module(&mut props.modules, final_id);
+            let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if guid_changed {
                 m.id = cur_guid;
             }
@@ -1642,6 +1672,18 @@ impl LinePropsDialogState {
         let active_id = cur_struct as i32;
         let active_mod = get_or_default_module(&props.modules, active_id, for_all_flag);
         let mut width = active_mod.width;
+        if width == 0 {
+            if let Some(step_w) = self
+                .working
+                .curve
+                .as_ref()
+                .and_then(|c| c.steps.first())
+                .map(|s| s.fade_out_width)
+                .filter(|&w| w > 0)
+            {
+                width = step_w;
+            }
+        }
         let mut cur_guid = active_mod.id.clone();
         let mut width_changed = false;
         let has_valid_module = !cur_guid.is_empty() && !cur_guid.eq_ignore_ascii_case(ZERO_GUID);
@@ -1652,7 +1694,7 @@ impl LinePropsDialogState {
                 ui.label("Kenar düzeltme eni:");
                 ui.add_space(12.0);
                 if win32_int_edit(ui, "lp_kenar_width", &mut width, 42.0, 0..=999) {
-                    get_or_insert_module(&mut props.modules, active_id).width = width;
+                    get_or_insert_module(&mut props.modules, active_id, for_all_flag).width = width;
                     width_changed = true;
                 }
             });
@@ -1727,7 +1769,7 @@ impl LinePropsDialogState {
         if guid_changed
             || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
         {
-            let m = get_or_insert_module(&mut props.modules, final_id);
+            let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if guid_changed {
                 m.id = cur_guid;
             }
@@ -1757,7 +1799,14 @@ impl LinePropsDialogState {
             .map(|i| self.working.points[i].clone())
             .unwrap_or_else(|| PointEntry {
                 index: slot_i32,
+                punkt_art_tag_id: if point_slot == 1 {
+                    PointKind::TopLeftNeck.to_id()
+                } else {
+                    PointKind::Normal.to_id()
+                },
                 for_all_structures: ALL_STRUCTURES_NONE,
+                mark_ke_alignment: None,
+                number_of_marks: None,
                 ..PointEntry::default()
             });
         let before_copy = pt_copy.clone();
@@ -1900,7 +1949,7 @@ impl LinePropsDialogState {
         if guid_changed
             || (for_all_flag && !pt_copy.modules.iter().any(|m| m.module_art_id == final_id))
         {
-            let m = get_or_insert_module(&mut pt_copy.modules, final_id);
+            let m = get_or_insert_module(&mut pt_copy.modules, final_id, for_all_flag);
             if guid_changed {
                 m.id = cur_guid;
             }
@@ -2484,6 +2533,14 @@ impl LinePropsDialogState {
                     Stroke::new(1.0_f32, colors::BORDER_MID),
                     StrokeKind::Inside,
                 );
+                if !cur_guid.is_empty() && !cur_guid.eq_ignore_ascii_case(ZERO_GUID) {
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(&selected_label)
+                            .font(regular_font(9.5))
+                            .color(colors::TEXT_SECONDARY),
+                    );
+                }
 
                 // Optional `Ofset` group on Başlama / Bitiş tabs (`222119.png`, `222125.png`)
                 if let Some(ref mut oxy) = offset_xy {
@@ -2638,32 +2695,6 @@ fn collect_category_module_choices(
     list
 }
 
-fn set_narrowing_delayed_raw(props: &mut NarrowingProps, delayed: bool) {
-    // Ensure standard keys are present before adding a raw key so serializer.rs still emits all defaults
-    if props.raw.raw_entries.is_empty() && delayed {
-        props.raw.set_raw(
-            "FuerAlleStrickarten",
-            props.for_all_structures.to_string(),
-        );
-        props.raw.set_raw(
-            "SofortAusfuehren",
-            if props.execute_immediately { "1" } else { "0" }.to_string(),
-        );
-        props
-            .raw
-            .set_raw("AnzahlMaschen", props.stitch_count.to_string());
-        props.raw.set_raw(
-            "ModulFarbeVerwenden",
-            if props.use_module_color { "ja" } else { "nein" }.to_string(),
-        );
-    }
-    if delayed {
-        props.raw.set_raw("VerzoegertAusfuehren", "1".to_string());
-    } else if props.raw.get_raw("VerzoegertAusfuehren").is_some() {
-        props.raw.set_raw("VerzoegertAusfuehren", "0".to_string());
-    }
-}
-
 fn get_or_default_module(
     list: &[ModuleAssignment],
     struct_id: i32,
@@ -2688,23 +2719,29 @@ fn get_or_default_module(
     })
 }
 
-fn get_or_insert_module(list: &mut Vec<ModuleAssignment>, struct_id: i32) -> &mut ModuleAssignment {
+fn get_or_insert_module(
+    list: &mut Vec<ModuleAssignment>,
+    struct_id: i32,
+    for_all: bool,
+) -> &mut ModuleAssignment {
     if let Some(pos) = list.iter().position(|m| m.module_art_id == struct_id) {
         return &mut list[pos];
     }
     let mut base = ModuleAssignment::default();
-    if let Some(fallback) = list
-        .iter()
-        .find(|m| m.module_art_id == 0)
-        .or_else(|| list.iter().find(|m| m.module_art_id == -1))
-        .or_else(|| list.first())
-    {
-        if !fallback.id.is_empty() {
-            base.id = fallback.id.clone();
+    if for_all {
+        if let Some(fallback) = list
+            .iter()
+            .find(|m| m.module_art_id == 0)
+            .or_else(|| list.iter().find(|m| m.module_art_id == -1))
+            .or_else(|| list.first())
+        {
+            if !fallback.id.is_empty() {
+                base.id = fallback.id.clone();
+            }
+            base.width = fallback.width;
+            base.bind_off_limit = fallback.bind_off_limit;
+            base.narrowing_position = fallback.narrowing_position;
         }
-        base.width = fallback.width;
-        base.bind_off_limit = fallback.bind_off_limit;
-        base.narrowing_position = fallback.narrowing_position;
     }
     base.module_art_id = struct_id;
     base.raw.original_header = Some(format!("[ModuleArt] = {struct_id}"));
@@ -3648,6 +3685,7 @@ impl NecklinePropsDialogState {
                                     let m = get_or_insert_module(
                                         &mut self.working_point.modules,
                                         final_id,
+                                        for_all_flag,
                                     );
                                     if guid_changed {
                                         m.id = cur_guid;

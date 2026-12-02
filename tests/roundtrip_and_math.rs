@@ -2495,3 +2495,63 @@ fn test_phase2_audit_math_and_format_fixes() {
     assert_eq!(parsed_csv[0].rest_x, 2);
     assert_eq!(parsed_csv[0].rest_y, 8);
 }
+
+#[test]
+fn test_line_props_stoll_parity_connectid_and_sofort2() {
+    use stoll_kalip_editoru::io::parser::parse_form_text;
+    use stoll_kalip_editoru::model::{ConnectPoint, ConnectionPoints, NarrowingProps};
+
+    // 1. ConnectPoint newly created in Tab 7 (raw_entries empty, direction == true) must still emit ConnectId
+    let mut doc = make_sample_rect_doc();
+    doc.elements[0].left_lines[1].connection_points = Some(ConnectionPoints {
+        points: vec![
+            ConnectPoint {
+                connect_id: 16,
+                connect_type: None,
+                direction: true,
+                raw: Default::default(),
+            },
+            ConnectPoint {
+                connect_id: 8192,
+                connect_type: None,
+                direction: false,
+                raw: Default::default(),
+            },
+        ],
+        raw: Default::default(),
+    });
+    let txt = serialize_form_text(&doc);
+    assert!(txt.contains("ConnectId = 16"), "ConnectId = 16 must be serialized:\n{txt}");
+    assert!(txt.contains("ConnectId = 8192"), "ConnectId = 8192 must be serialized:\n{txt}");
+    let reparsed = parse_form_text(&txt, Default::default()).unwrap();
+    let cps = reparsed.elements[0].left_lines[1]
+        .connection_points
+        .as_ref()
+        .expect("connection_points roundtrip");
+    assert_eq!(cps.points.len(), 2);
+    assert_eq!(cps.points[0].connect_id, 16);
+    assert!(cps.points[0].direction);
+    assert_eq!(cps.points[1].connect_id, 8192);
+    assert!(!cps.points[1].direction);
+
+    // 2. SofortAusfuehren = 2 (delayed mode) must round-trip without inventing VerzoegertAusfuehren
+    let mut doc2 = make_sample_rect_doc();
+    doc2.elements[0].left_lines[1].narrowing = Some(NarrowingProps {
+        execute_delayed: true,
+        execute_immediately: false,
+        ..NarrowingProps::default()
+    });
+    let txt2 = serialize_form_text(&doc2);
+    assert!(txt2.contains("SofortAusfuehren = 2"), "Delayed mode must emit SofortAusfuehren = 2:\n{txt2}");
+    assert!(
+        !txt2.contains("VerzoegertAusfuehren"),
+        "Must not emit non-Stoll VerzoegertAusfuehren key:\n{txt2}"
+    );
+    let reparsed2 = parse_form_text(&txt2, Default::default()).unwrap();
+    let nr = reparsed2.elements[0].left_lines[1]
+        .narrowing
+        .as_ref()
+        .expect("narrowing roundtrip");
+    assert!(nr.execute_delayed);
+    assert!(!nr.execute_immediately);
+}

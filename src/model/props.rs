@@ -153,8 +153,11 @@ impl Default for FadeOutProps {
 pub struct NarrowingProps {
     /// `FuerAlleStrickarten`
     pub for_all_structures: i64,
-    /// `SofortAusfuehren` (0/1 or ja/nein) — Execute immediately
+    /// `SofortAusfuehren` (`1`/`ja` = immediately, `0`/`nein` = normal, `2` = delayed)
     pub execute_immediately: bool,
+    /// `SofortAusfuehren == 2` — Execute delayed ("Reglanı gecikmeli uygula")
+    #[serde(default)]
+    pub execute_delayed: bool,
     /// `AnzahlMaschen` — Multi-step narrowing stitch count (default 1)
     pub stitch_count: i32,
     /// `ModulFarbeVerwenden` (ja/nein)
@@ -168,6 +171,7 @@ impl Default for NarrowingProps {
         Self {
             for_all_structures: 2_147_483_647,
             execute_immediately: false,
+            execute_delayed: false,
             stitch_count: 1,
             use_module_color: false,
             modules: Vec::new(),

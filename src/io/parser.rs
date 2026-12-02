@@ -620,7 +620,16 @@ pub fn parse_form_text(text: &str, ole: OlePreservedStreams) -> Result<FormDocum
                         n.raw.push_raw(key.to_string(), val.to_string());
                         match key {
                             "FuerAlleStrickarten" => n.for_all_structures = val.parse().unwrap_or(0),
-                            "SofortAusfuehren" => n.execute_immediately = parse_stoll_bool(val),
+                            "SofortAusfuehren" => {
+                                let t = val.trim();
+                                if t == "2" {
+                                    n.execute_immediately = false;
+                                    n.execute_delayed = true;
+                                } else {
+                                    n.execute_immediately = parse_stoll_bool(val);
+                                    n.execute_delayed = false;
+                                }
+                            }
                             "AnzahlMaschen" => n.stitch_count = val.parse().unwrap_or(1),
                             "ModulFarbeVerwenden" => n.use_module_color = parse_stoll_bool(val),
                             _ => {}

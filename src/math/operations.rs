@@ -335,6 +335,18 @@ pub fn apply_standard_preset_to_line(target: &mut LineSegment, preset: &LineSegm
     if !preset.points.is_empty() {
         target.points = preset.points.clone();
     }
+    if preset.connection_points.is_some() {
+        target.connection_points = preset.connection_points.clone();
+    }
+    target.ml_np_front = preset.ml_np_front;
+    target.ml_np_back = preset.ml_np_back;
+    target.second_stitch_length = preset.second_stitch_length;
+    target.ml_npz_front = preset.ml_npz_front;
+    target.ml_npz_back = preset.ml_npz_back;
+    target.ml_np_front_index = preset.ml_np_front_index;
+    target.ml_np_back_index = preset.ml_np_back_index;
+    target.ml_width = preset.ml_width;
+    target.change_attrib = preset.change_attrib;
     target.default_used = preset.index;
     if target.comment.is_empty() && !preset.comment.is_empty() {
         target.comment = preset.comment.clone();
