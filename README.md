@@ -24,6 +24,17 @@ Kurulum gerektirmez, harici DLL istemez:
 
 İndirdiğiniz `Stoll_Kalip_Editoru.exe` dosyasını doğrudan çalıştırabilirsiniz.
 
+### Ekran Görüntüleri
+
+**Ana Kalıp Editörü — Canlı Çizim, Ölçüm Cetveli ve Sol/Sağ Çizgi Tabloları**
+![Ana Ekran](docs/screenshots/ana_ekran.jpg)
+
+**Bağımsız Çizgi Editörü — Serbest Kontrol Noktalı Kavis ve Basamak Tablosu**
+![Çizgi Editörü](docs/screenshots/cizgi_editoru.jpg)
+
+**Kalıp Karşılaştırma Modu (Hayalet) — Çoklu Beden ve Satır Fark Analizi**
+![Kalıp Karşılaştırma Modu](docs/screenshots/karsilastirma.jpg)
+
 ### Birlikte Geliştirelim
 
 Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük işlerini ciddi anlamda kolaylaştırmak için düzenli olarak güncellenip yeni özellikler kazanmaya devam edecektir. Özellikle kişisel bir marka adı kullanmadan doğrudan **"Stoll Kalıp Editörü"** adıyla yayınlanmasının sebebi tek amacımızın meslektaşların işini kolaylaştırmak olmasıdır. Projeyi ayrı kopyalara bölüp parçalamak yerine **Issue** ve **Pull Request**'lerle tek çatı altında hep birlikte geliştirmemiz herkes için en yararlısı olacaktır.
@@ -99,6 +110,17 @@ No installation or external DLLs required:
 - **[Download Latest Release — Stoll Kalıp Editörü (GitHub Releases)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)**
 
 Simply download `Stoll_Kalip_Editoru.exe` and run it directly.
+
+### Screenshots
+
+**Main Shape Editor — Live CAD Preview, Measurement Ruler & Left/Right Line Tables**
+![Main Editor](docs/screenshots/ana_ekran.jpg)
+
+**Standalone Curve Editor — Interactive Control Points & Step Table**
+![Curve Editor](docs/screenshots/cizgi_editoru.jpg)
+
+**Ghost Compare Mode — Multi-Size Overlay & Per-Row Grading Diffs**
+![Compare Mode](docs/screenshots/karsilastirma.jpg)
 
 ### Let's Build It Together
 
