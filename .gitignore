@@ -1,4 +1,5 @@
 /target/
+/Stoll_Kalip_Editoru.exe
 **/*.rs.bk
 *.log
 *.tmp

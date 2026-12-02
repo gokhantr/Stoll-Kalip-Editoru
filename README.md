@@ -60,6 +60,15 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 - **Hızlı Değer Girişi:** Üst şeritten canlı `Yönergeler` (`Reglan`, `Artırma`, `Boy`), tüm açılır listelerde fare tekerleği desteği, modül asansöründe seçili modüle otomatik odaklanma ve ortalanmış `+ Satır Ekle | + Bitiş Çizgisi Ekle` çubuğu.
 - **Otomatik Güncelleme Denetimi:** Açılışta arka planda (ve `? -> Hakkında & Güncellemeler` menüsünden manuel olarak) yeni GitHub sürümlerini kontrol eder.
 
+### Sık Sorulanlar (SSS)
+
+- **Windows Defender / SmartScreen uyarısı çıkarsa ne yapmalıyım?**
+  Açık kaynaklı bağımsız bir `.exe` olduğu için Windows ilk çalıştırmada *"Windows kişisel bilgisayarınızı korudu"* uyarısı gösterebilir. **Ek bilgi → Yine de çalıştır** diyerek güvenle açabilirsiniz; tüm kaynak kod bu depoda herkese açıktır ve release dosyaları doğrudan GitHub Actions tarafından derlenir.
+- **Orijinal Stoll editörüne nasıl geri dönerim?**
+  Program içinden **Kalıp Ayarları → Orijinal Stoll Editörüne Dön** butonuna tıklamanız yeterlidir. İlk kurulumda otomatik yedeklenen `vecformeditor_orj.exe` anında geri yüklenir.
+- **Hangi Stoll M1plus sürümlerini destekliyor?**
+  Sürüm bağımsızdır; bilgisayarda kurulu olan tüm M1plus sürümlerini (`7.x`, `8.0.010`, `8.0.022`, `9.x` vb.) dinamik olarak algılar ve M1plus kurulu olmayan bilgisayarlarda da bağımsız çalışır.
+
 ### Kaynaktan Derleme
 
 - **Gereksinimler:** Rust (`stable`, `x86_64-pc-windows-msvc` veya `x86_64-pc-windows-gnullvm`)
@@ -133,6 +142,15 @@ Significant effort has gone into building this tool, and it will continue to rec
 | **Moving & Axis Lock** | Free point movement | Default horizontal/vertical **Axis Lock** (`Shift` for free) + arrow-key nudging `±1` (`Shift: ±10`) in Move mode |
 | **External Data Exchange** | Native formats only | `.dxf` and `.csv` / `.tsv` import & export plus lossless atomic `.shp` / `.shv` support |
 | **M1plus Integration** | Opens only the built-in editor | Version-independent auto-discovery, one-click default editor (`K` key) & 1:1 `defaultform_user.shp` sync |
+
+### Frequently Asked Questions (FAQ)
+
+- **Windows Defender / SmartScreen shows a warning — is it safe?**
+  Because this is an independent open-source `.exe`, Windows may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**; all source code is public here and official binaries are built directly by GitHub Actions.
+- **How do I restore the original Stoll editor?**
+  Open **Kalıp Ayarları (Settings) → Orijinal Stoll Editörüne Dön** to immediately restore the automatically backed-up `vecformeditor_orj.exe`.
+- **Which Stoll M1plus versions are supported?**
+  It is version-independent—dynamically detecting installed M1plus versions (`7.x`, `8.0.010`, `8.0.022`, `9.x`, etc.) and also running completely standalone without M1plus.
 
 ### Build from Source
 
