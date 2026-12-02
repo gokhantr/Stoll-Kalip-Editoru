@@ -14,7 +14,11 @@
 
 Triko desinatörlerinin ve teknik personelinin günlük kalıp hazırlama, reglan/yaka kavisi hesaplama, ölçü revizyonu ve format dönüştürme işlerini hızlandırmak için **Gökhan Yücel** tarafından geliştirilmiştir.
 
-> 🎬 **Tanıtım Videosu:** Programın kurulumunu ve tüm özelliklerini anlatan tanıtım videosu yakında buraya eklenecektir.
+### Tanıtım Videosu
+
+[![Stoll Kalıp Editörü — Tanıtım Videosu](https://img.youtube.com/vi/9A0cwahFotU/maxresdefault.jpg)](https://www.youtube.com/watch?v=9A0cwahFotU)
+
+- 🎬 **[YouTube'da İzle (16:9 Detaylı Tanıtım)](https://www.youtube.com/watch?v=9A0cwahFotU)** · 📱 **[YouTube Shorts (Dikey Özet)](https://youtube.com/shorts/tufg4BkKEpQ)**
 
 ### İndirme ve Kurulum
 
@@ -26,14 +30,17 @@ Kurulum gerektirmez, harici DLL istemez:
 
 ### Ekran Görüntüleri
 
-**Ana Kalıp Editörü — Canlı Çizim, Ölçüm Cetveli ve Sol/Sağ Çizgi Tabloları**
-![Ana Ekran](docs/screenshots/ana_ekran.jpg)
+**Modern Stüdyo Teması — Ana Kalıp Editörü ve Canlı Çizim**
+![Modern Stüdyo Ana Ekran](docs/screenshots/modern-ana-ekran.png)
 
-**Bağımsız Çizgi Editörü — Serbest Kontrol Noktalı Kavis ve Basamak Tablosu**
-![Çizgi Editörü](docs/screenshots/cizgi_editoru.jpg)
+**Klasik Stoll M1plus Teması — Tek Tıkla Alışılmış Stoll Renkleri**
+![Klasik Stoll Ana Ekran](docs/screenshots/klasik-ana-ekran.png)
+
+**Bağımsız Çizgi & Form Editörü — Hazır Kavisler, Serbest Kontrol Noktaları ve Basamak Tablosu**
+![Çizgi ve Form Editörü](docs/screenshots/%C3%A7izgi-form-editoru.png)
 
 **Kalıp Karşılaştırma Modu (Hayalet) — Çoklu Beden ve Satır Fark Analizi**
-![Kalıp Karşılaştırma Modu](docs/screenshots/karsilastirma.jpg)
+![Kalıp Karşılaştırma Modu](docs/screenshots/karsilastirma.png)
 
 ### Birlikte Geliştirelim
 
@@ -101,7 +108,11 @@ Bu proje **[MIT Lisansı](LICENSE)** altında tamamen açık kaynaklıdır.
 
 Created by **Gökhan Yücel** to make flat-knitting designers' and technicians' daily shaping, raglan/neckline curve calculation, grading revision, and format conversion workflows dramatically faster.
 
-> 🎬 **Demo Video:** A walkthrough video covering setup and all key features will be added here soon.
+### Demo Video
+
+[![Stoll Kalıp Editörü — Demo Video](https://img.youtube.com/vi/9A0cwahFotU/maxresdefault.jpg)](https://www.youtube.com/watch?v=9A0cwahFotU)
+
+- 🎬 **[Watch on YouTube (16:9 Full Demo)](https://www.youtube.com/watch?v=9A0cwahFotU)** · 📱 **[YouTube Shorts (Vertical Overview)](https://youtube.com/shorts/tufg4BkKEpQ)**
 
 ### Download & Run
 
@@ -113,14 +124,17 @@ Simply download `Stoll_Kalip_Editoru.exe` and run it directly.
 
 ### Screenshots
 
-**Main Shape Editor — Live CAD Preview, Measurement Ruler & Left/Right Line Tables**
-![Main Editor](docs/screenshots/ana_ekran.jpg)
+**Modern Studio Theme — Main Shape Editor & Live CAD Preview**
+![Modern Studio Main Editor](docs/screenshots/modern-ana-ekran.png)
 
-**Standalone Curve Editor — Interactive Control Points & Step Table**
-![Curve Editor](docs/screenshots/cizgi_editoru.jpg)
+**Classic Stoll M1plus Theme — One-Click Traditional Stoll Colors**
+![Classic Stoll Main Editor](docs/screenshots/klasik-ana-ekran.png)
+
+**Standalone Curve Editor — Preset Curves, Interactive Control Points & Step Table**
+![Curve Editor](docs/screenshots/%C3%A7izgi-form-editoru.png)
 
 **Ghost Compare Mode — Multi-Size Overlay & Per-Row Grading Diffs**
-![Compare Mode](docs/screenshots/karsilastirma.jpg)
+![Compare Mode](docs/screenshots/karsilastirma.png)
 
 ### Let's Build It Together
 
