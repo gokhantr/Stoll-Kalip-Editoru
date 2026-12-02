@@ -13,7 +13,7 @@ use stoll_kalip_editoru::math::{
 use stoll_kalip_editoru::model::{ElementType, FormDocument, LineSegment};
 
 use crate::ui::line_function_grid_label_tr;
-use crate::ui::theme::{bold_font, colors, regular_font, win32_button};
+use crate::ui::theme::{bold_font, card_bg, colors, regular_font, win32_button};
 
 const BORDER_COL: Color32 = Color32::from_rgb(0xE2, 0xE8, 0xF0);
 
@@ -710,7 +710,7 @@ pub fn show_compare_view(
         .resizable(true)
         .frame(
             Frame::NONE
-                .fill(colors::CARD_BG)
+                .fill(card_bg())
                 .inner_margin(Margin::same(10))
                 .stroke(Stroke::new(1.0_f32, BORDER_COL)),
         )
@@ -1456,7 +1456,7 @@ pub fn show_compare_view(
 
     // ── Central Panel: Full-Screen Ghost Overlay CAD Canvas ─────────────
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(Color32::from_rgb(0xF8, 0xFA, 0xFC)))
+        .frame(Frame::NONE.fill(Color32::from_rgb(0xEE, 0xF2, 0xF7)))
         .show(ctx, |ui| {
             let rect = ui.available_rect_before_wrap();
             let resp = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1553,7 +1553,7 @@ pub fn show_compare_view(
                 } else if gx % 2 == 0 {
                     BORDER_COL
                 } else {
-                    Color32::from_rgb(0xF1, 0xF5, 0xF9)
+                    Color32::from_rgb(0xE3, 0xE8, 0xF0)
                 };
                 painter.line_segment(
                     [pos2(sx, rect.top()), pos2(sx, rect.bottom())],
@@ -1571,7 +1571,7 @@ pub fn show_compare_view(
                 } else if gy % 2 == 0 {
                     BORDER_COL
                 } else {
-                    Color32::from_rgb(0xF1, 0xF5, 0xF9)
+                    Color32::from_rgb(0xE3, 0xE8, 0xF0)
                 };
                 painter.line_segment(
                     [pos2(rect.left(), sy), pos2(rect.right(), sy)],

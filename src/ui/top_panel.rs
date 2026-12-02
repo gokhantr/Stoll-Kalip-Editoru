@@ -722,6 +722,38 @@ pub fn show_settings_popover(
                                 if win32_checkbox(ui, &mut state.show_graphics, "Klasik Grafik penceresi").changed() {
                                     actions.push(AppAction::ToggleGraphics);
                                 }
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new("Görünüm Teması:").font(bold_font(10.5)));
+                                let mut theme = state.user_settings.ui_theme;
+                                let mut theme_changed = false;
+                                if win32_radio(
+                                    ui,
+                                    &mut theme,
+                                    stoll_kalip_editoru::catalog::UiTheme::Modern,
+                                    "Modern Stüdyo",
+                                )
+                                .changed()
+                                {
+                                    theme_changed = true;
+                                }
+                                if win32_radio(
+                                    ui,
+                                    &mut theme,
+                                    stoll_kalip_editoru::catalog::UiTheme::StollClassic,
+                                    "Klasik Stoll M1plus",
+                                )
+                                .changed()
+                                {
+                                    theme_changed = true;
+                                }
+                                if theme_changed {
+                                    state.user_settings.ui_theme = theme;
+                                    crate::ui::theme::set_classic_theme(
+                                        theme == stoll_kalip_editoru::catalog::UiTheme::StollClassic,
+                                    );
+                                    crate::ui::theme::apply_win32_theme(ctx);
+                                    actions.push(AppAction::SaveUserSettings);
+                                }
                             });
                         });
                     });

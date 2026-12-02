@@ -49,8 +49,8 @@ use crate::ui::line_props_dialog::{
 use crate::ui::menu_toolbar::{show_menu_bar, show_toolbar};
 use crate::ui::point_multiply_dialog::PointMultiplyDialogState;
 use crate::ui::theme::{
-    apply_win32_theme, bold_font, colors, configure_fonts, regular_font, win32_button,
-    win32_checkbox,
+    apply_win32_theme, bold_font, card_bg, chrome_bg, colors, configure_fonts, regular_font,
+    ui_radius, win32_button, win32_checkbox,
 };
 use crate::ui::top_panel::{show_settings_popover, show_summary_strip};
 use crate::ui::{
@@ -256,6 +256,10 @@ impl KalipEditorApp {
         startup_placement: Option<WindowPlacementPx>,
     ) -> Self {
         configure_fonts(&cc.egui_ctx);
+        let settings = UserSettings::load();
+        crate::ui::theme::set_classic_theme(
+            settings.ui_theme == stoll_kalip_editoru::catalog::UiTheme::StollClassic,
+        );
         apply_win32_theme(&cc.egui_ctx);
         let _keep_theme_fn: fn(&egui::Context, egui::Id, &str, &mut bool, Option<egui::Vec2>, bool, bool, fn(&mut egui::Ui)) =
             crate::ui::theme::win32_window;
@@ -266,7 +270,6 @@ impl KalipEditorApp {
             colors::ACCENT_AMBER_TEXT,
         );
 
-        let settings = UserSettings::load();
         let mut catalog = StollCatalog::load_with_autodetect();
         if settings.custom_stoll_defaultform_path != catalog.custom_stoll_defaultform_path {
             catalog.custom_stoll_defaultform_path = settings.custom_stoll_defaultform_path.clone();
@@ -3217,8 +3220,8 @@ impl KalipEditorApp {
 
                     // Live GitHub Update Status card
                     Frame::NONE
-                        .fill(colors::CARD_BG)
-                        .corner_radius(CornerRadius::same(6))
+                        .fill(card_bg())
+                        .corner_radius(ui_radius(6))
                         .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
                         .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
@@ -3294,8 +3297,8 @@ impl KalipEditorApp {
                                 if !summary.is_empty() {
                                     ui.add_space(6.0);
                                     Frame::NONE
-                                        .fill(colors::CHROME_BG)
-                                        .corner_radius(CornerRadius::same(4))
+                                        .fill(chrome_bg())
+                                        .corner_radius(ui_radius(4))
                                         .stroke(Stroke::new(1.0_f32, colors::BORDER_LIGHT))
                                         .inner_margin(Margin::symmetric(8, 6))
                                         .show(ui, |ui| {
@@ -3856,7 +3859,7 @@ impl KalipEditorApp {
                 .fixed_size(vec2(450.0, 178.0))
                 .frame(
                     Frame::window(&ctx.style())
-                        .fill(colors::CHROME_BG)
+                        .fill(chrome_bg())
                         .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
                         .inner_margin(Margin::same(14)),
                 )
@@ -4074,10 +4077,11 @@ impl KalipEditorApp {
 
 impl eframe::App for KalipEditorApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let bg = chrome_bg();
         [
-            colors::CHROME_BG.r() as f32 / 255.0,
-            colors::CHROME_BG.g() as f32 / 255.0,
-            colors::CHROME_BG.b() as f32 / 255.0,
+            bg.r() as f32 / 255.0,
+            bg.g() as f32 / 255.0,
+            bg.b() as f32 / 255.0,
             1.0,
         ]
     }
@@ -4205,7 +4209,7 @@ impl eframe::App for KalipEditorApp {
 
         // ── Top Chrome: Menu Bar + Streamlined Studio Toolbar ──────────────────
         egui::TopBottomPanel::top("menu_and_toolbar_panel")
-            .frame(Frame::NONE.fill(colors::CARD_BG))
+            .frame(Frame::NONE.fill(card_bg()))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 show_menu_bar(
@@ -4248,7 +4252,7 @@ impl eframe::App for KalipEditorApp {
                 .exact_height(22.0)
                 .frame(
                     Frame::NONE
-                        .fill(colors::CARD_BG)
+                        .fill(card_bg())
                         .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
                         .inner_margin(Margin::symmetric(10, 3)),
                 )
@@ -4327,7 +4331,7 @@ impl eframe::App for KalipEditorApp {
             .show_separator_line(true)
             .frame(
                 Frame::NONE
-                    .fill(colors::CHROME_BG)
+                    .fill(chrome_bg())
                     .inner_margin(Margin::same(8)),
             )
             .show(ctx, |ui| {
@@ -4402,7 +4406,7 @@ impl eframe::App for KalipEditorApp {
         egui::CentralPanel::default()
             .frame(
                 Frame::NONE
-                    .fill(colors::CHROME_BG)
+                    .fill(chrome_bg())
                     .inner_margin(Margin {
                         left: 4,
                         right: 8,

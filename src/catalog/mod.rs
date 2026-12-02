@@ -15,7 +15,7 @@ pub use settings::{
     export_settings_bundle_with_template_path, import_settings_bundle,
     import_settings_bundle_to_dir, monitor_scale_factor_for_rect, monitor_work_area_for_rect,
     primary_monitor_scale_factor, relocate_rect_into_work_area, suspend_topmost_for_native_dialog,
-    validate_saved_window_placement, MonitorWorkRect, TopmostSuspendGuard, UserSettings,
+    validate_saved_window_placement, MonitorWorkRect, TopmostSuspendGuard, UiTheme, UserSettings,
     WindowPlacementPx,
 };
 

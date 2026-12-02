@@ -7,20 +7,20 @@
 pub mod colors {
     use egui::Color32;
 
-    /// Window shell background (`#F4F6FA`)
-    pub const CHROME_BG: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFA);
-    /// Elevated card / menu bar background (`#FFFFFF`)
-    pub const CARD_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-    /// Menu bar background (`#FFFFFF`)
-    pub const MENU_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-    /// Editable input / cell background (`#FFFFFF`)
-    pub const INPUT_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-    /// Disabled input / panel sunken background (`#F1F5F9`)
-    pub const INPUT_DISABLED_BG: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
-    /// Read-only / greyed grid cell background (`#F1F5F9`)
-    pub const CELL_READONLY_BG: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
+    /// Window shell background (`#EAEEF4` — soft eye-friendly slate)
+    pub const CHROME_BG: Color32 = Color32::from_rgb(0xEA, 0xEE, 0xF4);
+    /// Elevated card / menu bar background (`#F7F8FB` — soft off-white)
+    pub const CARD_BG: Color32 = Color32::from_rgb(0xF7, 0xF8, 0xFB);
+    /// Menu bar background (`#F7F8FB`)
+    pub const MENU_BG: Color32 = Color32::from_rgb(0xF7, 0xF8, 0xFB);
+    /// Editable input / cell background (`#FAFBFE` — soft near-white)
+    pub const INPUT_BG: Color32 = Color32::from_rgb(0xFA, 0xFB, 0xFE);
+    /// Disabled input / panel sunken background (`#EBEEF4`)
+    pub const INPUT_DISABLED_BG: Color32 = Color32::from_rgb(0xEB, 0xEE, 0xF4);
+    /// Read-only / greyed grid cell background (`#EBEEF4`)
+    pub const CELL_READONLY_BG: Color32 = Color32::from_rgb(0xEB, 0xEE, 0xF4);
     /// Button face inside grid (`Kavis` button)
-    pub const CELL_BTN_BG: Color32 = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+    pub const CELL_BTN_BG: Color32 = Color32::from_rgb(0xF1, 0xF4, 0xF9);
     /// Closing row highlight green (`#DCFCE7`)
     pub const CLOSING_ROW_GREEN: Color32 = Color32::from_rgb(0xDC, 0xFC, 0xE7);
     /// Positive / closing text green (`#16A34A`)
@@ -178,48 +178,118 @@ pub fn configure_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Apply Modern Light Studio visual styling (crisp light surfaces, subtle 4px rounding, 1px borders).
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static CLASSIC_THEME: AtomicBool = AtomicBool::new(false);
+
+pub fn set_classic_theme(enabled: bool) {
+    CLASSIC_THEME.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_classic_theme() -> bool {
+    CLASSIC_THEME.load(Ordering::Relaxed)
+}
+
+pub fn chrome_bg() -> Color32 {
+    if is_classic_theme() {
+        Color32::from_rgb(0xF0, 0xF0, 0xF0)
+    } else {
+        colors::CHROME_BG
+    }
+}
+
+pub fn card_bg() -> Color32 {
+    if is_classic_theme() {
+        Color32::from_rgb(0xF0, 0xF0, 0xF0)
+    } else {
+        colors::CARD_BG
+    }
+}
+
+pub fn readonly_cell_bg() -> Color32 {
+    if is_classic_theme() {
+        Color32::from_rgb(0xD0, 0xD0, 0xD0)
+    } else {
+        colors::CELL_READONLY_BG
+    }
+}
+
+pub fn closing_row_bg() -> Color32 {
+    if is_classic_theme() {
+        Color32::from_rgb(0x68, 0xC8, 0x68)
+    } else {
+        colors::CLOSING_ROW_GREEN
+    }
+}
+
+pub fn ui_radius(modern_px: u8) -> CornerRadius {
+    if is_classic_theme() {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius::same(modern_px)
+    }
+}
+
+/// Apply Modern Light Studio or Classic Stoll M1plus Win32 visual styling.
 pub fn apply_win32_theme(ctx: &egui::Context) {
+    let classic = is_classic_theme();
     let mut visuals = Visuals::light();
-    visuals.window_fill = colors::CARD_BG;
-    visuals.panel_fill = colors::CHROME_BG;
-    visuals.faint_bg_color = colors::INPUT_DISABLED_BG;
+    visuals.window_fill = if classic { Color32::from_rgb(0xF0, 0xF0, 0xF0) } else { colors::CARD_BG };
+    visuals.panel_fill = chrome_bg();
+    visuals.faint_bg_color = if classic { Color32::from_rgb(0xE4, 0xE4, 0xE4) } else { colors::INPUT_DISABLED_BG };
     visuals.extreme_bg_color = colors::INPUT_BG;
     visuals.code_bg_color = colors::INPUT_BG;
     visuals.override_text_color = Some(colors::TEXT_BLACK);
 
-    let r4 = CornerRadius::same(4);
-    let r6 = CornerRadius::same(6);
+    let r4 = ui_radius(4);
+    let r6 = ui_radius(6);
     visuals.window_corner_radius = r6;
     visuals.menu_corner_radius = r4;
-    visuals.window_stroke = Stroke::new(1.0_f32, colors::BORDER_MID);
-    visuals.window_shadow = Shadow {
-        offset: [0, 4],
-        blur: 14,
-        spread: 0,
-        color: Color32::from_black_alpha(28),
+    visuals.window_stroke = Stroke::new(
+        1.0_f32,
+        if classic { Color32::from_rgb(0x80, 0x80, 0x80) } else { colors::BORDER_MID },
+    );
+    visuals.window_shadow = if classic {
+        Shadow::NONE
+    } else {
+        Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(28),
+        }
     };
-    visuals.popup_shadow = Shadow {
-        offset: [0, 2],
-        blur: 8,
-        spread: 0,
-        color: Color32::from_black_alpha(24),
+    visuals.popup_shadow = if classic {
+        Shadow::NONE
+    } else {
+        Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(24),
+        }
     };
 
-    visuals.selection.bg_fill = colors::WIN_BLUE;
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.selection.bg_fill = colors::WIN_BLUE_FILL;
+    visuals.selection.stroke = Stroke::new(1.0_f32, colors::WIN_BLUE);
 
     // Non-interactive (labels, frames)
-    visuals.widgets.noninteractive.bg_fill = colors::CHROME_BG;
-    visuals.widgets.noninteractive.weak_bg_fill = colors::CHROME_BG;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors::BORDER_MID);
+    visuals.widgets.noninteractive.bg_fill = chrome_bg();
+    visuals.widgets.noninteractive.weak_bg_fill = chrome_bg();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(
+        1.0_f32,
+        if classic { Color32::from_rgb(0xA0, 0xA0, 0xA0) } else { colors::BORDER_MID },
+    );
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, colors::TEXT_BLACK);
     visuals.widgets.noninteractive.corner_radius = r4;
 
     // Inactive buttons / comboboxes
-    visuals.widgets.inactive.bg_fill = colors::CARD_BG;
-    visuals.widgets.inactive.weak_bg_fill = colors::CARD_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, colors::BORDER_DARK);
+    visuals.widgets.inactive.bg_fill = if classic { Color32::from_rgb(0xE1, 0xE1, 0xE1) } else { colors::CARD_BG };
+    visuals.widgets.inactive.weak_bg_fill = if classic { Color32::from_rgb(0xE1, 0xE1, 0xE1) } else { colors::CARD_BG };
+    visuals.widgets.inactive.bg_stroke = Stroke::new(
+        1.0_f32,
+        if classic { Color32::from_rgb(0xAD, 0xAD, 0xAD) } else { colors::BORDER_DARK },
+    );
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, colors::TEXT_BLACK);
     visuals.widgets.inactive.corner_radius = r4;
 
@@ -594,10 +664,10 @@ pub fn win32_button(ui: &mut Ui, text: &str, min_size: Vec2, enabled: bool) -> e
         (Color32::from_rgb(0xE1, 0xE1, 0xE1), Color32::from_rgb(0xAD, 0xAD, 0xAD), 1.0_f32)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_filled(rect, ui_radius(4), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
+        ui_radius(4),
         Stroke::new(stroke_w, stroke),
         egui::StrokeKind::Inside,
     );
@@ -901,28 +971,43 @@ pub fn win32_window(
     }
 }
 
-/// Elevated Light Studio card container (`#FFFFFF`, 4px radius, 1px `#DCE2EC` border).
+/// Elevated Light Studio card container (or flat Win32 group surface in Classic Stoll theme).
 pub fn studio_card_frame() -> egui::Frame {
+    let classic = is_classic_theme();
     egui::Frame::NONE
-        .fill(colors::CARD_BG)
-        .corner_radius(CornerRadius::same(4))
-        .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
-        .inner_margin(Margin::same(8))
+        .fill(card_bg())
+        .corner_radius(ui_radius(4))
+        .stroke(Stroke::new(
+            1.0_f32,
+            if classic {
+                Color32::from_rgb(0xA0, 0xA0, 0xA0)
+            } else {
+                colors::BORDER_MID
+            },
+        ))
+        .inner_margin(Margin::same(if classic { 6 } else { 8 }))
 }
 
 /// Draw a crisp sunken white box (or read-only light slate box) around an inner widget.
 pub fn win32_input_frame(editable: bool) -> egui::Frame {
+    let classic = is_classic_theme();
     egui::Frame::NONE
         .fill(if editable {
             colors::INPUT_BG
+        } else if classic {
+            Color32::from_rgb(0xE6, 0xE6, 0xE6)
         } else {
             colors::INPUT_DISABLED_BG
         })
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(ui_radius(4))
         .stroke(Stroke::new(
             1.0_f32,
             if editable {
-                colors::BORDER_DARK
+                if classic {
+                    Color32::from_rgb(0x7A, 0x7A, 0x7A)
+                } else {
+                    colors::BORDER_DARK
+                }
             } else {
                 colors::BORDER_LIGHT
             },
@@ -932,24 +1017,25 @@ pub fn win32_input_frame(editable: bool) -> egui::Frame {
 
 /// Paint a crisp Studio button rectangle (used for `Kavis` cell).
 pub fn paint_win32_3d_button(painter: &egui::Painter, rect: Rect, pressed: bool, enabled: bool) {
+    let classic = is_classic_theme();
     let bg = if !enabled {
         colors::INPUT_DISABLED_BG
     } else if pressed {
         colors::WIN_BLUE_FILL
+    } else if classic {
+        Color32::from_rgb(0xE1, 0xE1, 0xE1)
     } else {
         colors::CELL_BTN_BG
     };
     let border = if enabled && pressed {
         colors::WIN_BLUE
+    } else if classic {
+        Color32::from_rgb(0x88, 0x88, 0x88)
     } else {
         colors::BORDER_DARK
     };
     let r = rect.shrink(1.0);
-    painter.rect_filled(r, CornerRadius::same(3), bg);
-    painter.rect_stroke(
-        r,
-        CornerRadius::same(3),
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
+    let rad = ui_radius(3);
+    painter.rect_filled(r, rad, bg);
+    painter.rect_stroke(r, rad, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
 }

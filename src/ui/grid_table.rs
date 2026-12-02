@@ -16,8 +16,9 @@ use stoll_kalip_editoru::model::{
 
 use crate::ui::icons::{paint_icon_scaled, paint_studio_glyph, IconKind, StudioGlyph};
 use crate::ui::theme::{
-    apply_pristine_zero_guard, bold_font, bold_italic_font, colors, cycle_combo_on_wheel,
-    paint_win32_3d_button, regular_font, studio_card_frame, win32_button,
+    apply_pristine_zero_guard, bold_font, bold_italic_font, card_bg, closing_row_bg, colors,
+    cycle_combo_on_wheel, paint_win32_3d_button, readonly_cell_bg, regular_font,
+    studio_card_frame, win32_button,
 };
 use crate::ui::{
     line_function_default_tab, line_function_grid_label_tr, marker_function_label_tr, AppAction,
@@ -1029,7 +1030,7 @@ fn show_lines_grid_for_side(
     let total_w: f32 = visible_cols.iter().map(|(_, w)| *w).sum();
 
     Frame::NONE
-        .fill(colors::CARD_BG)
+        .fill(card_bg())
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
             egui::ScrollArea::both()
@@ -1188,9 +1189,9 @@ fn show_lines_grid_for_side(
                                     if is_row_selected && !is_focused {
                                         colors::WIN_BLUE_FILL
                                     } else if is_closing {
-                                        colors::CLOSING_ROW_GREEN
+                                        closing_row_bg()
                                     } else if !editable {
-                                        colors::CELL_READONLY_BG
+                                        readonly_cell_bg()
                                     } else {
                                         colors::INPUT_BG
                                     }
@@ -1264,9 +1265,9 @@ fn show_lines_grid_for_side(
                                 let outer_bg = if is_row_selected {
                                     colors::WIN_BLUE_FILL
                                 } else if is_closing {
-                                    colors::CLOSING_ROW_GREEN
+                                    closing_row_bg()
                                 } else {
-                                    colors::CARD_BG
+                                    card_bg()
                                 };
                                 painter.rect_filled(cell_r, CornerRadius::ZERO, outer_bg);
                                 painter.rect_stroke(
@@ -2120,7 +2121,7 @@ fn show_markers_grid_for_side(
     }
 
     Frame::NONE
-        .fill(colors::CARD_BG)
+        .fill(card_bg())
         .show(ui, |ui| {
             egui::ScrollArea::both()
                 .id_salt(("markers_grid_scroll", side as u8))
@@ -2267,7 +2268,7 @@ fn show_markers_grid_for_side(
                                     if multi_selected && !is_focused {
                                         colors::WIN_BLUE_FILL
                                     } else {
-                                        colors::CELL_READONLY_BG
+                                        readonly_cell_bg()
                                     }
                                 }
                                 _ => {

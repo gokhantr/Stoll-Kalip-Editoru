@@ -5,6 +5,30 @@ use crate::io::parser::{decode_form_utf16le, parse_form_text};
 use crate::io::save_file;
 use crate::model::OlePreservedStreams;
 
+/// UI visual theme preference (`Modern` Light Studio vs `StollClassic` Win32 M1plus).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiTheme {
+    #[default]
+    Modern,
+    StollClassic,
+}
+
+impl UiTheme {
+    pub fn from_ini(val: &str) -> Self {
+        match val.trim().to_ascii_lowercase().as_str() {
+            "stoll_classic" | "classic" | "stoll" | "1" => Self::StollClassic,
+            _ => Self::Modern,
+        }
+    }
+
+    pub fn to_ini(self) -> &'static str {
+        match self {
+            Self::Modern => "modern",
+            Self::StollClassic => "stoll_classic",
+        }
+    }
+}
+
 /// Persistent user preferences stored in `%APPDATA%\kalipeditor\settings.ini`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserSettings {
@@ -19,6 +43,7 @@ pub struct UserSettings {
     pub show_dimensions: bool,
     pub show_detail_columns: bool,
     pub sign_mode_knitting: bool,
+    pub ui_theme: UiTheme,
     pub custom_stoll_defaultform_path: Option<PathBuf>,
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
@@ -48,6 +73,7 @@ impl Default for UserSettings {
             show_dimensions: true,
             show_detail_columns: false,
             sign_mode_knitting: false,
+            ui_theme: UiTheme::Modern,
             custom_stoll_defaultform_path: None,
             window_x: None,
             window_y: None,
@@ -174,6 +200,7 @@ impl UserSettings {
         }
         out.push_str(&format!("WindowMaximized={}\r\n", self.window_maximized));
         out.push_str(&format!("AlwaysOnTop={}\r\n", self.always_on_top));
+        out.push_str(&format!("UiTheme={}\r\n", self.ui_theme.to_ini()));
         if let Some(ver) = &self.ignored_update_version {
             let trimmed = ver.trim();
             if !trimmed.is_empty() {
@@ -290,6 +317,9 @@ impl UserSettings {
                     if let Some(b) = parse_bool(v) {
                         s.sign_mode_knitting = b;
                     }
+                }
+                "UiTheme" | "ui_theme" => {
+                    s.ui_theme = UiTheme::from_ini(v);
                 }
                 "custom_stoll_defaultform_path" => {
                     if v.is_empty() {
@@ -909,4 +939,25 @@ fn read_shp_form_text(shp_path: &Path) -> Result<String, String> {
         .map_err(|e| format!("Form akışı okunamadı ({}): {e}", shp_path.display()))?;
     let (text, _bom, _trailing) = decode_form_utf16le(&form_bytes)?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_theme_ini_roundtrip() {
+        let mut settings = UserSettings::default();
+        assert_eq!(settings.ui_theme, UiTheme::Modern);
+
+        settings.ui_theme = UiTheme::StollClassic;
+        let ini = settings.to_ini_string();
+        assert!(ini.contains("UiTheme=stoll_classic"));
+
+        let parsed = UserSettings::from_ini_str(&ini);
+        assert_eq!(parsed.ui_theme, UiTheme::StollClassic);
+
+        let modern_ini = "UiTheme=modern\n";
+        assert_eq!(UserSettings::from_ini_str(modern_ini).ui_theme, UiTheme::Modern);
+    }
 }

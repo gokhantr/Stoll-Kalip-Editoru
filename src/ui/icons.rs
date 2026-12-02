@@ -464,13 +464,14 @@ pub fn paint_studio_glyph(painter: &Painter, rect: Rect, glyph: StudioGlyph, col
     let stroke = Stroke::new(1.4 * s, color);
     let thin = Stroke::new(1.15 * s, color);
 
+    let colored = color != colors::TEXT_DISABLED;
     match glyph {
         StudioGlyph::NewFile => {
-            // Crisp document page with folded top-right corner
-            let l = c.x - 4.0 * s;
-            let r = c.x + 4.0 * s;
-            let t = c.y - 5.0 * s;
-            let b = c.y + 5.0 * s;
+            // Crisp document page with folded top-right corner + green '+' badge
+            let l = c.x - 4.2 * s;
+            let r = c.x + 3.8 * s;
+            let t = c.y - 5.2 * s;
+            let b = c.y + 4.8 * s;
             let f = 2.8 * s;
             let pts = vec![
                 pos2(l, t),
@@ -479,12 +480,39 @@ pub fn paint_studio_glyph(painter: &Painter, rect: Rect, glyph: StudioGlyph, col
                 pos2(r, b),
                 pos2(l, b),
             ];
-            painter.add(egui::Shape::closed_line(pts, stroke));
-            painter.line_segment([pos2(r - f, t), pos2(r - f, t + f)], thin);
-            painter.line_segment([pos2(r - f, t + f), pos2(r, t + f)], thin);
+            let edge_col = if colored { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { color };
+            if colored {
+                painter.add(egui::Shape::convex_polygon(
+                    pts.clone(),
+                    Color32::WHITE,
+                    Stroke::NONE,
+                ));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![pos2(r - f, t), pos2(r, t + f), pos2(r - f, t + f)],
+                    Color32::from_rgb(0xBF, 0xDB, 0xFE),
+                    Stroke::NONE,
+                ));
+            }
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(1.35 * s, edge_col)));
+            painter.line_segment([pos2(r - f, t), pos2(r - f, t + f)], Stroke::new(1.05 * s, edge_col));
+            painter.line_segment([pos2(r - f, t + f), pos2(r, t + f)], Stroke::new(1.05 * s, edge_col));
+            // Small green '+' badge in bottom-right
+            let pc = pos2(r + 0.6 * s, b - 0.6 * s);
+            let plus_col = if colored { Color32::from_rgb(0x16, 0xA3, 0x4A) } else { color };
+            if colored {
+                painter.circle_filled(pc, 2.8 * s, Color32::WHITE);
+            }
+            painter.line_segment(
+                [pos2(pc.x - 2.0 * s, pc.y), pos2(pc.x + 2.0 * s, pc.y)],
+                Stroke::new(1.5 * s, plus_col),
+            );
+            painter.line_segment(
+                [pos2(pc.x, pc.y - 2.0 * s), pos2(pc.x, pc.y + 2.0 * s)],
+                Stroke::new(1.5 * s, plus_col),
+            );
         }
         StudioGlyph::OpenFile => {
-            // Clean open folder silhouette
+            // Classic warm golden-amber open folder
             let l = c.x - 5.2 * s;
             let r = c.x + 4.5 * s;
             let t = c.y - 4.2 * s;
@@ -497,17 +525,32 @@ pub fn paint_studio_glyph(painter: &Painter, rect: Rect, glyph: StudioGlyph, col
                 pos2(r, t + 1.6 * s),
                 pos2(r, t + 3.0 * s),
             ];
-            painter.add(egui::Shape::line(back, stroke));
             let flap = vec![
                 pos2(l, b),
                 pos2(l + 1.8 * s, c.y - 0.6 * s),
                 pos2(r + 1.0 * s, c.y - 0.6 * s),
                 pos2(r - 0.6 * s, b),
             ];
-            painter.add(egui::Shape::closed_line(flap, stroke));
+            let edge_col = if colored { Color32::from_rgb(0x92, 0x40, 0x0E) } else { color };
+            if colored {
+                let mut back_poly = back.clone();
+                back_poly.push(pos2(r, b));
+                painter.add(egui::Shape::convex_polygon(
+                    back_poly,
+                    Color32::from_rgb(0xFD, 0xE6, 0x8A),
+                    Stroke::NONE,
+                ));
+                painter.add(egui::Shape::convex_polygon(
+                    flap.clone(),
+                    Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                    Stroke::NONE,
+                ));
+            }
+            painter.add(egui::Shape::line(back, Stroke::new(1.3 * s, edge_col)));
+            painter.add(egui::Shape::closed_line(flap, Stroke::new(1.3 * s, edge_col)));
         }
         StudioGlyph::SaveFile => {
-            // Crisp floppy disk outline with top shutter & bottom label
+            // Crisp cobalt-blue floppy disk with silver shutter & white label
             let l = c.x - 4.8 * s;
             let r = c.x + 4.8 * s;
             let t = c.y - 4.8 * s;
@@ -520,11 +563,25 @@ pub fn paint_studio_glyph(painter: &Painter, rect: Rect, glyph: StudioGlyph, col
                 pos2(r, b),
                 pos2(l, b),
             ];
-            painter.add(egui::Shape::closed_line(outer, stroke));
+            let edge_col = if colored { Color32::from_rgb(0x1E, 0x3A, 0x8A) } else { color };
+            if colored {
+                painter.add(egui::Shape::convex_polygon(
+                    outer.clone(),
+                    Color32::from_rgb(0x25, 0x63, 0xEB),
+                    Stroke::NONE,
+                ));
+            }
+            painter.add(egui::Shape::closed_line(outer, Stroke::new(1.25 * s, edge_col)));
             let shutter = Rect::from_min_max(pos2(l + 2.2 * s, t), pos2(r - 2.6 * s, c.y - 1.2 * s));
-            painter.rect_stroke(shutter, 0.5, thin, egui::StrokeKind::Inside);
+            if colored {
+                painter.rect_filled(shutter, 0.5, Color32::from_rgb(0xE2, 0xE8, 0xF0));
+            }
+            painter.rect_stroke(shutter, 0.5, Stroke::new(1.0 * s, edge_col), egui::StrokeKind::Inside);
             let label = Rect::from_min_max(pos2(l + 1.8 * s, c.y + 0.8 * s), pos2(r - 1.8 * s, b));
-            painter.rect_stroke(label, 0.5, thin, egui::StrokeKind::Inside);
+            if colored {
+                painter.rect_filled(label, 0.5, Color32::WHITE);
+            }
+            painter.rect_stroke(label, 0.5, Stroke::new(1.0 * s, edge_col), egui::StrokeKind::Inside);
         }
         StudioGlyph::Pin => {
             // Sharp, unmistakable tilted 45° pushpin (off state: clean outline + angled needle)

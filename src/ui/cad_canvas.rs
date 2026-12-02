@@ -13,7 +13,7 @@ use stoll_kalip_editoru::model::{
     ElementType, FormDocument, LineSegment, LineSide, UndoStack, YReferenceLine,
 };
 
-use crate::ui::theme::{bold_font, colors, regular_font};
+use crate::ui::theme::{bold_font, colors, is_classic_theme, regular_font};
 use crate::ui::{
     line_function_default_tab, line_function_grid_label_tr, CurveEditorRequest, LinePropsRequest,
     TableMode, UiState,
@@ -23,8 +23,8 @@ use crate::ui::{
 mod studio {
     use egui::Color32;
 
-    pub const CANVAS_BG: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFA);
-    pub const GRID_LINE: Color32 = Color32::from_rgb(0xE4, 0xE9, 0xF2);
+    pub const CANVAS_BG: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF7);
+    pub const GRID_LINE: Color32 = Color32::from_rgb(0xDF, 0xE5, 0xEE);
     pub const AXIS_LINE: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
     pub const AXIS_TEXT: Color32 = Color32::from_rgb(0x47, 0x55, 0x69);
     pub const MIRROR_AXIS: Color32 = Color32::from_rgb(0x64, 0x74, 0x8B);
@@ -211,8 +211,35 @@ impl CadCanvasState {
         let canvas_size = vec2(avail.x.max(240.0), avail.y.max(220.0));
         let (rect, response) = ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
 
+        let classic = is_classic_theme();
+        let canvas_bg = if classic {
+            colors::CANVAS_BLUE
+        } else {
+            studio::CANVAS_BG
+        };
+        let grid_col = if classic {
+            Color32::from_rgb(0x8E, 0xB2, 0xD6)
+        } else {
+            studio::GRID_LINE
+        };
+        let axis_col = if classic {
+            Color32::from_rgb(0xD8, 0xE6, 0xF4)
+        } else {
+            studio::AXIS_LINE
+        };
+        let axis_text_col = if classic {
+            Color32::WHITE
+        } else {
+            studio::AXIS_TEXT
+        };
+        let mirror_axis_col = if classic {
+            Color32::WHITE
+        } else {
+            studio::MIRROR_AXIS
+        };
+
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, CornerRadius::ZERO, studio::CANVAS_BG);
+        painter.rect_filled(rect, CornerRadius::ZERO, canvas_bg);
 
         // Compute world bounds in physical mm so X/Y have true garment proportions
         let (mut min_x_mm, mut max_x_mm, mut min_y_mm, mut max_y_mm) =
@@ -280,7 +307,7 @@ impl CadCanvasState {
         let iy1 = (vis_y1 / step_mm).ceil() as i64 + 1;
 
         if self.show_grid {
-            let grid_stroke = Stroke::new(1.0_f32, studio::GRID_LINE);
+            let grid_stroke = Stroke::new(1.0_f32, grid_col);
             for ix in ix0..=ix1 {
                 let wx = ix as f64 * step_mm;
                 let sx = world_to_screen(wx, 0.0).x;
@@ -298,7 +325,7 @@ impl CadCanvasState {
         }
 
         // Baseline X axis (y = 0) & subtle left axis ticks
-        let axis_stroke = Stroke::new(1.0_f32, studio::AXIS_LINE);
+        let axis_stroke = Stroke::new(1.0_f32, axis_col);
         let y_zero_screen = world_to_screen(0.0, 0.0).y;
         if y_zero_screen >= rect.top() + 36.0 && y_zero_screen <= rect.bottom() - 12.0 {
             painter.line_segment(
@@ -330,7 +357,7 @@ impl CadCanvasState {
                     Align2::LEFT_CENTER,
                     lbl,
                     regular_font(9.5),
-                    studio::AXIS_TEXT,
+                    axis_text_col,
                 );
                 last_y_lbl = sy;
             }
@@ -345,7 +372,7 @@ impl CadCanvasState {
                     ax,
                     rect.top() + 42.0,
                     rect.bottom() - 18.0,
-                    studio::MIRROR_AXIS,
+                    mirror_axis_col,
                 );
             }
         }
@@ -1026,21 +1053,38 @@ impl CadCanvasState {
             }
 
             let base_color = if ei == 0 || eg.element_type == ElementType::BasicShape {
-                studio::PRIMARY_CONTOUR
+                if classic {
+                    colors::CONTOUR_GREEN
+                } else {
+                    studio::PRIMARY_CONTOUR
+                }
             } else {
                 match eg.element_type {
-                    ElementType::Neckline | ElementType::NecklineMarking => studio::NECKLINE_COLOR,
+                    ElementType::Neckline | ElementType::NecklineMarking => {
+                        if classic {
+                            colors::SECONDARY_YELLOW
+                        } else {
+                            studio::NECKLINE_COLOR
+                        }
+                    }
                     ElementType::Hole
                     | ElementType::HoleMarking
                     | ElementType::Opening
                     | ElementType::OpeningMarking => studio::HOLE_COLOR,
                     ElementType::Gore | ElementType::Dart => studio::GORE_COLOR,
-                    _ => studio::NECKLINE_COLOR,
+                    _ => {
+                        if classic {
+                            colors::SECONDARY_YELLOW
+                        } else {
+                            studio::NECKLINE_COLOR
+                        }
+                    }
                 }
             };
 
             // Subtle translucent fill for closed mirrored BasicShape (supports concave armholes/necklines!)
-            if (ei == 0 || eg.element_type == ElementType::BasicShape)
+            if !classic
+                && (ei == 0 || eg.element_type == ElementType::BasicShape)
                 && !eg.left_polyline.is_empty()
                 && !eg.right_polyline.is_empty()
             {
@@ -1150,7 +1194,7 @@ impl CadCanvasState {
                                 if is_selected {
                                     studio::SELECTED_BLUE
                                 } else {
-                                    studio::AXIS_TEXT
+                                    axis_text_col
                                 },
                             );
                             let sz = galley.size() + vec2(4.0, 2.0);
@@ -1170,7 +1214,7 @@ impl CadCanvasState {
                                         if is_selected {
                                             studio::SELECTED_BLUE
                                         } else {
-                                            studio::AXIS_TEXT
+                                            axis_text_col
                                         },
                                     );
                                     placed_num_rects.push(cand_rect);

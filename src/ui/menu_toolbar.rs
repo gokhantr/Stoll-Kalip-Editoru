@@ -2,11 +2,15 @@
     vec2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui,
 };
 
+use stoll_kalip_editoru::catalog::UiTheme;
 use stoll_kalip_editoru::model::{FormDocument, InputFormat, LineSide, UndoStack};
 
 use crate::ui::grid_table::flush_active_grid_edit;
 use crate::ui::icons::{paint_icon, paint_studio_glyph, IconKind, StudioGlyph};
-use crate::ui::theme::{bold_font, colors, regular_font, win32_numeric_text_edit};
+use crate::ui::theme::{
+    apply_win32_theme, bold_font, card_bg, colors, regular_font, set_classic_theme, ui_radius,
+    win32_numeric_text_edit,
+};
 use crate::ui::{AppAction, OpenDocSummary, SignMode, TableMode, UiState};
 
 /// Render the top Menu Bar (`Dosya`, `Düzenle`, `Görünüm`, `Çizgiler-Giriş`, `Tablolar`, `Pencere`, `?`).
@@ -325,6 +329,35 @@ pub fn show_menu_bar(
                     {
                         ui.close_menu();
                     }
+                    ui.separator();
+                    ui.menu_button("Görünüm Teması", |ui| {
+                        ui.set_min_width(190.0);
+                        let mut next_theme = state.user_settings.ui_theme;
+                        if ui
+                            .radio_value(&mut next_theme, UiTheme::Modern, "Modern Stüdyo")
+                            .clicked()
+                        {
+                            state.user_settings.ui_theme = UiTheme::Modern;
+                            set_classic_theme(false);
+                            apply_win32_theme(ui.ctx());
+                            actions.push(AppAction::SaveUserSettings);
+                            ui.close_menu();
+                        }
+                        if ui
+                            .radio_value(
+                                &mut next_theme,
+                                UiTheme::StollClassic,
+                                "Klasik Stoll M1plus",
+                            )
+                            .clicked()
+                        {
+                            state.user_settings.ui_theme = UiTheme::StollClassic;
+                            set_classic_theme(true);
+                            apply_win32_theme(ui.ctx());
+                            actions.push(AppAction::SaveUserSettings);
+                            ui.close_menu();
+                        }
+                    });
                 });
 
                 // ── Çizgiler-Giriş ──────────────────────────────────────────────
@@ -559,7 +592,7 @@ pub fn show_toolbar(
     let in_markers = state.table_mode.is_markers();
 
     Frame::NONE
-        .fill(colors::CARD_BG)
+        .fill(card_bg())
         .inner_margin(Margin {
             left: 8,
             right: 8,
@@ -847,7 +880,7 @@ fn studio_icon_only_btn(
     } else if resp.hovered() {
         (colors::WIN_BLUE_HOVER, colors::WIN_BLUE)
     } else {
-        (colors::CARD_BG, colors::BORDER_MID)
+        (card_bg(), colors::BORDER_MID)
     };
     let glyph_col = if !enabled {
         colors::TEXT_DISABLED
@@ -858,10 +891,10 @@ fn studio_icon_only_btn(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_filled(rect, ui_radius(4), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
+        ui_radius(4),
         Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, border),
         egui::StrokeKind::Inside,
     );
@@ -913,14 +946,14 @@ fn studio_icon_chip(
     } else if resp.hovered() {
         (colors::WIN_BLUE_HOVER, colors::WIN_BLUE)
     } else {
-        (colors::CARD_BG, colors::BORDER_MID)
+        (card_bg(), colors::BORDER_MID)
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_filled(rect, ui_radius(4), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
+        ui_radius(4),
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
