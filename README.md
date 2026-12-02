@@ -69,20 +69,6 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 - **Hangi Stoll M1plus sürümlerini destekliyor?**
   Sürüm bağımsızdır; bilgisayarda kurulu olan tüm M1plus sürümlerini (`7.x`, `8.0.010`, `8.0.022`, `9.x` vb.) dinamik olarak algılar ve M1plus kurulu olmayan bilgisayarlarda da bağımsız çalışır.
 
-### Kaynaktan Derleme
-
-- **Gereksinimler:** Rust (`stable`, `x86_64-pc-windows-msvc` veya `x86_64-pc-windows-gnullvm`)
-
-```powershell
-# Birim ve entegrasyon testlerini çalıştır
-cargo test
-
-# Release ikili dosyasını derle
-cargo build --release --bin Stoll_Kalip_Editoru
-```
-
-Derlenen dosya `target\release\Stoll_Kalip_Editoru.exe` konumunda oluşturulur.
-
 ### Gizlilik
 
 Kalıp dosyalarınız, dosya adlarınız, bilgisayar/kullanıcı adınız veya IP adresiniz hiçbir şekilde toplanmaz, saklanmaz ve paylaşılmaz. Uygulama yalnızca:
@@ -151,20 +137,6 @@ Significant effort has gone into building this tool, and it will continue to rec
   Open **Kalıp Ayarları (Settings) → Orijinal Stoll Editörüne Dön** to immediately restore the automatically backed-up `vecformeditor_orj.exe`.
 - **Which Stoll M1plus versions are supported?**
   It is version-independent—dynamically detecting installed M1plus versions (`7.x`, `8.0.010`, `8.0.022`, `9.x`, etc.) and also running completely standalone without M1plus.
-
-### Build from Source
-
-- **Requirements:** Rust (`stable`, `x86_64-pc-windows-msvc` or `x86_64-pc-windows-gnullvm`)
-
-```powershell
-# Run unit and integration tests
-cargo test
-
-# Build release binary
-cargo build --release --bin Stoll_Kalip_Editoru
-```
-
-The compiled executable is output to `target\release\Stoll_Kalip_Editoru.exe`.
 
 ### Privacy
 
