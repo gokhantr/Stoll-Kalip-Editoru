@@ -1021,10 +1021,26 @@ impl KalipEditorApp {
                 let default_name = format!("{base_name}.{default_ext}");
                 let _topmost_guard =
                     stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
-                let dialog = rfd::FileDialog::new()
+                let mut dialog = rfd::FileDialog::new()
                     .set_file_name(&default_name)
                     .add_filter("Stoll İlmek Kalıbı (*.shp)", &["shp"])
                     .add_filter("Stoll mm Kalıbı (*.shv)", &["shv"]);
+                if let Some(dir) = self
+                    .doc
+                    .file_path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .filter(|d| d.exists())
+                    .or_else(|| {
+                        self.state
+                            .recent_files
+                            .first()
+                            .and_then(|p| p.parent())
+                            .filter(|d| d.exists())
+                    })
+                {
+                    dialog = dialog.set_directory(dir);
+                }
                 match dialog.save_file() {
                     Some(p) => p,
                     None => return false,
@@ -1738,6 +1754,7 @@ impl KalipEditorApp {
                     if !copied.is_empty() {
                         let n = copied.len();
                         self.state.copied_lines = copied;
+                        self.state.copied_lines_side = side;
                         self.state.set_status(format!("{n} çizgi kopyalandı."), false);
                     }
                 }
@@ -1837,6 +1854,109 @@ impl KalipEditorApp {
                             self.state.focused_cell = Some((row, 2));
                             self.state
                                 .set_status(format!("{inserted} çizgi araya eklendi (yapıştırıldı)."), false);
+                        }
+                    }
+                }
+                AppAction::PasteInsertLinesSymmetric => {
+                    if !self.state.copied_lines.is_empty() {
+                        self.state.editing_cell = None;
+                        let side = self.state.table_mode.side();
+                        let min_sel = self
+                            .state
+                            .selected_rows
+                            .iter()
+                            .copied()
+                            .min()
+                            .or_else(|| self.state.primary_row())
+                            .unwrap_or(1);
+                        let preserve_temel = self.state.selected_elem == 0
+                            && self
+                                .doc
+                                .elements
+                                .get(self.state.selected_elem)
+                                .and_then(|e| e.lines(side).first())
+                                .map(|l| l.function == LineFunction::BaseLine)
+                                .unwrap_or(false);
+                        let row = if preserve_temel { min_sel.max(1) } else { min_sel };
+                        let same_side = self.state.copied_lines_side == side;
+                        let src = self.state.copied_lines.clone();
+                        self.push_undo("Simetrik ekle+yapıştır");
+                        let mut inserted = 0usize;
+                        for (i, line) in src.iter().enumerate() {
+                            let sym = mirror_line_for_paste(line, same_side);
+                            if paste_insert_line(
+                                &mut self.doc,
+                                self.state.selected_elem,
+                                side,
+                                row + i,
+                                &sym,
+                            )
+                            .is_some()
+                            {
+                                inserted += 1;
+                            }
+                        }
+                        self.sync_current_if_mirrored();
+                        auto_sync_closing_lines(&mut self.doc);
+                        if inserted > 0 {
+                            self.state.selected_rows = (row..row + inserted).collect();
+                            self.state.row_select_anchor = Some(row);
+                            self.state.focused_cell = Some((row, 2));
+                            self.state
+                                .set_status(format!("{inserted} çizgi simetrik eklendi (yapıştırıldı)."), false);
+                        }
+                    }
+                }
+                AppAction::PasteReplaceLinesSymmetric => {
+                    if !self.state.copied_lines.is_empty() {
+                        self.state.editing_cell = None;
+                        let side = self.state.table_mode.side();
+                        let min_sel = self
+                            .state
+                            .selected_rows
+                            .iter()
+                            .copied()
+                            .min()
+                            .or_else(|| self.state.primary_row())
+                            .unwrap_or(0);
+                        let same_side = self.state.copied_lines_side == side;
+                        let src = self.state.copied_lines.clone();
+                        let base_protected = self
+                            .doc
+                            .elements
+                            .get(self.state.selected_elem)
+                            .map(|el| {
+                                el.is_base_line_row(side, min_sel)
+                                    && src
+                                        .first()
+                                        .map(|l| l.function != LineFunction::BaseLine)
+                                        .unwrap_or(true)
+                            })
+                            .unwrap_or(false);
+                        let start_r = if base_protected { min_sel.max(1) } else { min_sel };
+                        let snapshot = self.doc.clone();
+                        let mut pasted = 0usize;
+                        for (i, line) in src.iter().enumerate() {
+                            let sym = mirror_line_for_paste(line, same_side);
+                            if paste_line(
+                                &mut self.doc,
+                                self.state.selected_elem,
+                                side,
+                                start_r + i,
+                                &sym,
+                            ) {
+                                pasted += 1;
+                            }
+                        }
+                        if pasted > 0 {
+                            self.undo.push("Simetrik üzerine yapıştır", &snapshot);
+                            self.sync_current_if_mirrored();
+                            auto_sync_closing_lines(&mut self.doc);
+                            self.state.selected_rows = (start_r..start_r + pasted).collect();
+                            self.state.row_select_anchor = Some(start_r);
+                            self.state.focused_cell = Some((start_r, 2));
+                            self.state
+                                .set_status(format!("{pasted} çizgi simetrik üzerine yapıştırıldı."), false);
                         }
                     }
                 }
@@ -2576,11 +2696,19 @@ impl KalipEditorApp {
             &self.doc.header.name
         };
         let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
-        let Some(path) = rfd::FileDialog::new()
+        let mut csv_dlg = rfd::FileDialog::new()
             .set_file_name(&format!("{base_name}.csv"))
-            .add_filter("CSV Tablo (*.csv)", &["csv"])
-            .save_file()
-        else {
+            .add_filter("CSV Tablo (*.csv)", &["csv"]);
+        if let Some(dir) = self
+            .doc
+            .file_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .filter(|d| d.exists())
+        {
+            csv_dlg = csv_dlg.set_directory(dir);
+        }
+        let Some(path) = csv_dlg.save_file() else {
             return;
         };
         let mut out = String::from(
@@ -2958,10 +3086,19 @@ impl KalipEditorApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add_space(pad);
-                        if win32_button(ui, "Evet", vec2(74.0, 24.0), true).clicked() {
-                            confirm = Some(true);
+                        let yes_resp = win32_button(ui, "Evet", vec2(74.0, 24.0), true);
+                        let no_resp = win32_button(ui, "Hayır", vec2(74.0, 24.0), true);
+                        if !yes_resp.has_focus() && !no_resp.has_focus() {
+                            yes_resp.request_focus();
                         }
-                        if win32_button(ui, "Hayır", vec2(74.0, 24.0), true).clicked() {
+                        if yes_resp.clicked()
+                            || (!no_resp.has_focus()
+                                && ui.input(|i| {
+                                    i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)
+                                }))
+                        {
+                            confirm = Some(true);
+                        } else if no_resp.clicked() {
                             confirm = Some(false);
                         }
                     });
@@ -4316,16 +4453,16 @@ impl eframe::App for KalipEditorApp {
             s.interaction.resize_grab_radius_side = 6.0;
         });
         let screen_w = ctx.screen_rect().width();
-        let max_left_w = (screen_w - 420.0).max(320.0);
+        let max_left_w = (screen_w - 340.0).max(260.0);
         let default_left_w = self
             .state
             .user_settings
             .splitter_width
-            .unwrap_or_else(|| (screen_w * 0.48).clamp(320.0, 780.0))
-            .clamp(280.0, max_left_w);
+            .unwrap_or_else(|| (screen_w * 0.25).clamp(280.0, 360.0))
+            .clamp(220.0, max_left_w);
         let left_panel_resp = egui::SidePanel::left("studio_left_canvas_panel")
             .default_width(default_left_w)
-            .min_width(280.0)
+            .min_width(220.0)
             .max_width(max_left_w)
             .resizable(true)
             .show_separator_line(true)
@@ -4336,14 +4473,15 @@ impl eframe::App for KalipEditorApp {
             )
             .show(ctx, |ui| {
                 let avail_h = ui.available_height();
-                let elem_strip_h = if ui.available_width() < 430.0 {
-                    if self.doc.elements.len() > 1 { 250.0 } else { 196.0 }
-                } else if self.doc.elements.len() > 1 {
-                    184.0
-                } else {
-                    136.0
-                };
-                let canvas_h = (avail_h - elem_strip_h - 8.0).max(180.0);
+                let splitter_h = 8.0_f32;
+                let max_elem_h = (avail_h - 160.0 - splitter_h).max(110.0);
+                let elem_strip_h = self
+                    .state
+                    .user_settings
+                    .elements_panel_height
+                    .unwrap_or(275.0)
+                    .clamp(110.0, max_elem_h);
+                let canvas_h = (avail_h - elem_strip_h - splitter_h).max(160.0);
 
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), canvas_h),
@@ -4365,21 +4503,57 @@ impl eframe::App for KalipEditorApp {
                     },
                 );
 
-                ui.add_space(6.0);
+                let (split_r, split_resp) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), splitter_h),
+                    egui::Sense::click_and_drag(),
+                );
+                if split_resp.hovered() || split_resp.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                let grip_col = if split_resp.hovered() || split_resp.dragged() {
+                    colors::WIN_BLUE
+                } else {
+                    colors::BORDER_MID
+                };
+                let cy = split_r.center().y;
+                let cx = split_r.center().x;
+                ui.painter().line_segment(
+                    [egui::pos2(split_r.left(), cy), egui::pos2(split_r.right(), cy)],
+                    Stroke::new(1.0_f32, colors::BORDER_LIGHT),
+                );
+                for dx in [-10.0_f32, 0.0, 10.0] {
+                    ui.painter().circle_filled(egui::pos2(cx + dx, cy), 1.5, grip_col);
+                }
+                if split_resp.dragged() {
+                    let dy = split_resp.drag_delta().y;
+                    if dy.abs() > 0.1 {
+                        let next_h = (elem_strip_h - dy).clamp(110.0, max_elem_h);
+                        self.state.user_settings.elements_panel_height = Some(next_h);
+                        self.window_save_deadline = Some(Instant::now() + Duration::from_millis(500));
+                    }
+                }
 
-                show_elements_strip(
-                    ui,
-                    &mut self.doc,
-                    &geom,
-                    &mut self.undo,
-                    &mut self.state,
-                    &mut actions,
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), elem_strip_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(ui.available_width());
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        show_elements_strip(
+                            ui,
+                            &mut self.doc,
+                            &geom,
+                            &mut self.undo,
+                            &mut self.state,
+                            &mut actions,
+                        );
+                    },
                 );
             });
         // Persist user-dragged splitter width (debounced) & draw subtle splitter grip dots
         let splitter_rect = left_panel_resp.response.rect;
         let actual_left_w = splitter_rect.width();
-        if self.capture.is_none() && actual_left_w.is_finite() && actual_left_w >= 280.0 {
+        if self.capture.is_none() && actual_left_w.is_finite() && actual_left_w >= 220.0 {
             let prev = self.state.user_settings.splitter_width;
             if prev.is_none_or(|p| (p - actual_left_w).abs() > 1.0) {
                 self.state.user_settings.splitter_width = Some(actual_left_w);
@@ -4735,4 +4909,63 @@ fn write_bmp_rgb24(path: &std::path::Path, image: &egui::ColorImage) -> std::io:
         }
     }
     std::fs::write(path, out)
+}
+
+fn mirror_line_for_paste(
+    line: &stoll_kalip_editoru::model::LineSegment,
+    same_side: bool,
+) -> stoll_kalip_editoru::model::LineSegment {
+    let mut sym = line.clone();
+    sym.width_mm = -sym.width_mm;
+    sym.stitches = -sym.stitches;
+    sym.step_x = -sym.step_x;
+    sym.rest_x = -sym.rest_x;
+    if same_side {
+        match sym.function {
+            LineFunction::Narrowing | LineFunction::NarrowingMulti => {
+                sym.function = LineFunction::Widening;
+                if sym.widening.is_none() {
+                    let mut w = stoll_kalip_editoru::model::WideningProps::default();
+                    if let Some(ref n) = sym.narrowing {
+                        w.for_all_structures = n.for_all_structures;
+                        w.execute_immediately = n.execute_immediately;
+                        w.use_module_color = n.use_module_color;
+                        w.modules = n.modules.clone();
+                    }
+                    sym.widening = Some(w);
+                    sym.ensure_child_slot(stoll_kalip_editoru::model::KanteChildSlot::Widening);
+                }
+            }
+            LineFunction::Widening => {
+                sym.function = LineFunction::Narrowing;
+                if sym.narrowing.is_none() {
+                    let mut n = stoll_kalip_editoru::model::NarrowingProps::default();
+                    if let Some(ref w) = sym.widening {
+                        n.for_all_structures = w.for_all_structures;
+                        n.execute_immediately = w.execute_immediately;
+                        n.use_module_color = w.use_module_color;
+                        n.modules = w.modules.clone();
+                    }
+                    sym.narrowing = Some(n);
+                    sym.ensure_child_slot(stoll_kalip_editoru::model::KanteChildSlot::Narrowing);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(ref mut c) = sym.curve {
+        for s in &mut c.steps {
+            s.step_width = -s.step_width;
+            if same_side {
+                if sym.function == LineFunction::Widening && s.widening_width == 0 && s.narrowing_width > 0 {
+                    s.widening_width = s.narrowing_width;
+                    s.narrowing_width = 0;
+                } else if sym.function == LineFunction::Narrowing && s.narrowing_width == 0 && s.widening_width > 0 {
+                    s.narrowing_width = s.widening_width;
+                    s.widening_width = 0;
+                }
+            }
+        }
+    }
+    sym
 }

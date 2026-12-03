@@ -1580,10 +1580,10 @@ impl CadCanvasState {
         &mut self,
         ui: &mut Ui,
         canvas_rect: Rect,
-        doc: &FormDocument,
+        _doc: &FormDocument,
         state: &mut UiState,
-        hover_pos: Option<Pos2>,
-        screen_to_world_mm: &impl Fn(Pos2) -> (f64, f64),
+        _hover_pos: Option<Pos2>,
+        _screen_to_world_mm: &impl Fn(Pos2) -> (f64, f64),
     ) {
         let strip_rect = Rect::from_min_max(
             pos2(canvas_rect.left() + 10.0, canvas_rect.top() + 8.0),
@@ -1623,42 +1623,6 @@ impl CadCanvasState {
                     state.show_dimensions = !state.show_dimensions;
                 }
             });
-
-        // Top-right live cursor readout (drops onto second row on narrow left pane so HUD never collides)
-        if let Some(hp) = hover_pos {
-            if canvas_rect.contains(hp) {
-                let (wx_mm, wy_mm) = screen_to_world_mm(hp);
-                let st_x = mm_to_stitches(wx_mm, &doc.header);
-                let st_y = mm_to_rows(wy_mm, &doc.header);
-                let readout = format!(
-                    "X: {} iğne / {:.1} cm   Y: {} may / {:.1} cm",
-                    st_x,
-                    wx_mm / 10.0,
-                    st_y,
-                    wy_mm / 10.0
-                );
-                let painter = ui.painter().with_clip_rect(canvas_rect);
-                let galley = painter.layout_no_wrap(readout, regular_font(11.0), studio::HUD_TEXT);
-                let sz = galley.size() + vec2(14.0, 8.0);
-                let top_y = if canvas_rect.width() < 540.0 {
-                    canvas_rect.top() + 38.0
-                } else {
-                    canvas_rect.top() + 8.0
-                };
-                let r = Rect::from_min_size(
-                    pos2((canvas_rect.right() - sz.x - 10.0).max(canvas_rect.left() + 10.0), top_y),
-                    sz,
-                );
-                painter.rect_filled(r, CornerRadius::same(6), studio::HUD_BG);
-                painter.rect_stroke(
-                    r,
-                    CornerRadius::same(6),
-                    Stroke::new(1.0_f32, studio::HUD_BORDER),
-                    StrokeKind::Inside,
-                );
-                painter.galley(r.min + vec2(7.0, 4.0), galley, studio::HUD_TEXT);
-            }
-        }
     }
 }
 

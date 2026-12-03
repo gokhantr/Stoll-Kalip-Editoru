@@ -203,6 +203,7 @@ pub struct UiState {
 
     /// Clipboard for lines & markers (`Ctrl+C` / `Ctrl+V`).
     pub copied_lines: Vec<LineSegment>,
+    pub copied_lines_side: LineSide,
     pub copied_markers: Vec<PointEntry>,
 
     /// Dialog requests (consumed by `ui-dialogs` / `app.rs`).
@@ -266,6 +267,7 @@ impl Default for UiState {
             grid_unit_cm: false,
             right_panel_collapsed: true,
             copied_lines: Vec::new(),
+            copied_lines_side: LineSide::Left,
             copied_markers: Vec::new(),
             line_props_req: None,
             curve_editor_req: None,
@@ -382,6 +384,8 @@ pub enum AppAction {
     CopySelectedLines,
     PasteReplaceLines,
     PasteInsertLines,
+    PasteInsertLinesSymmetric,
+    PasteReplaceLinesSymmetric,
     ImportExternalTable,
 
     // Markers toolbar & grid

@@ -402,9 +402,20 @@ pub fn apply_default_stufung_with_step(line: &mut LineSegment, preferred_step_x:
     if line.is_curve() || line.rows <= 0 || line.stitches == 0 || line.step_factor > 1 {
         return;
     }
+    let is_multistage = line.function == LineFunction::NarrowingMulti
+        || (line.function == LineFunction::Narrowing
+            && line.narrowing.as_ref().is_some_and(|n| {
+                n.modules
+                    .iter()
+                    .any(|m| m.fair_isle_status == 1 || m.fair_isle_status == 2)
+            }));
+    if is_multistage {
+        calculate_and_set_stufung(line, 0, 0);
+        return;
+    }
     if !matches!(
         line.function,
-        LineFunction::Narrowing | LineFunction::NarrowingMulti | LineFunction::Widening
+        LineFunction::Narrowing | LineFunction::Widening
     ) {
         return;
     }
@@ -414,6 +425,12 @@ pub fn apply_default_stufung_with_step(line: &mut LineSegment, preferred_step_x:
         1
     };
     if line.stitches.abs() >= step_mag {
+        let factor = line.stitches.abs() / step_mag;
+        // Do not split a line if `step_y` would become 0 while `rows > 0` (e.g. 1-row Reglan)
+        if factor > 1 && line.rows < factor {
+            calculate_and_set_stufung(line, 0, 0);
+            return;
+        }
         let sx = if line.stitches < 0 { -step_mag } else { step_mag };
         calculate_and_set_stufung(line, sx, 0);
     }

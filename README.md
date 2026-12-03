@@ -1,6 +1,6 @@
 ﻿# Stoll Kalıp Editörü
 
-[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v1.1.2-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
+[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v1.1.3-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(x64)-1E3A5F.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-10B981.svg)](LICENSE)
 
@@ -62,7 +62,7 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 | **Kalıp Karşılaştırma** | Aynı anda tek kalıp görünür | **Hayalet Karşılaştırma Modu** ile birden fazla bedeni üst üste koyup en/boy ve satır farklarını canlı gösterir |
 | **Çoklu Kalıp** | Her dosya ayrı pencerede açılır | Gezgin'den seçilen birden fazla kalıp tek pencerede açılır (`Pencere` menüsü / `Ctrl+Tab`) |
 | **M1plus Modül Sürükle-Bırak** | Sadece kendi iç penceresi | M1plus Modül Gezgini'nden sürüklenen modülleri (yerel modüller dâhil) doğrudan özellikler penceresine bırakır |
-| **Kavis & Reglan Hesabı** | Temel kavis seçenekleri | `Doğru`, `J` (4 şiddet: Yumuşak–Çok Derin), `Ters J`, `S-Eğrisi`, `Çift May` / `Tek Sistem` |
+| **Kavis & Reglan Hesabı** | Temel kavis seçenekleri | `Doğru`, `J` (4 şiddet: Yumuşak–Çok Derin), `Ters J`, `S-Eğrisi`, `Çift May` / `Sol/Sağ Kayık` |
 | **Akıllı Min May** | Sınır dışı adımlarda elle düzenleme gerekir | Ana formu bozmadan en uygun yakın komşudan otomatik dengeler |
 | **Grafikten Kavis Düzenleme** | Tablo değerleri üzerinden düzenlenir | Önizleme çizgisine sağ tıkla nokta ekleyip sürükleyerek (`PCHIP`) özel kavis |
 | **Toplam Boy / En Hesabı** | Satırlar üzerinden tek tek değiştirilir | Tablo başlığındaki toplam **Boy / En** kutularını değiştirerek eğriyi anında yeniden hesaplar |
@@ -72,7 +72,8 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 | **M1plus Entegrasyonu** | Yalnızca kendi editörünü açar | Sürüm-bağımsız otomatik algılama, tek tıkla varsayılan editör (`K` tuşu) ve `defaultform_user.shp` 1:1 şablon eşitleme |
 
 #### Günlük İş Akışını Hızlandıran Diğer Detaylar
-- **M1plus Varsayılan Editör Entegrasyonu:** İlk açılış penceresinden veya **Kalıp Ayarları**'ndan tek tıkla M1plus'ın varsayılan editörü yapılabilir. Yeni bir sürüm indirildiğinde M1plus içindeki kopyayı güncellemenizi önerir; **Kalıp Ayarları** içindeki *"Orijinal Stoll Editörüne Dön"* butonuyla her zaman eski editöre dönebilirsiniz.
+- **M1plus Varsayılan Editör Entegrasyonu:** İlk açılış penceresinden veya **Kalıp Ayarları**'ndan tek tıkla M1plus'ın varsayılan editörü yapılabilir. Yeni bir sürüm indirildiğinde M1plus içindeki kopyayı **Kalıp Ayarları → Kopyayı Güncelle** ile kolayca güncelleyebilir; **Orijinal Stoll Editörüne Dön** butonuyla her zaman eski editöre dönebilirsiniz.
+- **Tablo & Görünüm Kontrolleri:** Çoklu satır seçimi, sağ tık **Simetrik Yapıştır**, `Görünüm` menüsünden veya `Ctrl + Mouse Tekerleği` ile satır yüksekliği ayarlama desteği.
 - **Tam Kayıpsız & Atomik `.shp` / `.shv` Kayıt:** UTF-16LE OLE2 Compound File Binary (CFB v3) yapısını korur; ağ veya USB kopmasında dosyayı bozmayan güvenli atomik kayıt yapar.
 - **Klavye Dostu Kullanım:** Değişiklik sonrası çıkış onayında **Evet** varsayılan seçilidir (`Enter`/`Space` ile kaydedip çıkar); tüm uyarı ve ayar pencereleri `Esc` tuşuyla kapanır.
 - **Hızlı Değer Girişi:** Üst şeritten canlı `Yönergeler` (`Reglan`, `Artırma`, `Boy`), tüm açılır listelerde fare tekerleği desteği, modül asansöründe seçili modüle otomatik odaklanma ve ortalanmış `+ Satır Ekle | + Bitiş Çizgisi Ekle` çubuğu.
@@ -156,7 +157,7 @@ Significant effort has gone into building this tool, and it will continue to rec
 | **Pattern Comparison** | Single pattern at a time | **Ghost Compare Mode** overlays multiple sizes with live width/height & per-row diff cards |
 | **Multi-Pattern Workflow** | Separate windows per file | Multi-selected files open in a single window (`Window` menu / `Ctrl+Tab`) |
 | **M1plus Drag & Drop** | Internal only | Drag modules directly from M1plus Module Explorer (including local modules) into Line Properties |
-| **Curve & Raglan Calculation** | Basic curve tools | `Line`, `J` (4 intensities: Soft–Extra Deep), `Reverse J`, `S-Curve`, `Double Stitch` / `Single System` |
+| **Curve & Raglan Calculation** | Basic curve tools | `Line`, `J` (4 intensities: Soft–Extra Deep), `Reverse J`, `S-Curve`, `Double Stitch` / `Left/Right Offset` |
 | **Smart Min Stitch Balancing** | Manual step adjustments needed | Automatically balances sub-minimum steps from optimal neighbors while preserving the overall silhouette |
 | **Interactive Graph Control Points** | Edited via numeric table values | Right-click the curve preview to add/delete and drag control points (`PCHIP` monotonic spline) |
 | **Recalculate from Total Height / Width** | Edited row by row | Click total **Height / Width** in the table header to recalculate the entire curve immediately |

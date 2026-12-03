@@ -1565,7 +1565,51 @@ pub fn compress_pairs_to_steps(
             raw: Default::default(),
         });
     }
+    compress_repeating_groups(&mut steps);
+    renumber_steps(&mut steps);
     steps
+}
+
+/// Collapse consecutive repeating multi-row patterns (period 2..=6, >= 2 repeats)
+/// into Stoll `GruppenTagId` / `GruppenFaktor` groups so formulas stay compact.
+fn compress_repeating_groups(steps: &mut Vec<CurveStep>) {
+    if steps.len() < 4 {
+        return;
+    }
+    let key = |s: &CurveStep| (s.step_width, s.step_height, s.factor);
+    let mut out: Vec<CurveStep> = Vec::with_capacity(steps.len());
+    let mut next_gid = 1i32;
+    let mut i = 0usize;
+    while i < steps.len() {
+        let mut matched = false;
+        let max_p = ((steps.len() - i) / 2).min(6);
+        for p in 2..=max_p {
+            let mut reps = 1usize;
+            while i + (reps + 1) * p <= steps.len()
+                && (0..p).all(|k| key(&steps[i + k]) == key(&steps[i + reps * p + k]))
+            {
+                reps += 1;
+            }
+            if reps >= 2 {
+                let gid = next_gid;
+                next_gid += 1;
+                for k in 0..p {
+                    let mut st = steps[i + k].clone();
+                    st.group_tag_id = gid;
+                    st.group_factor = if k == 0 { reps as i32 } else { 0 };
+                    out.push(st);
+                }
+                i += reps * p;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            out.push(steps[i].clone());
+            i += 1;
+        }
+    }
+    *steps = out;
 }
 
 fn renumber_steps(steps: &mut [CurveStep]) {

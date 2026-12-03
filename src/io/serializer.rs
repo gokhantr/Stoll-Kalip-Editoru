@@ -1,5 +1,5 @@
 use crate::model::{
-    enums::{format_01, format_ja_nein},
+    enums::{format_01, format_ja_nein, LineFunction},
     BindingOffProps, ConnectPoint, ConnectionPoints, CurveData, CurveStep, FadeOutProps,
     FormDocument, FormHeader, KanteChildSlot, LineSegment, ModuleAssignment, NarrowingProps,
     PointEntry, PointOffset, RawSectionMeta, ShapeElement, WideningProps,
@@ -515,7 +515,17 @@ fn write_kante(out: &mut String, k: &LineSegment) {
         ("Reihen", Some(k.rows.to_string())),
         ("Gruppe", Some(k.group.to_string())),
         ("Kommentar", (!k.comment.is_empty()).then(|| k.comment.clone())),
-        ("Funktion", Some(k.function.to_id().to_string())),
+        (
+            "Funktion",
+            Some(
+                (if k.function == LineFunction::NarrowingMulti {
+                    LineFunction::Narrowing.to_id()
+                } else {
+                    k.function.to_id()
+                })
+                .to_string(),
+            ),
+        ),
         ("UserSetFunction", Some(format_01(k.user_set_function).to_string())),
         ("StufungX", Some(k.step_x.to_string())),
         ("StufungY", Some(k.step_y.to_string())),
@@ -642,7 +652,14 @@ fn write_kante(out: &mut String, k: &LineSegment) {
                     KeyEmit::Replace(k.comment.clone())
                 }
             }
-            "Funktion" => KeyEmit::Replace(k.function.to_id().to_string()),
+            "Funktion" => KeyEmit::Replace(
+                (if k.function == LineFunction::NarrowingMulti {
+                    LineFunction::Narrowing.to_id()
+                } else {
+                    k.function.to_id()
+                })
+                .to_string(),
+            ),
             "UserSetFunction" => {
                 KeyEmit::Replace(fmt_bool_preserving(&k.raw, key, k.user_set_function, false))
             }

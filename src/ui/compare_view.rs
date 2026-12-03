@@ -316,6 +316,7 @@ impl CompareState {
         self.need_autofit = true;
     }
 
+    #[allow(dead_code)]
     pub fn remove_layer(&mut self, idx: usize) {
         if idx >= self.layers.len() {
             return;
@@ -804,7 +805,7 @@ pub fn show_compare_view(
                 if ui
                     .selectable_label(
                         compare.align == CompareAlign::BottomCenter,
-                        egui::RichText::new("Alt Orta (Etek)").font(regular_font(11.0)),
+                        egui::RichText::new("Alt").font(regular_font(11.0)),
                     )
                     .clicked()
                 {
@@ -814,7 +815,7 @@ pub fn show_compare_view(
                 if ui
                     .selectable_label(
                         compare.align == CompareAlign::TopCenter,
-                        egui::RichText::new("Üst Orta (Omuz)").font(regular_font(11.0)),
+                        egui::RichText::new("Üst").font(regular_font(11.0)),
                     )
                     .clicked()
                 {
@@ -950,8 +951,11 @@ pub fn show_compare_view(
                 );
             } else if compare.sidebar_tab == CompareSidebarTab::Summary {
                 // ── TAB 1: SUMMARY LAYER CARDS ──────────────────────────────
-                let mut remove_idx: Option<usize> = None;
                 let mut new_base: Option<usize> = None;
+                let drag_id = ui.make_persistent_id("cmp_card_drag_src");
+                let mut drag_src: Option<usize> = ui.ctx().data_mut(|d| d.get_temp(drag_id));
+                let mut drag_drop_target: Option<usize> = None;
+                let mut drop_commit: Option<(usize, usize)> = None;
 
                 // Snapshot reference indices before mutable loop
                 let ref_indices: Vec<Option<usize>> = (0..compare.layers.len())
@@ -991,45 +995,54 @@ pub fn show_compare_view(
                                 .corner_radius(CornerRadius::ZERO)
                                 .inner_margin(Margin::symmetric(8, 7))
                                 .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (swatch_r, _) = ui.allocate_exact_size(
-                                            vec2(12.0, 12.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            swatch_r,
-                                            CornerRadius::same(3),
-                                            layer.color,
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&layer.label)
-                                                    .font(bold_font(11.5))
-                                                    .color(colors::TEXT_BLACK),
-                                            )
-                                            .truncate(),
-                                        );
-                                        if is_base {
+                                    let hdr_resp = ui
+                                        .horizontal(|ui| {
                                             ui.label(
-                                                egui::RichText::new("BAZ")
-                                                    .font(bold_font(9.5))
-                                                    .color(layer.color),
+                                                egui::RichText::new("⋮⋮")
+                                                    .font(bold_font(11.0))
+                                                    .color(colors::TEXT_DISABLED),
                                             );
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .small_button("×")
-                                                    .on_hover_text("Karşılaştırmadan kaldır")
-                                                    .clicked()
-                                                {
-                                                    remove_idx = Some(idx);
-                                                    inner_control_clicked = true;
-                                                }
-                                            },
-                                        );
-                                    });
+                                            let (swatch_r, _) = ui.allocate_exact_size(
+                                                vec2(12.0, 12.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                swatch_r,
+                                                CornerRadius::same(3),
+                                                layer.color,
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&layer.label)
+                                                        .font(bold_font(11.5))
+                                                        .color(colors::TEXT_BLACK),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if is_base {
+                                                ui.label(
+                                                    egui::RichText::new("BAZ")
+                                                        .font(bold_font(9.5))
+                                                        .color(layer.color),
+                                                );
+                                            }
+                                            ui.allocate_space(vec2(ui.available_width().max(0.0), 14.0));
+                                        })
+                                        .response
+                                        .interact(Sense::click_and_drag());
+                                    if hdr_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                    }
+                                    if hdr_resp.drag_started() {
+                                        drag_src = Some(idx);
+                                        ui.ctx().data_mut(|d| d.insert_temp(drag_id, idx));
+                                    }
+                                    if hdr_resp.dragged() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                    }
+                                    if hdr_resp.clicked() {
+                                        new_base = Some(idx);
+                                    }
 
                                     ui.add_space(3.0);
                                     ui.horizontal(|ui| {
@@ -1189,21 +1202,64 @@ pub fn show_compare_view(
                                 })
                                 .response;
 
-                            let card_click = card_resp.interact(Sense::click());
-                            if card_click.hovered() {
+                            if card_resp.hovered() {
                                 frame_hovered_layer = Some(idx);
                             }
-                            if !inner_control_clicked && card_click.clicked() {
-                                new_base = Some(idx);
+                            if let Some(src) = drag_src {
+                                if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                                    if card_resp.rect.contains(p) {
+                                        let insert_at = if p.y < card_resp.rect.center().y {
+                                            idx
+                                        } else {
+                                            idx + 1
+                                        };
+                                        drag_drop_target = Some(insert_at);
+                                        let line_y = if p.y < card_resp.rect.center().y {
+                                            card_resp.rect.top()
+                                        } else {
+                                            card_resp.rect.bottom()
+                                        };
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(card_resp.rect.left(), line_y),
+                                                egui::pos2(card_resp.rect.right(), line_y),
+                                            ],
+                                            Stroke::new(2.0_f32, colors::WIN_BLUE),
+                                        );
+                                    }
+                                }
+                                if ui.input(|i| i.pointer.any_released()) {
+                                    if let Some(dst) = drag_drop_target {
+                                        drop_commit = Some((src, dst));
+                                    }
+                                }
                             }
+                            let _ = inner_control_clicked;
                         }
                     });
 
+                if ui.input(|i| i.pointer.any_released()) {
+                    ui.ctx().data_mut(|d| d.remove::<usize>(drag_id));
+                }
+                if let Some((src, dst)) = drop_commit {
+                    if src < compare.layers.len() {
+                        let target = dst.min(compare.layers.len());
+                        if target != src && target != src + 1 {
+                            let item = compare.layers.remove(src);
+                            let ins = if target > src { target - 1 } else { target };
+                            compare.layers.insert(ins, item);
+                            if compare.base_index == src {
+                                compare.base_index = ins;
+                            } else if src < compare.base_index && ins >= compare.base_index {
+                                compare.base_index -= 1;
+                            } else if src > compare.base_index && ins <= compare.base_index {
+                                compare.base_index += 1;
+                            }
+                        }
+                    }
+                }
                 if let Some(nb) = new_base {
                     compare.set_base(nb);
-                }
-                if let Some(ri) = remove_idx {
-                    compare.remove_layer(ri);
                 }
             } else {
                 // ── TAB 2: PER-ROW DIFFS (Omuz, Kol Evi, Yaka, Ense...) ─────

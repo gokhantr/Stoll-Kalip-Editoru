@@ -17,8 +17,8 @@ pub mod colors {
     pub const INPUT_BG: Color32 = Color32::from_rgb(0xFA, 0xFB, 0xFE);
     /// Disabled input / panel sunken background (`#EBEEF4`)
     pub const INPUT_DISABLED_BG: Color32 = Color32::from_rgb(0xEB, 0xEE, 0xF4);
-    /// Read-only / greyed grid cell background (`#EBEEF4`)
-    pub const CELL_READONLY_BG: Color32 = Color32::from_rgb(0xEB, 0xEE, 0xF4);
+    /// Read-only / greyed grid cell background (`#D4D8E0`)
+    pub const CELL_READONLY_BG: Color32 = Color32::from_rgb(0xD4, 0xD8, 0xE0);
     /// Button face inside grid (`Kavis` button)
     pub const CELL_BTN_BG: Color32 = Color32::from_rgb(0xF1, 0xF4, 0xF9);
     /// Closing row highlight green (`#DCFCE7`)
@@ -214,6 +214,14 @@ pub fn readonly_cell_bg() -> Color32 {
     }
 }
 
+pub fn grid_border_color() -> Color32 {
+    if is_classic_theme() {
+        Color32::BLACK
+    } else {
+        Color32::from_rgb(0x78, 0x86, 0x99)
+    }
+}
+
 pub fn closing_row_bg() -> Color32 {
     if is_classic_theme() {
         Color32::from_rgb(0x68, 0xC8, 0x68)
@@ -325,6 +333,7 @@ pub fn apply_win32_theme(ctx: &egui::Context) {
     style.spacing.combo_height = 240.0;
     style.spacing.scroll.bar_width = 10.0;
     style.spacing.scroll.floating = false;
+    style.spacing.scroll.foreground_color = false;
 
     style.text_styles = [
         (TextStyle::Small, FontId::new(10.5, FontFamily::Proportional)),

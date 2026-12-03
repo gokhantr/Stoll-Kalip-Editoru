@@ -464,7 +464,7 @@ impl FormatConvertDialogState {
             let default_name = format!("{base_name}.{default_ext}");
             let _topmost_guard =
                 stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
-            let dialog = rfd::FileDialog::new()
+            let mut dialog = rfd::FileDialog::new()
                 .set_file_name(&default_name)
                 .add_filter(
                     if is_mm {
@@ -475,6 +475,21 @@ impl FormatConvertDialogState {
                     &[default_ext],
                 )
                 .add_filter("Tüm Stoll Kalıpları (*.shp, *.shv)", &["shp", "shv"]);
+            if let Some(dir) = doc
+                .file_path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .filter(|d| d.exists())
+                .or_else(|| {
+                    state
+                        .recent_files
+                        .first()
+                        .and_then(|p| p.parent())
+                        .filter(|d| d.exists())
+                })
+            {
+                dialog = dialog.set_directory(dir);
+            }
 
             if let Some(path) = dialog.save_file() {
                 match prepare_and_save_doc(doc, &path, true) {

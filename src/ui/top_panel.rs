@@ -221,7 +221,9 @@ pub fn show_summary_strip(
         ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
+            let inner_w = ui.available_width();
+            let single_row = inner_w >= 760.0;
+            let show_left_metrics = |ui: &mut Ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0 * scale, 4.0);
 
                 match &data {
@@ -347,8 +349,9 @@ pub fn show_summary_strip(
                         );
                     }
                 }
+            };
 
-                // Right-hand Yönergeler (Reglan / Artırma / Boy) spinners — live apply on change!
+            let mut show_directives = |ui: &mut Ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let step_vals: Vec<i32> = (1..=20).collect();
@@ -424,9 +427,36 @@ pub fn show_summary_strip(
                         actions.push(AppAction::ApplyDirectivesLive);
                     }
 
-                    summary_divider(ui, scale);
+                    if single_row {
+                        summary_divider(ui, scale);
+                    }
                 });
-            });
+            };
+
+            if single_row {
+                ui.horizontal(|ui| {
+                    let right_w = 255.0 * scale;
+                    let left_w = (inner_w - right_w - 8.0).max(160.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(left_w, 34.0 * scale),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            show_left_metrics(ui);
+                        },
+                    );
+                    show_directives(ui);
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    show_left_metrics(ui);
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    show_directives(ui);
+                });
+            }
         });
 }
 
@@ -634,58 +664,6 @@ pub fn show_settings_popover(
                                             doc.dirty = true;
                                         }
                                     });
-                                });
-
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{:.0} mm İlmek Yoğunluğu:",
-                                        doc.header.density_base_mm
-                                    ))
-                                    .font(regular_font(10.5)),
-                                );
-                                ui.horizontal(|ui| {
-                                    inline_micro_icon(ui, IconKind::HorizontalArrow, 14.0);
-                                    let mut new_dx: Option<f64> = None;
-                                    let mut new_dy: Option<f64> = None;
-                                    if let Some(txt) = win32_numeric_text_edit(
-                                        ui,
-                                        "settings_density_x",
-                                        format!("{:.2}", doc.header.density_x),
-                                        56.0,
-                                        true,
-                                    ) {
-                                        if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                                            if v > 0.0 && v.is_finite() {
-                                                let clamped = v.clamp(1.0, 500.0);
-                                                if (clamped - doc.header.density_x).abs() > 1e-6 {
-                                                    new_dx = Some(clamped);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    inline_micro_icon(ui, IconKind::VerticalArrow, 14.0);
-                                    if let Some(txt) = win32_numeric_text_edit(
-                                        ui,
-                                        "settings_density_y",
-                                        format!("{:.2}", doc.header.density_y),
-                                        56.0,
-                                        true,
-                                    ) {
-                                        if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                                            if v > 0.0 && v.is_finite() {
-                                                let clamped = v.clamp(1.0, 500.0);
-                                                if (clamped - doc.header.density_y).abs() > 1e-6 {
-                                                    new_dy = Some(clamped);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if new_dx.is_some() || new_dy.is_some() {
-                                        actions.push(AppAction::SetDensity {
-                                            density_x: new_dx,
-                                            density_y: new_dy,
-                                        });
-                                    }
                                 });
 
                                 let kw_enabled = doc.header.cut_type >= 0;

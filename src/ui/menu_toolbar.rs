@@ -358,6 +358,37 @@ pub fn show_menu_bar(
                             ui.close_menu();
                         }
                     });
+                    ui.menu_button("Satır Özellikleri", |ui| {
+                        ui.set_min_width(220.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Satır yüksekliği:");
+                            let cur_rh = state.user_settings.grid_row_height.unwrap_or(28.0);
+                            if ui.small_button(" - ").clicked() {
+                                let next = (cur_rh - 1.0).clamp(16.0, 48.0).round();
+                                state.user_settings.grid_row_height = Some(next);
+                                actions.push(AppAction::SaveUserSettings);
+                            }
+                            ui.label(format!("{:.0} px", cur_rh));
+                            if ui.small_button(" + ").clicked() {
+                                let next = (cur_rh + 1.0).clamp(16.0, 48.0).round();
+                                state.user_settings.grid_row_height = Some(next);
+                                actions.push(AppAction::SaveUserSettings);
+                            }
+                            if ui.small_button("Otomatik").clicked() {
+                                state.user_settings.grid_row_height = None;
+                                actions.push(AppAction::SaveUserSettings);
+                            }
+                        });
+                        if ui
+                            .checkbox(
+                                &mut state.user_settings.bold_grid_values,
+                                "Tablo değerlerini koyu yaz",
+                            )
+                            .changed()
+                        {
+                            actions.push(AppAction::SaveUserSettings);
+                        }
+                    });
                 });
 
                 // ── Çizgiler-Giriş ──────────────────────────────────────────────

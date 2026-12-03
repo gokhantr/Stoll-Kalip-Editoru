@@ -40,6 +40,10 @@ pub struct UserSettings {
     pub snap_even_rows: bool,
     pub default_even_courses: bool,
     pub splitter_width: Option<f32>,
+    pub grid_row_height: Option<f32>,
+    pub curve_row_height: Option<f32>,
+    pub bold_grid_values: bool,
+    pub elements_panel_height: Option<f32>,
     pub show_dimensions: bool,
     pub show_detail_columns: bool,
     pub sign_mode_knitting: bool,
@@ -70,6 +74,10 @@ impl Default for UserSettings {
             snap_even_rows: false,
             default_even_courses: false,
             splitter_width: None,
+            grid_row_height: None,
+            curve_row_height: None,
+            bold_grid_values: false,
+            elements_panel_height: None,
             show_dimensions: true,
             show_detail_columns: false,
             sign_mode_knitting: false,
@@ -186,6 +194,22 @@ impl UserSettings {
                 out.push_str(&format!("SplitterWidth={sw:.2}\r\n"));
             }
         }
+        if let Some(rh) = self.grid_row_height {
+            if rh.is_finite() && (16.0..=48.0).contains(&rh) {
+                out.push_str(&format!("GridRowHeight={rh:.1}\r\n"));
+            }
+        }
+        if let Some(rh) = self.curve_row_height {
+            if rh.is_finite() && (16.0..=48.0).contains(&rh) {
+                out.push_str(&format!("CurveRowHeight={rh:.1}\r\n"));
+            }
+        }
+        out.push_str(&format!("BoldGridValues={}\r\n", if self.bold_grid_values { 1 } else { 0 }));
+        if let Some(eh) = self.elements_panel_height {
+            if eh.is_finite() && (110.0..=600.0).contains(&eh) {
+                out.push_str(&format!("ElementsPanelHeight={eh:.1}\r\n"));
+            }
+        }
         if let Some(v) = self.window_x {
             out.push_str(&format!("WindowX={v}\r\n"));
         }
@@ -300,6 +324,32 @@ impl UserSettings {
                     if let Ok(val) = v.replace(',', ".").parse::<f32>() {
                         if val.is_finite() && (160.0..=4000.0).contains(&val) {
                             s.splitter_width = Some(val);
+                        }
+                    }
+                }
+                "GridRowHeight" | "grid_row_height" => {
+                    if let Ok(val) = v.replace(',', ".").parse::<f32>() {
+                        if val.is_finite() && (16.0..=48.0).contains(&val) {
+                            s.grid_row_height = Some(val);
+                        }
+                    }
+                }
+                "CurveRowHeight" | "curve_row_height" => {
+                    if let Ok(val) = v.replace(',', ".").parse::<f32>() {
+                        if val.is_finite() && (16.0..=48.0).contains(&val) {
+                            s.curve_row_height = Some(val);
+                        }
+                    }
+                }
+                "BoldGridValues" | "bold_grid_values" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.bold_grid_values = b;
+                    }
+                }
+                "ElementsPanelHeight" | "elements_panel_height" => {
+                    if let Ok(val) = v.replace(',', ".").parse::<f32>() {
+                        if val.is_finite() && (110.0..=600.0).contains(&val) {
+                            s.elements_panel_height = Some(val);
                         }
                     }
                 }

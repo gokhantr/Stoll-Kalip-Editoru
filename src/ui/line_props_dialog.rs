@@ -36,13 +36,13 @@ const ALL_STRUCTURES_NONE: i64 = 2_147_483_647;
 
 #[inline]
 fn is_for_all_structures(val: i64) -> bool {
-    (0..12).contains(&val)
+    (0..=12).contains(&val)
 }
 
 #[inline]
 fn encode_for_all_structures(enabled: bool, struct_idx: usize) -> i64 {
     if enabled {
-        (struct_idx.min(11)) as i64
+        (struct_idx.min(12)) as i64
     } else {
         ALL_STRUCTURES_NONE
     }
@@ -771,7 +771,7 @@ impl LinePropsDialogState {
         let cur_lbl = self.working.function.label_tr();
         ui.add_enabled_ui(!is_base_line, |ui| {
             let mut funcs: Vec<(LineFunction, &str)> = vec![
-                (LineFunction::None, "(Yok)"),
+                (LineFunction::None, " "),
                 (LineFunction::Narrowing, "Reglan"),
                 (LineFunction::Widening, "Artırma"),
                 (LineFunction::BindOff, "Remayözleme"),
@@ -784,7 +784,7 @@ impl LinePropsDialogState {
             let combo_resp = win32_combo_scope(ui, |ui| {
                 egui::ComboBox::from_id_salt(id_salt)
                     .width(width)
-                    .selected_text(if cur_lbl.is_empty() { "(Yok)" } else { cur_lbl })
+                    .selected_text(cur_lbl)
                     .show_ui(ui, |ui| {
                         for &(func, lbl) in &funcs {
                             ui.selectable_value(&mut self.working.function, func, lbl);
@@ -798,8 +798,31 @@ impl LinePropsDialogState {
                 let func = self.working.function;
                 self.working.user_set_function = true;
                 match func {
-                    LineFunction::Narrowing | LineFunction::NarrowingMulti => {
-                        self.working.narrowing.get_or_insert_with(Default::default);
+                    LineFunction::Narrowing => {
+                        self.reglan_multistage = false;
+                        let nar = self.working.narrowing.get_or_insert_with(Default::default);
+                        for m in &mut nar.modules {
+                            if m.fair_isle_status == 1 || m.fair_isle_status == 2 {
+                                m.fair_isle_status = 0;
+                            }
+                        }
+                        self.working.ensure_child_slot(KanteChildSlot::Narrowing);
+                    }
+                    LineFunction::NarrowingMulti => {
+                        self.reglan_multistage = true;
+                        let nar = self.working.narrowing.get_or_insert_with(Default::default);
+                        nar.for_all_structures = 0;
+                        let m = get_or_insert_module(&mut nar.modules, 0, false);
+                        if m.fair_isle_status != 1 && m.fair_isle_status != 2 {
+                            m.fair_isle_status = 1;
+                        }
+                        if !self.working.is_curve() {
+                            self.working.step_x = self.working.stitches;
+                            self.working.step_y = self.working.rows;
+                            self.working.step_factor = 1;
+                            self.working.rest_x = 0;
+                            self.working.rest_y = 0;
+                        }
                         self.working.ensure_child_slot(KanteChildSlot::Narrowing);
                     }
                     LineFunction::Widening => {
@@ -1246,6 +1269,13 @@ impl LinePropsDialogState {
             if is_multi {
                 self.working.function = LineFunction::NarrowingMulti;
                 self.working.user_set_function = true;
+                if !self.working.is_curve() {
+                    self.working.step_x = self.working.stitches;
+                    self.working.step_y = self.working.rows;
+                    self.working.step_factor = 1;
+                    self.working.rest_x = 0;
+                    self.working.rest_y = 0;
+                }
             } else if self.working.function == LineFunction::NarrowingMulti {
                 self.working.function = LineFunction::Narrowing;
             }
@@ -1411,6 +1441,16 @@ impl LinePropsDialogState {
         }
 
         if props != before_props {
+            if props.for_all_structures != before_props.for_all_structures {
+                let active_w = get_or_default_module(&props.modules, final_id, for_all_flag).width;
+                if active_w > 0 {
+                    if let Some(ref mut curve) = self.working.curve {
+                        for st in &mut curve.steps {
+                            st.narrowing_width = active_w;
+                        }
+                    }
+                }
+            }
             self.working.narrowing = Some(props);
             self.working.ensure_child_slot(KanteChildSlot::Narrowing);
         }
@@ -1559,6 +1599,16 @@ impl LinePropsDialogState {
         }
 
         if props != before_props {
+            if props.for_all_structures != before_props.for_all_structures {
+                let active_w = get_or_default_module(&props.modules, final_id, for_all_flag).width;
+                if active_w > 0 {
+                    if let Some(ref mut curve) = self.working.curve {
+                        for st in &mut curve.steps {
+                            st.widening_width = active_w;
+                        }
+                    }
+                }
+            }
             self.working.widening = Some(props);
             self.working.ensure_child_slot(KanteChildSlot::Widening);
         }
@@ -1776,6 +1826,14 @@ impl LinePropsDialogState {
         }
 
         if props != before_props {
+            if props.for_all_structures != before_props.for_all_structures {
+                let active_w = get_or_default_module(&props.modules, final_id, for_all_flag).width;
+                if let Some(ref mut curve) = self.working.curve {
+                    for st in &mut curve.steps {
+                        st.fade_out_width = active_w;
+                    }
+                }
+            }
             self.working.fade_out = Some(props);
             self.working.ensure_child_slot(KanteChildSlot::FadeOut);
         }
@@ -2095,7 +2153,7 @@ impl LinePropsDialogState {
                     .show(ui, |ui| {
                         ui.set_width(184.0);
                         ui.set_min_height(list_h);
-                        let row_h = list_h / 12.0;
+                        let row_h = list_h / (KNITTING_STRUCTURES.len() as f32);
                         let drop_hi_stroke = Stroke::new(2.0_f32, Color32::from_rgb(0x16, 0xA3, 0x4A));
                         if multistage_mode {
                             let (row_rect, _) =
@@ -2137,7 +2195,7 @@ impl LinePropsDialogState {
                                 }
                             }
                         } else {
-                            for (idx, ks) in KNITTING_STRUCTURES.iter().take(12).enumerate() {
+                            for (idx, ks) in KNITTING_STRUCTURES.iter().enumerate() {
                                 let (row_rect, resp) =
                                     ui.allocate_exact_size(vec2(182.0, row_h), Sense::click());
                                 let painter = ui.painter();
@@ -3136,7 +3194,7 @@ impl NecklinePropsDialogState {
                 ..PointEntry::default()
             });
             self.selected_struct = if is_for_all_structures(pt.for_all_structures) {
-                (pt.for_all_structures as usize).min(11)
+                (pt.for_all_structures as usize).min(12)
             } else {
                 0
             };
@@ -3277,7 +3335,7 @@ impl NecklinePropsDialogState {
                                     is_for_all_structures(self.working_point.for_all_structures);
                                 if for_all_flag {
                                     self.selected_struct =
-                                        (self.working_point.for_all_structures as usize).min(11);
+                                        (self.working_point.for_all_structures as usize).min(12);
                                 }
                                 let active_id = self.selected_struct as i32;
                                 let mut cur_guid = get_or_default_module(
@@ -3320,9 +3378,9 @@ impl NecklinePropsDialogState {
                                                 .show(ui, |ui| {
                                                     ui.set_width(184.0);
                                                     ui.set_min_height(list_h);
-                                                    let row_h = list_h / 12.0;
+                                                    let row_h = list_h / (KNITTING_STRUCTURES.len() as f32);
                                                     for (idx, ks) in
-                                                        KNITTING_STRUCTURES.iter().take(12).enumerate()
+                                                        KNITTING_STRUCTURES.iter().enumerate()
                                                     {
                                                         let (row_rect, resp) = ui
                                                             .allocate_exact_size(

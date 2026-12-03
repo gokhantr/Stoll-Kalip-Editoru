@@ -17,7 +17,7 @@ use stoll_kalip_editoru::model::{
 use crate::ui::icons::{paint_icon_scaled, paint_studio_glyph, IconKind, StudioGlyph};
 use crate::ui::theme::{
     apply_pristine_zero_guard, bold_font, bold_italic_font, card_bg, closing_row_bg, colors,
-    cycle_combo_on_wheel, paint_win32_3d_button, readonly_cell_bg, regular_font,
+    cycle_combo_on_wheel, grid_border_color, paint_win32_3d_button, readonly_cell_bg, regular_font,
     studio_card_frame, win32_button,
 };
 use crate::ui::{
@@ -959,7 +959,13 @@ fn show_lines_grid_for_side(
     let ref_w = base_total_w.max(520.0);
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
-    let metrics = compute_grid_metrics(avail_w, ref_w);
+    let mut metrics = compute_grid_metrics(avail_w, ref_w);
+    metrics.row_h = state
+        .user_settings
+        .grid_row_height
+        .unwrap_or(28.0)
+        .clamp(16.0, 48.0)
+        .round();
 
     let row_count = doc
         .elements
@@ -1043,17 +1049,76 @@ fn show_lines_grid_for_side(
                     let (grid_rect, _) =
                         ui.allocate_exact_size(vec2(canvas_w, canvas_h), Sense::hover());
 
+                    if ui.rect_contains_pointer(grid_rect) {
+                        let notch_steps: i32 = ui.input(|i| {
+                            let mut steps = 0i32;
+                            for ev in &i.events {
+                                if let egui::Event::MouseWheel { unit, delta, modifiers } = ev {
+                                    if modifiers.ctrl && delta.y.abs() > 0.001 {
+                                        match unit {
+                                            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                                                steps += if delta.y > 0.0 { 1 } else { -1 };
+                                            }
+                                            egui::MouseWheelUnit::Point => {
+                                                let acc_id = ui.id().with("ctrl_wheel_rh_acc");
+                                                let mut acc: f32 = ui.ctx().data_mut(|d| d.get_temp(acc_id).unwrap_or(0.0));
+                                                acc += delta.y;
+                                                while acc >= 24.0 {
+                                                    steps += 1;
+                                                    acc -= 24.0;
+                                                }
+                                                while acc <= -24.0 {
+                                                    steps -= 1;
+                                                    acc += 24.0;
+                                                }
+                                                ui.ctx().data_mut(|d| d.insert_temp(acc_id, acc));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            steps
+                        });
+                        if notch_steps != 0 {
+                            let cur = state.user_settings.grid_row_height.unwrap_or(row_h);
+                            let next = (cur + notch_steps as f32).clamp(16.0, 48.0).round();
+                            if (next - cur).abs() > 0.5 || state.user_settings.grid_row_height.is_none() {
+                                state.user_settings.grid_row_height = Some(next);
+                                let _ = state.user_settings.save();
+                            }
+                        }
+                    }
+
                     let painter = ui.painter().clone();
 
                     // ── Header Row ───────────────────────────────────────────────
                     let mut x = grid_rect.left();
                     for &(col, w) in &visible_cols {
                         let cell_r = Rect::from_min_size(pos2(x, grid_rect.top()), vec2(w, header_h));
-                        painter.rect_filled(cell_r, CornerRadius::ZERO, Color32::from_rgb(0xF8, 0xFA, 0xFC));
+                        let mut hdr_bg = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+                        let mut hdr_fg = colors::TEXT_SECONDARY;
+                        if col == LineCol::No && row_count > 0 {
+                            let hdr_resp = ui.interact(
+                                cell_r,
+                                ui.id().with(("lines_grid_select_all", side as u8)),
+                                Sense::click(),
+                            );
+                            if hdr_resp.hovered() {
+                                hdr_bg = colors::WIN_BLUE_HOVER;
+                                hdr_fg = colors::TEXT_BLACK;
+                            }
+                            if hdr_resp.clicked() {
+                                state.editing_cell = None;
+                                state.active_table_side = side;
+                                state.selected_rows = (0..row_count).collect();
+                                state.focused_cell = Some((0, 0));
+                            }
+                        }
+                        painter.rect_filled(cell_r, CornerRadius::ZERO, hdr_bg);
                         painter.rect_stroke(
                             cell_r,
                             CornerRadius::ZERO,
-                            Stroke::new(0.8_f32, colors::BORDER_MID),
+                            Stroke::new(0.5_f32, grid_border_color()),
                             egui::StrokeKind::Inside,
                         );
                         let title = line_col_header(col, is_mm, unit_cm);
@@ -1062,7 +1127,7 @@ fn show_lines_grid_for_side(
                             Align2::CENTER_CENTER,
                             title,
                             bold_font(metrics.header_font_sz),
-                            colors::TEXT_SECONDARY,
+                            hdr_fg,
                         );
                         x += w;
                     }
@@ -1130,6 +1195,7 @@ fn show_lines_grid_for_side(
                             .map(|c| !c.steps.is_empty())
                             .unwrap_or(false);
                         let func_id = line_snap.function.to_id();
+                        let edit_func_id = if line_is_multistage(line_snap) { 9 } else { func_id };
                         let is_base_row = doc
                             .elements
                             .get(elem_idx)
@@ -1151,10 +1217,11 @@ fn show_lines_grid_for_side(
                             let editable = !read_only_mirrored
                                 && is_line_cell_editable(
                                     col,
+                                    line_snap,
                                     has_curve,
                                     is_base_row,
                                     is_closing,
-                                    func_id,
+                                    edit_func_id,
                                     is_sloped,
                                 );
 
@@ -1228,7 +1295,7 @@ fn show_lines_grid_for_side(
                                 painter.rect_stroke(
                                     cell_r,
                                     CornerRadius::ZERO,
-                                    Stroke::new(0.8_f32, colors::BORDER_MID),
+                                    Stroke::new(0.5_f32, grid_border_color()),
                                     egui::StrokeKind::Inside,
                                 );
                                 if resp.clicked() && btn_enabled {
@@ -1243,6 +1310,19 @@ fn show_lines_grid_for_side(
                                     actions.push(AppAction::OpenCurveEditor { line_idx: r });
                                 }
                                 if !read_only_mirrored {
+                                    if resp.secondary_clicked()
+                                        && (state.active_table_side != side
+                                            || !state.selected_rows.contains(&r))
+                                    {
+                                        state.active_table_side = side;
+                                        state.table_mode = if side == LineSide::Left {
+                                            TableMode::LeftLines
+                                        } else {
+                                            TableMode::RightLines
+                                        };
+                                        state.select_single_row(r);
+                                        state.focused_cell = Some((r, vis_ci));
+                                    }
                                     resp.context_menu(|ui| {
                                         show_line_context_menu(
                                             ui,
@@ -1273,7 +1353,7 @@ fn show_lines_grid_for_side(
                                 painter.rect_stroke(
                                     cell_r,
                                     CornerRadius::ZERO,
-                                    Stroke::new(0.8_f32, colors::BORDER_MID),
+                                    Stroke::new(0.5_f32, grid_border_color()),
                                     egui::StrokeKind::Inside,
                                 );
                                 let hovered_fn = !read_only_mirrored && ui.rect_contains_pointer(cell_r);
@@ -1302,7 +1382,7 @@ fn show_lines_grid_for_side(
                                 painter.rect_stroke(
                                     cell_r,
                                     CornerRadius::ZERO,
-                                    Stroke::new(0.8_f32, colors::BORDER_MID),
+                                    Stroke::new(0.5_f32, grid_border_color()),
                                     egui::StrokeKind::Inside,
                                 );
                                 if col == LineCol::No && is_row_selected {
@@ -1376,7 +1456,7 @@ fn show_lines_grid_for_side(
                                     } else {
                                         bold_font(metrics.cell_font_sz)
                                     }
-                                } else if col == LineCol::No && is_row_selected {
+                                } else if (col == LineCol::No && is_row_selected) || state.user_settings.bold_grid_values {
                                     bold_font(metrics.cell_font_sz)
                                 } else {
                                     regular_font(metrics.cell_font_sz)
@@ -1591,6 +1671,19 @@ fn show_lines_grid_for_side(
                                 }
                                 // Right-click context menu (`MENU 4278`)
                                 if !read_only_mirrored {
+                                    if resp.secondary_clicked()
+                                        && (state.active_table_side != side
+                                            || !state.selected_rows.contains(&r))
+                                    {
+                                        state.active_table_side = side;
+                                        state.table_mode = if side == LineSide::Left {
+                                            TableMode::LeftLines
+                                        } else {
+                                            TableMode::RightLines
+                                        };
+                                        state.select_single_row(r);
+                                        state.focused_cell = Some((r, vis_ci));
+                                    }
                                     let resp_ctx = if col == LineCol::Stitches && is_closing {
                                         resp.on_hover_text("Otomatik kapanış (En değeri otomatik hesaplanır)")
                                     } else {
@@ -2093,7 +2186,13 @@ fn show_markers_grid_for_side(
     let base_total_w: f32 = base_cols.iter().map(|(_, w)| *w).sum();
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
-    let metrics = compute_grid_metrics(avail_w, base_total_w.max(520.0));
+    let mut metrics = compute_grid_metrics(avail_w, base_total_w.max(520.0));
+    metrics.row_h = state
+        .user_settings
+        .grid_row_height
+        .unwrap_or(28.0)
+        .clamp(16.0, 48.0)
+        .round();
     let header_h = metrics.header_h;
     let row_h = metrics.row_h;
     let footer_h = if read_only_mirrored { 0.0 } else { metrics.footer_h };
@@ -2280,15 +2379,11 @@ fn show_markers_grid_for_side(
                                 }
                             };
                             painter.rect_filled(cell_r, CornerRadius::ZERO, bg);
-                            let border_col = if ci == 0 {
-                                colors::BORDER_BLACK
-                            } else {
-                                colors::BORDER_MID
-                            };
+                            let border_col = grid_border_color();
                             painter.rect_stroke(
                                 cell_r,
                                 CornerRadius::ZERO,
-                                Stroke::new(0.8_f32, border_col),
+                                Stroke::new(0.5_f32, border_col),
                                 egui::StrokeKind::Inside,
                             );
                             if ci == 0 && selected {
@@ -2377,7 +2472,7 @@ fn show_markers_grid_for_side(
                                         pos2(cell_r.right() - metrics.cell_pad_x, cell_r.center().y),
                                     ),
                                 };
-                                let font = if ci == 0 && selected {
+                                let font = if (ci == 0 && selected) || state.user_settings.bold_grid_values {
                                     bold_font(metrics.cell_font_sz)
                                 } else {
                                     regular_font(metrics.cell_font_sz)
@@ -2450,6 +2545,19 @@ fn show_markers_grid_for_side(
                                     }
                                 }
                                 if !read_only_mirrored {
+                                    if resp.secondary_clicked()
+                                        && (state.active_table_side != side
+                                            || !state.selected_rows.contains(&r))
+                                    {
+                                        state.active_table_side = side;
+                                        state.table_mode = if side == LineSide::Left {
+                                            TableMode::LeftMarkers
+                                        } else {
+                                            TableMode::RightMarkers
+                                        };
+                                        state.select_single_row(r);
+                                        state.focused_cell = Some((r, ci));
+                                    }
                                     resp.context_menu(|ui| {
                                         if ui.button("Yeni işaretlemeyi seçilenden önce ekle").clicked() {
                                             state.active_table_side = side;
@@ -2573,7 +2681,7 @@ fn show_markers_grid_for_side(
                         painter.rect_stroke(
                             footer_r,
                             CornerRadius::ZERO,
-                            Stroke::new(0.8_f32, colors::BORDER_MID),
+                            Stroke::new(0.5_f32, grid_border_color()),
                             egui::StrokeKind::Inside,
                         );
                         painter.text(
@@ -3090,10 +3198,11 @@ fn handle_lines_grid_keyboard(
                 if let Some(&col) = visible_cols.get(c) {
                     let has_curve = line.curve.as_ref().map(|cv| !cv.steps.is_empty()).unwrap_or(false);
                     let func_id = line.function.to_id();
+                    let edit_func_id = if line_is_multistage(line) { 9 } else { func_id };
                     let is_base = el.is_base_line_row(side, r);
                     let is_closing = closing_line_index(el, side) == Some(r);
                     let is_sloped = line.stitches != 0 && line.rows != 0;
-                    if is_line_cell_editable(col, has_curve, is_base, is_closing, func_id, is_sloped) {
+                    if is_line_cell_editable(col, line, has_curve, is_base, is_closing, edit_func_id, is_sloped) {
                         let init = if clear_init {
                             String::new()
                         } else {
@@ -3133,10 +3242,11 @@ fn handle_lines_grid_keyboard(
                 if let Some(&col) = visible_cols.get(c) {
                     let has_curve = line.curve.as_ref().map(|cv| !cv.steps.is_empty()).unwrap_or(false);
                     let func_id = line.function.to_id();
+                    let edit_func_id = if line_is_multistage(line) { 9 } else { func_id };
                     let is_base = el.is_base_line_row(side, r);
                     let is_closing = closing_line_index(el, side) == Some(r);
                     let is_sloped = line.stitches != 0 && line.rows != 0;
-                    if is_line_cell_editable(col, has_curve, is_base, is_closing, func_id, is_sloped) {
+                    if is_line_cell_editable(col, line, has_curve, is_base, is_closing, edit_func_id, is_sloped) {
                         let ch = txt.chars().next().unwrap_or('\0');
                         let allow = if col == LineCol::Comment {
                             !ch.is_control()
@@ -3257,18 +3367,49 @@ fn next_editable_line_cell(
         let line = &lines[r];
         let has_curve = line.curve.as_ref().map(|cv| !cv.steps.is_empty()).unwrap_or(false);
         let func_id = line.function.to_id();
+        let edit_func_id = if line_is_multistage(line) { 9 } else { func_id };
         let is_base = el.is_base_line_row(side, r);
         let is_closing = closing_idx == Some(r);
         let is_sloped = line.stitches != 0 && line.rows != 0;
-        if is_line_cell_editable(visible_cols[c].0, has_curve, is_base, is_closing, func_id, is_sloped) {
+        if is_line_cell_editable(visible_cols[c].0, line, has_curve, is_base, is_closing, edit_func_id, is_sloped) {
             return (r, c);
         }
     }
     (cur_r, cur_c)
 }
 
+fn line_is_multistage(line: &LineSegment) -> bool {
+    use stoll_kalip_editoru::model::LineFunction;
+    line.function == LineFunction::NarrowingMulti
+        || (line.function == LineFunction::Narrowing
+            && line.narrowing.as_ref().is_some_and(|n| {
+                n.modules
+                    .iter()
+                    .any(|m| m.fair_isle_status == 1 || m.fair_isle_status == 2)
+            }))
+}
+
+fn line_width_narrow_active(line: &LineSegment) -> bool {
+    if line.function.to_id() == 2 {
+        line.widening
+            .as_ref()
+            .is_some_and(|w| (0..=12).contains(&w.for_all_structures))
+    } else {
+        line.narrowing
+            .as_ref()
+            .is_some_and(|n| (0..=12).contains(&n.for_all_structures))
+    }
+}
+
+fn line_width_fade_out_active(line: &LineSegment) -> bool {
+    line.fade_out
+        .as_ref()
+        .is_some_and(|f| (0..=12).contains(&f.for_all_structures))
+}
+
 fn is_line_cell_editable(
     col: LineCol,
+    line: &LineSegment,
     has_curve: bool,
     is_base_row: bool,
     is_closing: bool,
@@ -3288,9 +3429,13 @@ fn is_line_cell_editable(
         LineCol::Rows => !has_curve && !is_base_row,
         LineCol::Stitches => !has_curve && !is_closing,
         LineCol::WidthNarrow => {
-            !is_base_row && !is_closing && (matches!(func_id, 1 | 2 | 9) || (func_id == 0 && is_sloped))
+            !is_base_row
+                && !is_closing
+                && !line_is_multistage(line)
+                && line_width_narrow_active(line)
+                && (matches!(func_id, 1 | 2) || (func_id == 0 && is_sloped))
         }
-        LineCol::WidthFadeOut => !is_base_row,
+        LineCol::WidthFadeOut => !is_base_row && line_width_fade_out_active(line),
         LineCol::Comment => true,
     }
 }
@@ -3372,23 +3517,17 @@ fn format_line_cell(
         LineCol::WidthNarrow => {
             let is_sloped = line.stitches != 0 && line.rows != 0;
             if is_base_row
+                || line_is_multistage(line)
+                || !line_width_narrow_active(line)
                 || (line.rows == 0 && line.default_widening == 1)
-                || !(matches!(func_id, 1 | 2 | 9) || (func_id == 0 && is_sloped))
+                || !(matches!(func_id, 1 | 2) || (func_id == 0 && is_sloped))
             {
                 return String::new();
             }
             if func_id == 2 {
                 line.widening
                     .as_ref()
-                    .and_then(|w| {
-                        w.modules
-                            .iter()
-                            .find(|m| m.module_art_id == 0)
-                            .or_else(|| w.modules.iter().find(|m| m.module_art_id >= 0 && m.width > 0))
-                            .or_else(|| w.modules.iter().find(|m| m.width > 0))
-                            .or_else(|| w.modules.first())
-                    })
-                    .map(|m| m.width)
+                    .and_then(|w| active_module_width(&w.modules, w.for_all_structures, true))
                     .filter(|&w| w > 0)
                     .or_else(|| {
                         line.curve
@@ -3402,15 +3541,7 @@ fn format_line_cell(
             } else {
                 line.narrowing
                     .as_ref()
-                    .and_then(|n| {
-                        n.modules
-                            .iter()
-                            .find(|m| m.module_art_id == 0)
-                            .or_else(|| n.modules.iter().find(|m| m.module_art_id >= 0 && m.width > 0))
-                            .or_else(|| n.modules.iter().find(|m| m.width > 0))
-                            .or_else(|| n.modules.first())
-                    })
-                    .map(|m| m.width)
+                    .and_then(|n| active_module_width(&n.modules, n.for_all_structures, true))
                     .filter(|&w| w > 0)
                     .or_else(|| {
                         line.curve
@@ -3424,19 +3555,13 @@ fn format_line_cell(
             }
         }
         LineCol::WidthFadeOut => {
-            if is_base_row {
+            if is_base_row || !line_width_fade_out_active(line) {
                 return String::new();
             }
             line.fade_out
                 .as_ref()
-                .and_then(|f| {
-                    f.modules
-                        .iter()
-                        .find(|m| m.module_art_id == 0)
-                        .or_else(|| f.modules.iter().find(|m| m.module_art_id >= 0))
-                        .or_else(|| f.modules.first())
-                })
-                .map(|m| m.width.to_string())
+                .and_then(|f| active_module_width(&f.modules, f.for_all_structures, false))
+                .map(|w| w.to_string())
                 .or_else(|| {
                     line.curve
                         .as_ref()
@@ -3445,7 +3570,20 @@ fn format_line_cell(
                 })
                 .unwrap_or_else(|| "0".into())
         }
-        LineCol::Function => line_function_grid_label_tr(func_id).to_string(),
+        LineCol::Function => {
+            let is_multistage = func_id == 9
+                || (func_id == 1
+                    && line.narrowing.as_ref().is_some_and(|n| {
+                        n.modules
+                            .iter()
+                            .any(|m| m.fair_isle_status == 1 || m.fair_isle_status == 2)
+                    }));
+            if is_multistage {
+                "Reglan M".to_string()
+            } else {
+                line_function_grid_label_tr(func_id).to_string()
+            }
+        }
         LineCol::Group => line.group.to_string(),
         LineCol::Comment => line.comment.clone(),
     }
@@ -3859,6 +3997,30 @@ fn show_line_context_menu(
         actions.push(AppAction::PasteReplaceLines);
         ui.close_menu();
     }
+    if ui
+        .add_enabled(
+            !state.copied_lines.is_empty(),
+            egui::Button::new("Simetrik Ekle+Yapıştır"),
+        )
+        .clicked()
+    {
+        set_line_side(state);
+        state.select_single_row(r);
+        actions.push(AppAction::PasteInsertLinesSymmetric);
+        ui.close_menu();
+    }
+    if ui
+        .add_enabled(
+            !state.copied_lines.is_empty(),
+            egui::Button::new("Simetrik Üzerine Yapıştır"),
+        )
+        .clicked()
+    {
+        set_line_side(state);
+        state.select_single_row(r);
+        actions.push(AppAction::PasteReplaceLinesSymmetric);
+        ui.close_menu();
+    }
     ui.separator();
     if ui.button("Özellikler...").clicked() {
         set_line_side(state);
@@ -4198,7 +4360,8 @@ fn commit_line_cell_edit(
                     let func_id = line.function.to_id();
                     if func_id == 2 {
                         let w = line.widening.get_or_insert_with(Default::default);
-                        set_active_module_width(&mut w.modules, val, true);
+                        let fa = w.for_all_structures;
+                        set_active_module_width(&mut w.modules, fa, val, true);
                         line.ensure_child_slot(KanteChildSlot::Widening);
                         if let Some(ref mut cv) = line.curve {
                             for st in &mut cv.steps {
@@ -4207,7 +4370,8 @@ fn commit_line_cell_edit(
                         }
                     } else {
                         let n = line.narrowing.get_or_insert_with(Default::default);
-                        set_active_module_width(&mut n.modules, val, true);
+                        let fa = n.for_all_structures;
+                        set_active_module_width(&mut n.modules, fa, val, true);
                         line.ensure_child_slot(KanteChildSlot::Narrowing);
                         if let Some(ref mut cv) = line.curve {
                             for st in &mut cv.steps {
@@ -4234,7 +4398,8 @@ fn commit_line_cell_edit(
                 );
                 if cur_str.parse::<i32>().ok() != Some(val) {
                     let f = line.fade_out.get_or_insert_with(Default::default);
-                    set_active_module_width(&mut f.modules, val, false);
+                    let fa = f.for_all_structures;
+                    set_active_module_width(&mut f.modules, fa, val, false);
                     line.ensure_child_slot(KanteChildSlot::FadeOut);
                     if let Some(ref mut cv) = line.curve {
                         for st in &mut cv.steps {
@@ -4288,16 +4453,58 @@ fn commit_line_cell_edit(
     }
 }
 
+fn active_module_width(
+    modules: &[stoll_kalip_editoru::model::ModuleAssignment],
+    for_all_structures: i64,
+    fallback_positive: bool,
+) -> Option<i32> {
+    if (0..=12).contains(&for_all_structures) {
+        if let Some(m) = modules
+            .iter()
+            .find(|m| m.module_art_id == for_all_structures as i32)
+        {
+            return Some(m.width);
+        }
+    }
+    modules
+        .iter()
+        .find(|m| m.module_art_id == 0)
+        .or_else(|| {
+            if fallback_positive {
+                modules.iter().find(|m| m.module_art_id >= 0 && m.width > 0)
+            } else {
+                modules.iter().find(|m| m.module_art_id >= 0)
+            }
+        })
+        .or_else(|| {
+            if fallback_positive {
+                modules.iter().find(|m| m.width > 0)
+            } else {
+                None
+            }
+        })
+        .or_else(|| modules.first())
+        .map(|m| m.width)
+}
+
 fn set_active_module_width(
     modules: &mut Vec<stoll_kalip_editoru::model::ModuleAssignment>,
+    for_all_structures: i64,
     val: i32,
     prefer_positive: bool,
 ) {
+    let target_id = if (0..=12).contains(&for_all_structures) {
+        for_all_structures as i32
+    } else {
+        0
+    };
     let idx = modules
         .iter()
-        .position(|m| m.module_art_id == 0)
+        .position(|m| m.module_art_id == target_id)
         .or_else(|| {
-            if prefer_positive {
+            if (0..=12).contains(&for_all_structures) {
+                None
+            } else if prefer_positive {
                 modules
                     .iter()
                     .position(|m| m.module_art_id >= 0 && m.width > 0)
@@ -4305,14 +4512,26 @@ fn set_active_module_width(
                 None
             }
         })
-        .or_else(|| modules.iter().position(|m| m.module_art_id >= 0))
-        .or_else(|| if modules.is_empty() { None } else { Some(0) });
+        .or_else(|| {
+            if (0..=12).contains(&for_all_structures) {
+                None
+            } else {
+                modules.iter().position(|m| m.module_art_id >= 0)
+            }
+        })
+        .or_else(|| {
+            if (0..=12).contains(&for_all_structures) || modules.is_empty() {
+                None
+            } else {
+                Some(0)
+            }
+        });
 
     if let Some(i) = idx {
         modules[i].width = val;
     } else {
         modules.push(stoll_kalip_editoru::model::ModuleAssignment {
-            module_art_id: 0,
+            module_art_id: target_id,
             width: val,
             ..Default::default()
         });

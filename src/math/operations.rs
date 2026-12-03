@@ -1403,21 +1403,6 @@ pub fn ensure_closing_line_for_side(
     elem_idx: usize,
     side: LineSide,
 ) -> bool {
-    // Only closed-contour element types require a horizontal closing row.
-    // Open elements (Gore/Tiktak, Opening/Açıklık, Dart/Pens, *Marking) must never
-    // receive an artificial closing row on save.
-    let Some(el_type) = doc.elements.get(elem_idx).map(|e| e.element_type()) else {
-        return false;
-    };
-    if !matches!(
-        el_type,
-        ElementType::BasicShape
-            | ElementType::Neckline
-            | ElementType::Armhole
-            | ElementType::Hole
-    ) {
-        return false;
-    }
     if auto_sync_closing_line_for_side(doc, elem_idx, side) {
         return true;
     }
@@ -1485,10 +1470,28 @@ pub fn ensure_closing_line_for_side(
     true
 }
 
-/// Ensure every element and active side in `doc` has a closing row before saving.
+/// Ensure every closed-contour element and active side in `doc` has a closing row before saving.
+/// Open elements (Gore/Tiktak, Opening/Açıklık, Dart/Pens, *Marking) are NOT auto-closed on save,
+/// though users may still add a closing line manually via `ensure_closing_line_for_side`.
 pub fn ensure_all_closing_lines(doc: &mut FormDocument) -> bool {
     let mut any_changed = false;
     for elem_idx in 0..doc.elements.len() {
+        let is_closed_contour = doc
+            .elements
+            .get(elem_idx)
+            .map(|e| {
+                matches!(
+                    e.element_type(),
+                    ElementType::BasicShape
+                        | ElementType::Neckline
+                        | ElementType::Armhole
+                        | ElementType::Hole
+                )
+            })
+            .unwrap_or(false);
+        if !is_closed_contour {
+            continue;
+        }
         if ensure_closing_line_for_side(doc, elem_idx, LineSide::Left) {
             any_changed = true;
         }
@@ -1525,7 +1528,25 @@ pub fn auto_sync_closing_lines(doc: &mut FormDocument) -> bool {
     any_changed
 }
 
-fn set_active_module_width_on_list(modules: &mut Vec<ModuleAssignment>, width: i32) {
+fn set_active_module_width_on_list(
+    modules: &mut Vec<ModuleAssignment>,
+    for_all_structures: i64,
+    width: i32,
+) {
+    if (0..=12).contains(&for_all_structures) {
+        let target_id = for_all_structures as i32;
+        if let Some(m) = modules.iter_mut().find(|m| m.module_art_id == target_id) {
+            m.width = width;
+        } else {
+            modules.push(ModuleAssignment {
+                module_art_id: target_id,
+                width,
+                ..ModuleAssignment::default()
+            });
+        }
+        return;
+    }
+
     if let Some(m) = modules.iter_mut().find(|m| m.module_art_id == 0) {
         m.width = width;
     } else if let Some(m) = modules.iter_mut().find(|m| m.module_art_id >= 0) {
@@ -1586,22 +1607,32 @@ pub fn apply_standard_widths_to_all(
 
                 let mut line_changed = false;
                 match line.function {
-                    LineFunction::Narrowing | LineFunction::NarrowingMulti => {
-                        let nar = line.narrowing.get_or_insert_with(Default::default);
-                        set_active_module_width_on_list(&mut nar.modules, nw);
-                        line.ensure_child_slot(KanteChildSlot::Narrowing);
-                        line.default_narrowing = true;
-                        if let Some(ref mut cv) = line.curve {
-                            for st in &mut cv.steps {
-                                st.narrowing_width = nw;
-                                st.widening_width = 0;
+                    LineFunction::Narrowing => {
+                        let is_multistage = line.narrowing.as_ref().is_some_and(|n| {
+                            n.modules
+                                .iter()
+                                .any(|m| m.fair_isle_status == 1 || m.fair_isle_status == 2)
+                        });
+                        if !is_multistage {
+                            let nar = line.narrowing.get_or_insert_with(Default::default);
+                            let fa = nar.for_all_structures;
+                            set_active_module_width_on_list(&mut nar.modules, fa, nw);
+                            line.ensure_child_slot(KanteChildSlot::Narrowing);
+                            line.default_narrowing = true;
+                            if let Some(ref mut cv) = line.curve {
+                                for st in &mut cv.steps {
+                                    st.narrowing_width = nw;
+                                    st.widening_width = 0;
+                                }
                             }
+                            line_changed = true;
                         }
-                        line_changed = true;
                     }
+                    LineFunction::NarrowingMulti => {}
                     LineFunction::Widening => {
                         let wid = line.widening.get_or_insert_with(Default::default);
-                        set_active_module_width_on_list(&mut wid.modules, ww);
+                        let fa = wid.for_all_structures;
+                        set_active_module_width_on_list(&mut wid.modules, fa, ww);
                         line.ensure_child_slot(KanteChildSlot::Widening);
                         if let Some(ref mut cv) = line.curve {
                             for st in &mut cv.steps {
