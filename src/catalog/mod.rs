@@ -315,7 +315,11 @@ impl StollCatalog {
             active_cut_type: cut_type,
             stoll_presets: Vec::new(),
             user_presets: Vec::new(),
-            modules_by_guid: builtin_modules_map(),
+            modules_by_guid: if stoll_root.is_some() {
+                HashMap::new()
+            } else {
+                builtin_modules_map()
+            },
             category_guids: HashMap::new(),
             category_struct_guids: HashMap::new(),
             stoll_data_root: stoll_root.map(|p| p.to_path_buf()),
@@ -330,6 +334,10 @@ impl StollCatalog {
             // resolve cleanly without polluting any structure dropdown or changing DB order.
             catalog.index_stoll_db_categories(root);
             catalog.harvest_defaultform_modules(root);
+            // Only fill built-in fallback names for GUIDs absent from the local Stoll DB.
+            for (k, v) in builtin_modules_map() {
+                catalog.modules_by_guid.entry(k).or_insert(v);
+            }
         } else {
             // Offline fallback when no Stoll M1plus installation is present on disk
             for &(guid, _name, cat, struct_id) in builtin_module_entries() {
@@ -1524,9 +1532,9 @@ fn builtin_module_entries() -> &'static [(&'static str, &'static str, ModuleCate
     &[
         ("{D52E8466-70AD-11D3-BE0D-00A0C9ECEF97}", "L-R separate transfer (Structure single jersey)", ModuleCategory::Narrowing, Some(0)),
         ("{70037774-DA09-11D3-BE14-00A0C9D4B941}", "L-R combined transfer (Structure single jersey)", ModuleCategory::Narrowing, Some(0)),
-        ("{D52E8467-70AD-11D3-BE0D-00A0C9ECEF97}", "L-R separate transfer (Structure full needle)", ModuleCategory::Narrowing, Some(1)),
+        ("{D52E8467-70AD-11D3-BE0D-00A0C9ECEF97}", "Standard (Structure double jersey)", ModuleCategory::Narrowing, Some(1)),
         ("{8BA020E3-AFBA-46F4-99A5-9DD47B54703E}", "Front stitch with transfer", ModuleCategory::FadeOut, Some(0)),
-        ("{31BB46CF-D6F2-11D2-AE4D-0000F8081442}", "MG_Masche v mit Umhängen", ModuleCategory::FadeOut, Some(6)),
+        ("{31BB46CF-D6F2-11D2-AE4D-0000F8081442}", "MG Loop v with trfr", ModuleCategory::FadeOut, Some(6)),
         ("{AAB4DE9D-30AF-4E62-8E19-301760376ADF}", "Standard (Structure single jersey)", ModuleCategory::Widening, Some(0)),
         ("{A0EB0C74-54C4-4295-9B98-63BC5E75BECF}", "Standard (Structure single jersey)", ModuleCategory::Widening, Some(0)),
         ("{A372A90F-50DD-11D4-BE63-00A0C9ECEF97}", "Bind-off SJ-01", ModuleCategory::BindOff, Some(0)),
@@ -1695,6 +1703,23 @@ mod tests {
 
         let mark = cat.modules_for_category_and_structure(ModuleCategory::Point, 0);
         assert_eq!(mark.len(), 2);
+
+        // 7. Live Stoll DB module names must ALWAYS take precedence over offline builtin fallback names
+        let nar1 = cat.modules_for_category_and_structure(ModuleCategory::Narrowing, 1);
+        assert!(!nar1.is_empty());
+        assert_eq!(nar1[0].guid.to_ascii_uppercase(), "{D52E8467-70AD-11D3-BE0D-00A0C9ECEF97}");
+        assert_eq!(
+            nar1[0].name,
+            load_stoll_module_metadata_only(root, "{D52E8467-70AD-11D3-BE0D-00A0C9ECEF97}")
+                .unwrap()
+                .name
+        );
+        assert_eq!(
+            cat.module_name("{31BB46CF-D6F2-11D2-AE4D-0000F8081442}"),
+            load_stoll_module_metadata_only(root, "{31BB46CF-D6F2-11D2-AE4D-0000F8081442}")
+                .unwrap()
+                .name
+        );
     }
 }
 

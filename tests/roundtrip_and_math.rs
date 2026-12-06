@@ -2103,15 +2103,29 @@ fn test_editor_meta_sidecar_preserves_by_height_and_parity() {
         step_x_mag: 1,
         step_y_mag: 2,
         even_courses: false,
+        row_multiple: 3,
         single_system: false,
-        min_step_height: 0,
+        min_step_height: 3,
         j_depth: 0,
         control_points: Vec::new(),
         steps_hash: compute_curve_steps_hash(&steps),
     });
 
     let bytes = save_to_bytes(&doc).unwrap();
-    let rt = load_from_bytes(&bytes).unwrap();
+    let mut rt = load_from_bytes(&bytes).unwrap();
+    let meta = rt.elements[0].left_lines[p1]
+        .curve_meta
+        .as_ref()
+        .expect("curve_meta restored");
+    assert_eq!(meta.row_multiple, 3);
+    assert_eq!(meta.min_step_height, 3);
+    // Resizing the line after reopen must keep May Katı = 3
+    rt.elements[0].left_lines[p1].rows = 36;
+    let rt_hdr = rt.header.clone();
+    recalc_line_from_stitches_and_rows(&mut rt.elements[0].left_lines[p1], &rt_hdr);
+    let rt_steps = &rt.elements[0].left_lines[p1].curve.as_ref().unwrap().steps;
+    assert_eq!(stoll_kalip_editoru::math::curve_steps_sum_slice(rt_steps).1, 36);
+    assert!(rt_steps.iter().all(|s| s.step_height % 3 == 0));
     let meta = rt.elements[0].left_lines[p1]
         .curve_meta
         .as_ref()
@@ -2467,6 +2481,7 @@ fn test_phase2_audit_math_and_format_fixes() {
             step_x_mag: 1,
             step_y_mag: 1,
             even_courses: false,
+            row_multiple: 1,
             single_system: false,
             min_step_height: 0,
             j_depth: 18,
@@ -2559,4 +2574,454 @@ fn test_line_props_stoll_parity_connectid_and_sofort2() {
         .expect("narrowing roundtrip");
     assert!(nr.execute_delayed);
     assert!(!nr.execute_immediately);
+}
+
+#[test]
+fn test_external_local_module_emitted_before_last_line_tag() {
+    use stoll_kalip_editoru::io::parser::parse_form_text;
+    use stoll_kalip_editoru::io::serializer::serialize_form_text;
+    let input = concat!(
+        "[Form] = 0\r\n",
+        "Name = TestForm\r\n",
+        "TagId = {00000000-0000-0000-0000-000000000001}\r\n",
+        "Version = M1 SHX-Version 0.36\r\n",
+        "SchnittArt = -1\r\n",
+        "ErstellDatum = 1\r\n",
+        "SchreibSchutz = 0\r\n",
+        "Standard = 0\r\n",
+        "EingabeFormat = Raster\r\n",
+        "EingabeDisplayFormat = Raster\r\n",
+        "HandstrickMethode = nein\r\n",
+        "FormAnfangType = 1\r\n",
+        "MaschenDichteAuf = 100.00\r\n",
+        "Breite = 0.00\r\n",
+        "Höhe = 0.00\r\n",
+        "MaschenDichteX = 30.00\r\n",
+        "MaschenDichteY = 30.00\r\n",
+        "KawAlleNadeln = 0\r\n",
+        "IsFromGks = 0\r\n",
+        "GksXmlFileSchema = 0.00\r\n",
+        "AnzExterneLokaleModule = 0\r\n",
+        "LastLinienTagId = 20\r\n",
+        "LastPunkteTagId = 0\r\n",
+    );
+    let mut doc = parse_form_text(input, Default::default()).unwrap();
+    doc.header
+        .external_local_modules
+        .push(stoll_kalip_editoru::model::ExternalLocalModule {
+            guid: "{C9FBBADE-E154-4635-83BF-ADBA592B3182}".to_string(),
+            name: "#1".to_string(),
+        });
+    let out = serialize_form_text(&doc);
+    let idx_cnt = out.find("AnzExterneLokaleModule = 1").unwrap();
+    let idx_guid = out.find("GuidExterneLokaleModule = {C9FBBADE-E154-4635-83BF-ADBA592B3182}").unwrap();
+    let idx_name = out.find("NameExterneLokaleModule = #1").unwrap();
+    let idx_last = out.find("LastLinienTagId = 20").unwrap();
+    assert!(
+        idx_cnt < idx_guid && idx_guid < idx_name && idx_name < idx_last,
+        "Guid/NameExterneLokaleModule must appear immediately after AnzExterneLokaleModule and before LastLinienTagId:\n{out}"
+    );
+}
+
+#[test]
+fn test_stoll_parity_input_format_and_display_unit() {
+    use stoll_kalip_editoru::model::DisplayUnit;
+
+    assert_eq!(InputFormat::from_ini("Maschen"), InputFormat::Stitches);
+    assert_eq!(InputFormat::Stitches.to_ini(), "Raster");
+    assert_eq!(InputFormat::Steps.to_ini(), "Raster");
+
+    assert_eq!(DisplayUnit::from_ini("cm"), DisplayUnit::Cm);
+    assert_eq!(DisplayUnit::Cm.to_ini(), "mm");
+    assert_eq!(DisplayUnit::Mm.to_ini(), "mm");
+    assert_eq!(DisplayUnit::Inch.to_ini(), "inch");
+
+    let mut doc = make_sample_rect_doc();
+    doc.header.input_format = InputFormat::Stitches;
+    doc.header.display_unit = DisplayUnit::Cm;
+
+    let out = serialize_form_text(&doc);
+    assert!(
+        out.contains("EingabeFormat = Raster\r\n"),
+        "Stitches must serialize as EingabeFormat = Raster:\n{out}"
+    );
+    assert!(
+        !out.contains("EingabeFormat = Maschen"),
+        "Must never emit legacy Maschen token:\n{out}"
+    );
+    assert!(
+        out.contains("EingabeDisplayFormat = mm\r\n"),
+        "DisplayUnit::Cm must serialize as mm:\n{out}"
+    );
+    assert!(
+        !out.contains("EingabeDisplayFormat = cm"),
+        "Must never emit cm token:\n{out}"
+    );
+}
+
+#[test]
+fn test_hhe_legacy_key_parse_and_serialize() {
+    use stoll_kalip_editoru::io::parser::parse_form_text;
+
+    let input = concat!(
+        "[Form] = 1\r\n",
+        "Name = LegacyHhe\r\n",
+        "TagId = {00000000-0000-0000-0000-000000000001}\r\n",
+        "Version = 4.0\r\n",
+        "SchnittArt = 2001\r\n",
+        "ErstellDatum = 0\r\n",
+        "SchreibSchutz = 0\r\n",
+        "Standard = 0\r\n",
+        "EingabeFormat = Raster\r\n",
+        "EingabeDisplayFormat = mm\r\n",
+        "HandstrickMethode = nein\r\n",
+        "FormAnfangType = 1\r\n",
+        "MaschenDichteAuf = 100.00\r\n",
+        "Breite = 100.00\r\n",
+        "Hhe = 123.45\r\n",
+        "MaschenDichteX = 30.00\r\n",
+        "MaschenDichteY = 30.00\r\n",
+        "[Element] = 1\r\n",
+        "ArtTagId = 1\r\n",
+        "[LinienLinks]\r\n",
+        "[Kante] = 1\r\n",
+        "TagID = 1\r\n",
+        "Breite = 50.00\r\n",
+        "Hhe = 67.89\r\n",
+        "NadelZahl = 15\r\n",
+        "Reihen = 20\r\n",
+        "Gruppe = 1\r\n",
+        "Funktion = 0\r\n",
+    );
+
+    let mut doc = parse_form_text(input, Default::default()).unwrap();
+    assert!((doc.header.height_mm - 123.45).abs() < 1e-2);
+    assert!((doc.elements[0].left_lines[0].height_mm - 67.89).abs() < 1e-2);
+
+    doc.header.height_mm = 200.0;
+    doc.elements[0].left_lines[0].height_mm = 88.5;
+    let out = serialize_form_text(&doc);
+    assert!(out.contains("Hhe = 200.00\r\n"), "Header Hhe must update:\n{out}");
+    assert!(out.contains("Hhe = 88.50\r\n"), "Kante Hhe must update:\n{out}");
+}
+
+#[test]
+fn test_save_as_regenerates_kante_guids_preserving_mirrored_pair() {
+    use stoll_kalip_editoru::io::prepare_and_save_doc;
+
+    let mut doc = make_sample_rect_doc();
+    doc.elements[0].mirrored = true;
+    for (i, l) in doc.elements[0].left_lines.iter_mut().enumerate() {
+        l.guid_id = format!("{{11111111-1111-1111-1111-11111111111{}}}", i + 1);
+        l.param_guid_id = format!("{{22222222-2222-2222-2222-22222222222{}}}", i + 1);
+    }
+    sync_mirrored_right_lines(&mut doc, 0);
+
+    // Add a non-mirrored element sharing distinct old GUIDs
+    let mut el2 = doc.elements[0].clone();
+    el2.index = 2;
+    el2.mirrored = false;
+    el2.guid_id = "{33333333-3333-3333-3333-333333333333}".to_string();
+    doc.elements.push(el2);
+
+    let old_form_tag = doc.header.tag_id.clone();
+    let old_el0_guid = doc.elements[0].guid_id.clone();
+    let old_left_guids: Vec<(String, String)> = doc.elements[0]
+        .left_lines
+        .iter()
+        .map(|l| (l.guid_id.clone(), l.param_guid_id.clone()))
+        .collect();
+    let old_el1_right_guids: Vec<(String, String)> = doc.elements[1]
+        .right_lines
+        .iter()
+        .map(|l| (l.guid_id.clone(), l.param_guid_id.clone()))
+        .collect();
+
+    let tmp_path = std::env::temp_dir().join("stoll_save_as_guid_parity_test.shp");
+    prepare_and_save_doc(&mut doc, &tmp_path, true).unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    assert_ne!(doc.header.tag_id, old_form_tag);
+    assert_ne!(doc.elements[0].guid_id, old_el0_guid);
+
+    // Mirrored element: every line got fresh GUIDs, and left/right pairs match
+    for (i, (l, r)) in doc.elements[0]
+        .left_lines
+        .iter()
+        .zip(doc.elements[0].right_lines.iter())
+        .enumerate()
+    {
+        assert_ne!(l.guid_id, old_left_guids[i].0);
+        assert_ne!(l.param_guid_id, old_left_guids[i].1);
+        assert_eq!(l.guid_id, r.guid_id, "Mirrored pair must share GuidId");
+        assert_eq!(
+            l.param_guid_id, r.param_guid_id,
+            "Mirrored pair must share ParamGuidId"
+        );
+    }
+
+    // Non-mirrored element: left and right get independent fresh GUIDs
+    for (i, (l, r)) in doc.elements[1]
+        .left_lines
+        .iter()
+        .zip(doc.elements[1].right_lines.iter())
+        .enumerate()
+    {
+        assert_ne!(r.guid_id, old_el1_right_guids[i].0);
+        assert_ne!(r.param_guid_id, old_el1_right_guids[i].1);
+        assert_ne!(l.guid_id, r.guid_id, "Non-mirrored sides must have distinct GuidId");
+        assert_ne!(
+            l.param_guid_id, r.param_guid_id,
+            "Non-mirrored sides must have distinct ParamGuidId"
+        );
+    }
+}
+
+#[test]
+fn test_element_and_kante_canonical_placement_and_curve_before_children() {
+    use stoll_kalip_editoru::io::parser::parse_form_text;
+
+    let input = concat!(
+        "[Form] = 1\r\n",
+        "Name = CanonicalTest\r\n",
+        "TagId = {00000000-0000-0000-0000-000000000001}\r\n",
+        "Version = 4.0\r\n",
+        "SchnittArt = 2001\r\n",
+        "ErstellDatum = 0\r\n",
+        "SchreibSchutz = 0\r\n",
+        "Standard = 0\r\n",
+        "EingabeFormat = Raster\r\n",
+        "EingabeDisplayFormat = mm\r\n",
+        "HandstrickMethode = nein\r\n",
+        "FormAnfangType = 1\r\n",
+        "MaschenDichteAuf = 100.00\r\n",
+        "Breite = 100.00\r\n",
+        "Höhe = 100.00\r\n",
+        "MaschenDichteX = 30.00\r\n",
+        "MaschenDichteY = 30.00\r\n",
+        "[Element] = 1\r\n",
+        "ArtTagId = 1\r\n",
+        "Versteckt = 0\r\n",
+        "[LinienLinks]\r\n",
+        "[Kante] = 1\r\n",
+        "TagID = 1\r\n",
+        "Breite = 50.00\r\n",
+        "Höhe = 50.00\r\n",
+        "NadelZahl = 15\r\n",
+        "Reihen = 15\r\n",
+        "Gruppe = 1\r\n",
+        "Funktion = 0\r\n",
+        "[Ausblenden]\r\n",
+        "ModulFarbeVerwenden = 0\r\n",
+    );
+
+    let mut doc = parse_form_text(input, Default::default()).unwrap();
+    let el = &mut doc.elements[0];
+    el.name = "Front".to_string();
+    el.guid_id = "{11111111-1111-1111-1111-111111111111}".to_string();
+    el.element_tag_id = Some(42);
+    el.z_order = Some(3);
+
+    let k = &mut el.left_lines[0];
+    k.comment = "Armhole".to_string();
+    k.curve = Some(CurveData::default());
+
+    let out = serialize_form_text(&doc);
+    let idx_el_hdr = out.find("[Element] = 1\r\n").unwrap();
+    let idx_el_name = out.find("Name = Front\r\n").unwrap();
+    let idx_el_art = out.find("ArtTagId = 1\r\n").unwrap();
+    assert!(
+        idx_el_hdr < idx_el_name && idx_el_name < idx_el_art,
+        "Newly added Element Name must appear immediately after [Element] = 1:\n{out}"
+    );
+    assert!(out.contains("GuidId = {11111111-1111-1111-1111-111111111111}\r\n"));
+    assert!(out.contains("ElementTagId = 42\r\n"));
+    assert!(out.contains("Z-Order = 3\r\n"));
+
+    let idx_grp = out.find("Gruppe = 1\r\n").unwrap();
+    let idx_cmt = out.find("Kommentar = Armhole\r\n").unwrap();
+    let idx_fn = out.find("Funktion = 0\r\n").unwrap();
+    assert!(
+        idx_grp < idx_cmt && idx_cmt < idx_fn,
+        "Newly added Kante Kommentar must appear between Gruppe and Funktion:\n{out}"
+    );
+
+    let idx_curve = out.find("[Kurve]\r\n").unwrap();
+    let idx_fade = out.find("[Ausblenden]\r\n").unwrap();
+    assert!(
+        idx_curve < idx_fade,
+        "Newly added [Kurve] must be emitted before [Ausblenden]:\n{out}"
+    );
+}
+
+#[test]
+fn test_ensure_monotonic_line_tag_ids_syncs_last_line_tag_id_when_already_monotonic() {
+    let mut doc = make_sample_rect_doc();
+    doc.header.last_line_tag_id = Some(1);
+    assert!(!doc.ensure_monotonic_line_tag_ids());
+    assert_eq!(doc.header.last_line_tag_id, Some(3));
+
+    doc.header.last_line_tag_id = None;
+    assert!(!doc.ensure_monotonic_line_tag_ids());
+    assert_eq!(doc.header.last_line_tag_id, Some(3));
+
+    doc.header.last_line_tag_id = Some(10);
+    assert!(!doc.ensure_monotonic_line_tag_ids());
+    assert_eq!(doc.header.last_line_tag_id, Some(10));
+}
+
+#[test]
+fn test_from_scratch_pattern_matches_460_stoll_corpus_schema_1to1() {
+    use stoll_kalip_editoru::io::{load_file, prepare_and_save_doc};
+    use stoll_kalip_editoru::io::serializer::serialize_form_text;
+    use stoll_kalip_editoru::math::{
+        add_element, append_line, apply_curve_to_line, generate_curve_steps,
+        recalc_line_from_stitches_and_rows_for_side, sync_all_mirrored_elements, CourseParityMode,
+        CurveGenParams, CurveStepDrive,
+    };
+    use stoll_kalip_editoru::model::{
+        BindingOffProps, CurveForm, ElementType, KanteChildSlot, LineFunction, LineSide,
+        NarrowingProps, PointEntry, WideningProps,
+    };
+
+    let mut doc = FormDocument::new_default_template();
+
+    // Element 1: Ana Kesim (BaseLine + Straight + Widening + Narrowing J-Curve + Auto Closing)
+    let r0 = append_line(&mut doc, 0, LineSide::Left).unwrap();
+    doc.elements[0].left_lines[r0].stitches = -90;
+    doc.elements[0].left_lines[r0].rows = 0;
+    recalc_line_from_stitches_and_rows_for_side(
+        &mut doc.elements[0].left_lines[r0],
+        &doc.header.clone(),
+        LineSide::Left,
+    );
+
+    let r1 = append_line(&mut doc, 0, LineSide::Left).unwrap();
+    doc.elements[0].left_lines[r1].stitches = -10;
+    doc.elements[0].left_lines[r1].rows = 80;
+    doc.elements[0].left_lines[r1].function = LineFunction::Widening;
+    doc.elements[0].left_lines[r1].widening = Some(WideningProps::default()); // empty modules -> must emit [ModuleArt] = 0
+    doc.elements[0].left_lines[r1].ensure_child_slot(KanteChildSlot::Widening);
+    recalc_line_from_stitches_and_rows_for_side(
+        &mut doc.elements[0].left_lines[r1],
+        &doc.header.clone(),
+        LineSide::Left,
+    );
+
+    let r2 = append_line(&mut doc, 0, LineSide::Left).unwrap();
+    doc.elements[0].left_lines[r2].function = LineFunction::Narrowing;
+    doc.elements[0].left_lines[r2].narrowing = Some(NarrowingProps::default()); // empty modules -> must emit [ModuleArt] = 0
+    doc.elements[0].left_lines[r2].ensure_child_slot(KanteChildSlot::Narrowing);
+    let j_steps = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::JCurve,
+        total_dx: 30,
+        total_dy: 60,
+        step_x: 1,
+        step_y: 2,
+        narrowing_width: 6,
+        widening_width: 0,
+        fade_out_width: 0,
+        parity_mode: CourseParityMode::Any,
+        step_drive: CurveStepDrive::ByWidth,
+        reverse_j: false,
+        min_step_height: 0,
+        j_depth: 0,
+        control_points: Vec::new(),
+    });
+    apply_curve_to_line(
+        &mut doc.elements[0].left_lines[r2],
+        &doc.header.clone(),
+        CurveForm::JCurve,
+        j_steps,
+    );
+    doc.elements[0].left_lines[r2].points.push(PointEntry {
+        index: 0,
+        punkt_tag_id: 7, // intentionally > header.last_point_tag_id (0) to verify sync on save
+        ..Default::default()
+    });
+    doc.elements[0].left_lines[r2].ensure_child_slot(KanteChildSlot::Point(0));
+
+    // Element 2: Yaka Kesimi (BindOff Row 1 + Narrowing Row 2 + Auto Closing)
+    let neck = add_element(&mut doc, ElementType::Neckline, None);
+    let n0 = append_line(&mut doc, neck, LineSide::Left).unwrap();
+    doc.elements[neck].left_lines[n0].stitches = -20;
+    doc.elements[neck].left_lines[n0].rows = 0;
+    doc.elements[neck].left_lines[n0].function = LineFunction::BindOff;
+    doc.elements[neck].left_lines[n0].binding_off = Some(BindingOffProps::default());
+    doc.elements[neck].left_lines[n0].ensure_child_slot(KanteChildSlot::BindingOff);
+    recalc_line_from_stitches_and_rows_for_side(
+        &mut doc.elements[neck].left_lines[n0],
+        &doc.header.clone(),
+        LineSide::Left,
+    );
+
+    let n1 = append_line(&mut doc, neck, LineSide::Left).unwrap();
+    doc.elements[neck].left_lines[n1].stitches = -16;
+    doc.elements[neck].left_lines[n1].rows = 30;
+    doc.elements[neck].left_lines[n1].function = LineFunction::Narrowing;
+    recalc_line_from_stitches_and_rows_for_side(
+        &mut doc.elements[neck].left_lines[n1],
+        &doc.header.clone(),
+        LineSide::Left,
+    );
+    stoll_kalip_editoru::math::set_element_distance_from_top(&mut doc, neck, 0.0, false).unwrap();
+
+    sync_all_mirrored_elements(&mut doc);
+
+    let tmp_path = std::env::temp_dir().join("stoll_460_corpus_1to1_schema_check.shp");
+    let rep = prepare_and_save_doc(&mut doc, &tmp_path, true).unwrap();
+    assert!(
+        rep.errors().next().is_none(),
+        "Saved pattern must have 0 validation errors: {:?}",
+        rep.issues
+    );
+
+    let raw_cfb = std::fs::read(&tmp_path).unwrap();
+    // OLE2 CFB v3: bytes 40..44 (num_dir_sectors) == 0
+    assert_eq!(&raw_cfb[40..44], &[0, 0, 0, 0]);
+
+    let reloaded = load_file(&tmp_path).unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    // 1. Global monotonic TagIDs: Element 1 Left 1..4, Right 5..8; Element 2 Left 9..11, Right 12..14
+    let mut prev_tag = 0;
+    for el in &reloaded.elements {
+        assert_eq!(el.left_lines.len(), el.right_lines.len());
+        for (l, r) in el.left_lines.iter().zip(el.right_lines.iter()) {
+            assert_eq!(l.guid_id, r.guid_id, "Mirrored pair must share GuidId");
+        }
+        for side_lines in [&el.left_lines, &el.right_lines] {
+            for l in side_lines {
+                assert!(
+                    l.tag_id > prev_tag,
+                    "TagIDs must be globally strictly increasing across file ({} <= {})",
+                    l.tag_id,
+                    prev_tag
+                );
+                prev_tag = l.tag_id;
+            }
+        }
+    }
+    assert_eq!(reloaded.header.last_line_tag_id, Some(prev_tag));
+    assert!(
+        reloaded.header.last_point_tag_id.unwrap_or(0) >= 7,
+        "LastPunkteTagId must be >= max PunktTagId"
+    );
+
+    // 2. [Mindern], [Zunehmen], [Abketteln] never serialized without [ModuleArt]
+    let txt = serialize_form_text(&reloaded);
+    assert!(!txt.contains("EingabeFormat = Maschen"));
+    assert!(!txt.contains("EingabeDisplayFormat = cm"));
+    for sec in ["[Mindern]\r\n", "[Zunehmen]\r\n", "[Abketteln]\r\n"] {
+        for (idx, _) in txt.match_indices(sec) {
+            let after = &txt[idx + sec.len()..];
+            let next_sec_pos = after.find('[').expect("must have following section");
+            let next_sec = &after[next_sec_pos..];
+            assert!(
+                next_sec.starts_with("[ModuleArt] ="),
+                "{sec} must contain at least one [ModuleArt] child, found: {}",
+                &next_sec[..next_sec.len().min(40)]
+            );
+        }
+    }
 }

@@ -17,7 +17,8 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = stoll_kalip_editoru::m1_integration::try_handle_cli_action() {
         std::process::exit(code);
     }
-    let initial_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let initial_paths: Vec<PathBuf> =
+        stoll_kalip_editoru::m1_integration::extract_gui_initial_paths_and_cleanup();
     let _instance_guard = match single_instance::try_acquire_or_forward(&initial_paths) {
         Some(g) => g,
         None => return Ok(()),

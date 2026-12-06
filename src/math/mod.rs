@@ -7,6 +7,7 @@ pub use curves::{
     apply_curve_to_line, check_curve_feasibility, compress_pairs_to_steps, curve_steps_sum,
     curve_steps_sum_slice, detect_curve_formula_from_steps, detect_even_courses_from_steps,
     expand_curve_steps, extract_curve_module_widths, generate_curve_steps,
+    generate_curve_steps_with_row_multiple,
     mirror_curve_steps_single_system, normalize_curve_groups, resample_user_curve,
     resolve_curve_module_widths, CourseParityMode, CurveFeasibility, CurveGenParams,
     CurveStepDrive, DetectedCurveFormula, DEFAULT_STD_FADEOUT_WIDTH, DEFAULT_STD_NARROW_WIDTH,

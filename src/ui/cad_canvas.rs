@@ -334,32 +334,35 @@ impl CadCanvasState {
             );
         }
 
-        // Subtle cm ticks on left edge & bottom edge
+        // Subtle cm ticks on left edge (only when stitch density is configured > 0)
+        let show_cm_ruler = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
         let mut last_y_lbl = f32::INFINITY;
-        for iy in iy0..=iy1 {
-            let wy = iy as f64 * step_mm;
-            if wy < -1e-6 {
-                continue;
-            }
-            let sy = world_to_screen(0.0, wy).y;
-            if sy < rect.top() + 44.0 || sy > rect.bottom() - 22.0 {
-                continue;
-            }
-            if sy + 24.0 < last_y_lbl {
-                let cm_val = wy / 10.0;
-                let lbl = if (cm_val - cm_val.round()).abs() < 0.05 {
-                    format!("{:.0} cm", cm_val.round())
-                } else {
-                    format!("{cm_val:.1} cm")
-                };
-                painter.text(
-                    pos2(rect.left() + 6.0, sy),
-                    Align2::LEFT_CENTER,
-                    lbl,
-                    regular_font(9.5),
-                    axis_text_col,
-                );
-                last_y_lbl = sy;
+        if show_cm_ruler {
+            for iy in iy0..=iy1 {
+                let wy = iy as f64 * step_mm;
+                if wy < -1e-6 {
+                    continue;
+                }
+                let sy = world_to_screen(0.0, wy).y;
+                if sy < rect.top() + 44.0 || sy > rect.bottom() - 22.0 {
+                    continue;
+                }
+                if sy + 24.0 < last_y_lbl {
+                    let cm_val = wy / 10.0;
+                    let lbl = if (cm_val - cm_val.round()).abs() < 0.05 {
+                        format!("{:.0} cm", cm_val.round())
+                    } else {
+                        format!("{cm_val:.1} cm")
+                    };
+                    painter.text(
+                        pos2(rect.left() + 6.0, sy),
+                        Align2::LEFT_CENTER,
+                        lbl,
+                        regular_font(9.5),
+                        axis_text_col,
+                    );
+                    last_y_lbl = sy;
+                }
             }
         }
 
@@ -554,16 +557,27 @@ impl CadCanvasState {
                     let max_y_rows = (basic_h_rows - el_h_rows).max(0) as f64;
 
                     if let Some(el) = doc.elements.get(mv.elem_idx) {
-                        let new_x_st =
-                            (el.offset_x_stitches + (mv.side_sign * dx_st) as f64).round();
-                        let new_x_mm =
-                            stoll_kalip_editoru::math::round2(stitches_to_mm(new_x_st as i32, &hdr));
-                        let new_y_rows =
-                            (el.offset_y_rows + dy_rows as f64).round().clamp(0.0, max_y_rows);
-                        let new_y_mm = if is_mm_mode {
-                            stoll_kalip_editoru::math::round2(rows_to_mm(new_y_rows as i32, &hdr))
+                        let (new_x_st, new_x_mm) = if dx_st != 0 {
+                            let xs = (el.offset_x_stitches + (mv.side_sign * dx_st) as f64).round();
+                            let xm = stoll_kalip_editoru::math::round2(stitches_to_mm(
+                                xs as i32, &hdr,
+                            ));
+                            (xs, xm)
                         } else {
-                            el.offset_y_mm
+                            (el.offset_x_stitches, el.offset_x_mm)
+                        };
+                        let (new_y_rows, new_y_mm) = if dy_rows != 0 {
+                            let yr = (el.offset_y_rows + dy_rows as f64)
+                                .round()
+                                .clamp(0.0, max_y_rows);
+                            let ym = if is_mm_mode {
+                                stoll_kalip_editoru::math::round2(rows_to_mm(yr as i32, &hdr))
+                            } else {
+                                el.offset_y_mm
+                            };
+                            (yr, ym)
+                        } else {
+                            (el.offset_y_rows, el.offset_y_mm)
                         };
                         let changed = (el.offset_x_stitches - new_x_st).abs() > 1e-6
                             || (el.offset_y_rows - new_y_rows).abs() > 1e-6
@@ -579,7 +593,7 @@ impl CadCanvasState {
                                 el_mut.offset_x_stitches = new_x_st;
                                 el_mut.offset_x_mm = new_x_mm;
                                 el_mut.offset_y_rows = new_y_rows;
-                                if is_mm_mode {
+                                if is_mm_mode && dy_rows != 0 {
                                     el_mut.offset_y_mm = new_y_mm;
                                 }
                             }
@@ -790,19 +804,32 @@ impl CadCanvasState {
                         .unwrap_or(0);
                     let max_y_rows = (basic_h_rows - el_h_rows).max(0) as f64;
 
-                    let new_x_st = (mv.orig_offset_x_st + (mv.side_sign * dx_st) as f64).round();
-                    let new_x_mm = if is_mm_mode {
-                        stoll_kalip_editoru::math::round2(mv.orig_offset_x_mm + (mv.side_sign as f64) * dx_mm)
+                    let (new_x_st, new_x_mm) = if dx_st != 0 || (is_mm_mode && dx_mm.abs() > 1e-6) {
+                        let xs = (mv.orig_offset_x_st + (mv.side_sign * dx_st) as f64).round();
+                        let xm = if is_mm_mode {
+                            stoll_kalip_editoru::math::round2(
+                                mv.orig_offset_x_mm + (mv.side_sign as f64) * dx_mm,
+                            )
+                        } else {
+                            stoll_kalip_editoru::math::round2(stitches_to_mm(xs as i32, &hdr))
+                        };
+                        (xs, xm)
                     } else {
-                        stoll_kalip_editoru::math::round2(stitches_to_mm(new_x_st as i32, &hdr))
+                        (mv.orig_offset_x_st, mv.orig_offset_x_mm)
                     };
-                    let new_y_rows = (mv.orig_offset_y_rows + dy_st as f64)
-                        .round()
-                        .clamp(0.0, max_y_rows);
-                    let new_y_mm = if is_mm_mode {
-                        stoll_kalip_editoru::math::round2(rows_to_mm(new_y_rows as i32, &hdr))
+                    let y_moved = dy_st != 0;
+                    let (new_y_rows, new_y_mm) = if y_moved {
+                        let yr = (mv.orig_offset_y_rows + dy_st as f64)
+                            .round()
+                            .clamp(0.0, max_y_rows);
+                        let ym = if is_mm_mode {
+                            stoll_kalip_editoru::math::round2(rows_to_mm(yr as i32, &hdr))
+                        } else {
+                            mv.orig_offset_y_mm
+                        };
+                        (yr, ym)
                     } else {
-                        mv.orig_offset_y_mm
+                        (mv.orig_offset_y_rows, mv.orig_offset_y_mm)
                     };
 
                     if let Some(el) = doc.elements.get(mv.elem_idx) {
@@ -810,7 +837,7 @@ impl CadCanvasState {
                             || (el.offset_y_rows - new_y_rows).abs() > 1e-6
                             || (is_mm_mode
                                 && ((el.offset_x_mm - new_x_mm).abs() > 1e-6
-                                    || (el.offset_y_mm - new_y_mm).abs() > 1e-6));
+                                    || (y_moved && (el.offset_y_mm - new_y_mm).abs() > 1e-6)));
                         if changed {
                             if !mv.undo_pushed {
                                 undo.push("Eleman taşı", doc);
@@ -820,7 +847,7 @@ impl CadCanvasState {
                                 el_mut.offset_x_stitches = new_x_st;
                                 el_mut.offset_x_mm = new_x_mm;
                                 el_mut.offset_y_rows = new_y_rows;
-                                if is_mm_mode {
+                                if is_mm_mode && y_moved {
                                     el_mut.offset_y_mm = new_y_mm;
                                 }
                             }
@@ -924,10 +951,21 @@ impl CadCanvasState {
                             undo.push("Nokta sürükle", doc);
                             ds.undo_pushed = true;
                         }
-                        let endline_dists: Vec<(usize, f64)> = (0..doc.elements.len())
-                            .filter(|&ei| doc.elements[ei].y_ref_line == YReferenceLine::EndLine)
-                            .map(|ei| (ei, element_distance_from_top(doc, ei).0))
-                            .collect();
+                        let is_mm_doc =
+                            header_copy.input_format == stoll_kalip_editoru::model::InputFormat::Mm;
+                        let endline_dists_mm = if is_mm_doc {
+                            stoll_kalip_editoru::math::geometry::snapshot_endline_distances_mm(doc)
+                        } else {
+                            Vec::new()
+                        };
+                        let endline_dists: Vec<(usize, f64)> = if !is_mm_doc {
+                            (0..doc.elements.len())
+                                .filter(|&ei| doc.elements[ei].y_ref_line == YReferenceLine::EndLine)
+                                .map(|ei| (ei, element_distance_from_top(doc, ei).0))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         if let Some(el) = doc.elements.get_mut(ds.elem_idx) {
                             let elem_type = el.element_type();
                             let line_count = el.lines(effective_side).len();
@@ -955,8 +993,15 @@ impl CadCanvasState {
                         }
                         if doc_mutated {
                             auto_sync_closing_line_for_side(doc, ds.elem_idx, effective_side);
-                            for (ei, dist_top) in endline_dists {
-                                sync_endline_element_y(doc, ei, dist_top);
+                            if is_mm_doc {
+                                stoll_kalip_editoru::math::geometry::sync_all_endline_elements_mm(
+                                    doc,
+                                    &endline_dists_mm,
+                                );
+                            } else {
+                                for (ei, dist_top) in endline_dists {
+                                    sync_endline_element_y(doc, ei, dist_top);
+                                }
                             }
                         }
                     }
@@ -974,18 +1019,31 @@ impl CadCanvasState {
                         } else {
                             format!(" ({func_lbl})")
                         };
+                        let show_cm_drag =
+                            header_copy.density_x > 0.0 && header_copy.density_y > 0.0;
                         let w_cm = stitches_to_mm(line.stitches, &header_copy) / 10.0;
                         let h_cm = rows_to_mm(line.rows, &header_copy) / 10.0;
-                        pill_label = Some(format!(
-                            "Satır {}{}{} | Boy: {} may ({:.1} cm) | En: {:+} iğne ({:+.1} cm)",
-                            ds.line_idx + 1,
-                            func_part,
-                            lock_hint,
-                            line.rows,
-                            h_cm,
-                            line.stitches,
-                            w_cm
-                        ));
+                        pill_label = Some(if show_cm_drag {
+                            format!(
+                                "Satır {}{}{} | Boy: {} may ({:.1} cm) | En: {:+} iğne ({:+.1} cm)",
+                                ds.line_idx + 1,
+                                func_part,
+                                lock_hint,
+                                line.rows,
+                                h_cm,
+                                line.stitches,
+                                w_cm
+                            )
+                        } else {
+                            format!(
+                                "Satır {}{}{} | Boy: {} may | En: {:+} iğne",
+                                ds.line_idx + 1,
+                                func_part,
+                                lock_hint,
+                                line.rows,
+                                line.stitches
+                            )
+                        });
                     }
                     if let Some(lbl) = pill_label {
                         active_drag_pill = Some((cur_pos, lbl));
@@ -1419,14 +1477,19 @@ impl CadCanvasState {
             let dst = mm_to_stitches(dmx, &doc.header);
             let drw = mm_to_rows(dmy, &doc.header);
             let dist_cm = (dmx * dmx + dmy * dmy).sqrt() / 10.0;
-            let lbl = format!(
-                "Ölçüm: dX={} iğne ({:.1} cm) | dY={} may ({:.1} cm) | L={:.1} cm",
-                dst,
-                dmx / 10.0,
-                drw,
-                dmy / 10.0,
-                dist_cm
-            );
+            let show_cm = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
+            let lbl = if show_cm {
+                format!(
+                    "Ölçüm: dX={} iğne ({:.1} cm) | dY={} may ({:.1} cm) | L={:.1} cm",
+                    dst,
+                    dmx / 10.0,
+                    drw,
+                    dmy / 10.0,
+                    dist_cm
+                )
+            } else {
+                format!("Ölçüm: dX={} iğne | dY={} may", dst, drw)
+            };
             paint_pill_label(
                 &painter,
                 pos2((pa.x + pb.x) * 0.5, (pa.y + pb.y) * 0.5 - 18.0),
@@ -1670,6 +1733,7 @@ fn paint_cad_dimensions(
 
     let (min_x_mm, max_x_mm, min_y_mm, max_y_mm) = eg.bounds;
     let total_h_rows = eg.total_height_rows;
+    let show_cm = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
     let total_h_cm = eg.total_height_mm / 10.0;
     let poly = build_element_polygons_mm(eg, eg.element_index == 0)
         .into_iter()
@@ -1695,7 +1759,11 @@ fn paint_cad_dimensions(
         painter.line_segment([pos2(bl.x, y_dim), pos2(br.x, y_dim)], dim_stroke);
         painter.line_segment([pos2(bl.x, y_dim - 5.0), pos2(bl.x, y_dim + 5.0)], dim_stroke);
         painter.line_segment([pos2(br.x, y_dim - 5.0), pos2(br.x, y_dim + 5.0)], dim_stroke);
-        let w_lbl = format!("Başlangıç Eni: {} iğne | {:.1} cm", bot_w_st, bot_w_mm / 10.0);
+        let w_lbl = if show_cm {
+            format!("Başlangıç Eni: {} iğne | {:.1} cm", bot_w_st, bot_w_mm / 10.0)
+        } else {
+            format!("Başlangıç Eni: {} iğne", bot_w_st)
+        };
         let r = paint_pill_label(
             painter,
             pos2((bl.x + br.x) * 0.5, y_dim),
@@ -1721,7 +1789,11 @@ fn paint_cad_dimensions(
             painter.line_segment([pos2(tl.x, y_top_dim), pos2(tr.x, y_top_dim)], dim_stroke);
             painter.line_segment([pos2(tl.x, y_top_dim - 4.0), pos2(tl.x, y_top_dim + 4.0)], dim_stroke);
             painter.line_segment([pos2(tr.x, y_top_dim - 4.0), pos2(tr.x, y_top_dim + 4.0)], dim_stroke);
-            let lbl = format!("Bitiş Eni: {} iğne | {:.1} cm", top_w_st, top_w_mm / 10.0);
+            let lbl = if show_cm {
+                format!("Bitiş Eni: {} iğne | {:.1} cm", top_w_st, top_w_mm / 10.0)
+            } else {
+                format!("Bitiş Eni: {} iğne", top_w_st)
+            };
             let r = place_non_overlapping_pill(
                 painter,
                 &[
@@ -1748,7 +1820,11 @@ fn paint_cad_dimensions(
         painter.line_segment([pos2(x_dim, rt.y), pos2(x_dim, rb.y)], dim_stroke);
         painter.line_segment([pos2(x_dim - 5.0, rt.y), pos2(x_dim + 5.0, rt.y)], dim_stroke);
         painter.line_segment([pos2(x_dim - 5.0, rb.y), pos2(x_dim + 5.0, rb.y)], dim_stroke);
-        let h_lbl = format!("Toplam Boy: {} may\n{:.1} cm", total_h_rows, total_h_cm);
+        let h_lbl = if show_cm {
+            format!("Toplam Boy: {} may\n{:.1} cm", total_h_rows, total_h_cm)
+        } else {
+            format!("Toplam Boy: {} may", total_h_rows)
+        };
         let galley = painter.layout_no_wrap(h_lbl, bold_font(10.5), studio::HUD_TEXT);
         let sz = galley.size() + vec2(10.0, 5.0);
         let pill_cx = (x_dim + 8.0 + sz.x * 0.5)
@@ -1927,13 +2003,22 @@ fn paint_inside_crosshair_ruler(
     );
 
     let width_mm = (x_right - x_left).abs();
+    let show_cm_xhair = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
     let width_st = mm_to_stitches(width_mm, &doc.header);
-    let w_lbl = format!("En: {} iğne ({:.1} cm)", width_st, width_mm / 10.0);
+    let w_lbl = if show_cm_xhair {
+        format!("En: {} iğne ({:.1} cm)", width_st, width_mm / 10.0)
+    } else {
+        format!("En: {} iğne", width_st)
+    };
 
     // Full vertical span height from bottom boundary to top boundary (clipped at secondary elements)
     let height_mm = (y_top - y_bot).abs();
     let height_rows = mm_to_rows(height_mm, &doc.header);
-    let h_lbl = format!("Boy: {} may ({:.1} cm)", height_rows, height_mm / 10.0);
+    let h_lbl = if show_cm_xhair {
+        format!("Boy: {} may ({:.1} cm)", height_rows, height_mm / 10.0)
+    } else {
+        format!("Boy: {} may", height_rows)
+    };
 
     let w_mid_x = (p_left.x + p_right.x) * 0.5;
     let w_rect = place_non_overlapping_pill(

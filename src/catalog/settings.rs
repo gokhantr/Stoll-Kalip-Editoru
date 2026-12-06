@@ -66,8 +66,8 @@ pub struct UserSettings {
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
-            default_density_x_per_cm: 3.0,
-            default_density_y_per_cm: 3.0,
+            default_density_x_per_cm: 0.0,
+            default_density_y_per_cm: 0.0,
             default_template_is_user: false,
             default_template_index: 1, // "2 : CMS  >6< / <1>"
             auto_apply_default_template: true,
@@ -123,8 +123,26 @@ impl UserSettings {
     }
 
     /// Load settings from `%APPDATA%\kalipeditor\settings.ini` (returns `Default` if missing/unreadable).
+    /// Also performs a one-time v1.1.4 migration resetting the old factory default `3.00 : 3.00`
+    /// density to `0.00 : 0.00` (while preserving any user-customized density).
     pub fn load() -> Self {
-        Self::load_from_path(&Self::settings_ini_path())
+        let path = Self::settings_ini_path();
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                let mut s = Self::from_ini_str(&content);
+                if !content.contains("DensityDefaultV114Migrated=true") {
+                    if (s.default_density_x_per_cm - 3.0).abs() < 1e-6
+                        && (s.default_density_y_per_cm - 3.0).abs() < 1e-6
+                    {
+                        s.default_density_x_per_cm = 0.0;
+                        s.default_density_y_per_cm = 0.0;
+                    }
+                    let _ = s.save_to_path(&path);
+                }
+                s
+            }
+            Err(_) => Self::default(),
+        }
     }
 
     /// Load settings from an explicit `.ini` file path.
@@ -151,11 +169,11 @@ impl UserSettings {
     }
 
     pub fn density_x_per_100mm(&self) -> f64 {
-        (self.default_density_x_per_cm * 10.0).clamp(1.0, 500.0)
+        (self.default_density_x_per_cm * 10.0).clamp(0.0, 500.0)
     }
 
     pub fn density_y_per_100mm(&self) -> f64 {
-        (self.default_density_y_per_cm * 10.0).clamp(1.0, 500.0)
+        (self.default_density_y_per_cm * 10.0).clamp(0.0, 500.0)
     }
 
     pub fn to_ini_string(&self) -> String {
@@ -225,6 +243,7 @@ impl UserSettings {
         out.push_str(&format!("WindowMaximized={}\r\n", self.window_maximized));
         out.push_str(&format!("AlwaysOnTop={}\r\n", self.always_on_top));
         out.push_str(&format!("UiTheme={}\r\n", self.ui_theme.to_ini()));
+        out.push_str("DensityDefaultV114Migrated=true\r\n");
         if let Some(ver) = &self.ignored_update_version {
             let trimmed = ver.trim();
             if !trimmed.is_empty() {
@@ -283,15 +302,15 @@ impl UserSettings {
             match k {
                 "default_density_x_per_cm" => {
                     if let Ok(val) = v.replace(',', ".").parse::<f64>() {
-                        if val.is_finite() && val > 0.0 {
-                            s.default_density_x_per_cm = val.clamp(0.1, 50.0);
+                        if val.is_finite() && val >= 0.0 {
+                            s.default_density_x_per_cm = val.clamp(0.0, 50.0);
                         }
                     }
                 }
                 "default_density_y_per_cm" => {
                     if let Ok(val) = v.replace(',', ".").parse::<f64>() {
-                        if val.is_finite() && val > 0.0 {
-                            s.default_density_y_per_cm = val.clamp(0.1, 50.0);
+                        if val.is_finite() && val >= 0.0 {
+                            s.default_density_y_per_cm = val.clamp(0.0, 50.0);
                         }
                     }
                 }

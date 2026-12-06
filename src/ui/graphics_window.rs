@@ -581,8 +581,18 @@ impl GraphicsWindowState {
                 };
                 state.select_single_row(li);
                 state.focused_cell = Some((li, if state.show_detail_columns { 11 } else { 6 }));
-                let target_line = doc.elements.get(ei).and_then(|e| e.lines(effective_side).get(li));
-                if target_line.and_then(|l| l.curve.as_ref()).is_some() {
+                let el_opt = doc.elements.get(ei);
+                let target_line = el_opt.and_then(|e| e.lines(effective_side).get(li));
+                let is_base_row = el_opt.is_some_and(|e| e.is_base_line_row(effective_side, li));
+                let is_closing = el_opt.is_some_and(|e| {
+                    stoll_kalip_editoru::math::closing_line_index(e, effective_side) == Some(li)
+                });
+                if !is_base_row
+                    && !is_closing
+                    && target_line
+                        .and_then(|l| l.curve.as_ref())
+                        .is_some_and(|c| !c.steps.is_empty())
+                {
                     state.curve_editor_req = Some(CurveEditorRequest {
                         elem_idx: ei,
                         side: effective_side,

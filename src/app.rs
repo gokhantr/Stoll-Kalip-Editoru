@@ -31,7 +31,8 @@ use stoll_kalip_editoru::m1_integration::{
 };
 use stoll_kalip_editoru::updater::{
     compute_daily_telemetry_token, format_release_notes_summary, open_url_in_browser,
-    send_daily_telemetry_ping, spawn_update_check, UpdateStatus, CURRENT_VERSION, GITHUB_REPO_URL,
+    send_daily_telemetry_ping, spawn_self_update, spawn_update_check, ReleaseInfo,
+    SelfUpdateState, UpdateStatus, CURRENT_VERSION, GITHUB_REPO_URL,
 };
 
 use crate::ui::icons::load_app_icon_64;
@@ -235,6 +236,10 @@ pub struct KalipEditorApp {
     pub point_multiply_dlg: PointMultiplyDialogState,
     pub format_convert_dlg: FormatConvertDialogState,
     pub update_status: Arc<Mutex<UpdateStatus>>,
+    pub self_update_state: Arc<Mutex<SelfUpdateState>>,
+    update_prompt_shown_for_tag: Option<String>,
+    update_prompt_open: bool,
+    update_unsaved_warn: bool,
     telemetry_done_day: Arc<Mutex<Option<String>>>,
     m1_prompt_targets: Vec<M1Installation>,
     cached_geom: Option<(FormHeader, Vec<ShapeElement>, Arc<DocumentGeometry>)>,
@@ -389,7 +394,6 @@ impl KalipEditorApp {
         if capture.is_none()
             && !is_running_inside_m1_bin()
             && state.user_settings.m1_prompt_skip_version.as_deref() != Some(CURRENT_VERSION)
-            && state.user_settings.m1_prompt_last_date.as_deref() != Some(today_str.as_str())
         {
             let pending_list: Vec<M1Installation> = discover_m1_installations(
                 state.user_settings.custom_stoll_defaultform_path.as_deref(),
@@ -438,6 +442,10 @@ impl KalipEditorApp {
             point_multiply_dlg: PointMultiplyDialogState::default(),
             format_convert_dlg: FormatConvertDialogState::default(),
             update_status,
+            self_update_state: Arc::new(Mutex::new(SelfUpdateState::Idle)),
+            update_prompt_shown_for_tag: None,
+            update_prompt_open: false,
+            update_unsaved_warn: false,
             telemetry_done_day,
             m1_prompt_targets,
             cached_geom: None,
@@ -987,7 +995,8 @@ impl KalipEditorApp {
 
     fn do_save(&mut self, force_save_as: bool) -> bool {
         flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
-        let save_as = force_save_as || self.doc.header.write_protected;
+        let save_as =
+            force_save_as || self.doc.header.write_protected || self.doc.file_path.is_none();
         if !force_save_as && self.doc.header.write_protected {
             self.state
                 .set_status("Salt okunur kalıp — farklı adla kaydedin.", false);
@@ -1491,14 +1500,30 @@ impl KalipEditorApp {
                 AppAction::AddElement => {
                     self.reset_element_scoped_modals();
                     self.push_undo("Yeni eleman");
-                    let idx = add_element(&mut self.doc, ElementType::Neckline, None);
+                    let has_neckline_group = self.doc.elements.iter().any(|e| {
+                        matches!(
+                            e.element_type(),
+                            ElementType::Neckline | ElementType::NecklineMarking
+                        )
+                    });
+                    let new_type = if has_neckline_group {
+                        ElementType::Hole
+                    } else {
+                        ElementType::Neckline
+                    };
+                    let idx = add_element(&mut self.doc, new_type, None);
                     self.state.selected_elem = idx;
                     self.state.table_mode = TableMode::LeftLines;
                     self.state.active_table_side = LineSide::Left;
                     self.state.selected_rows.clear();
                     self.state.focused_cell = None;
+                    let lbl = if new_type == ElementType::Neckline {
+                        "Yaka Kesimi"
+                    } else {
+                        "Delik"
+                    };
                     self.state
-                        .set_status("Yeni eleman eklendi (Yaka Kesimi).", false);
+                        .set_status(format!("Yeni eleman eklendi ({lbl})."), false);
                 }
                 AppAction::DeleteElement => {
                     if self.state.selected_elem > 0 {
@@ -1726,6 +1751,9 @@ impl KalipEditorApp {
                                 0
                             };
                             recalc_line_from_stitches_and_rows_for_side(line, &hdr, side);
+                        }
+                        if !has_base {
+                            self.maybe_apply_default_template_to_line(side, pos);
                         }
                         self.sync_current_if_mirrored();
                         auto_sync_closing_lines(&mut self.doc);
@@ -2652,9 +2680,18 @@ impl KalipEditorApp {
         {
             match import_dxf_file(&p) {
                 Ok(loaded) => {
-                    self.doc = loaded;
-                    self.undo.clear();
-                    self.reset_document_ui_state();
+                    if self.is_active_doc_blank_clean() {
+                        self.catalog
+                            .reload_for_cut_type(ShapeCutType::from_id(loaded.header.cut_type));
+                        self.doc = loaded;
+                        self.undo.clear();
+                        self.cached_geom = None;
+                        self.cad_canvas.clear_drag();
+                        self.reset_document_ui_state();
+                    } else {
+                        self.push_and_activate_new_slot(loaded);
+                        self.sort_open_docs_by_name();
+                    }
                     self.state.set_status(
                         format!("DXF içe aktarıldı: {}", p.display()),
                         false,
@@ -3388,45 +3425,94 @@ impl KalipEditorApp {
                                 ),
                             };
 
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_max_width(275.0);
-                                    ui.label(
-                                        egui::RichText::new(title_text)
-                                            .font(bold_font(12.0))
-                                            .color(status_col),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(desc_text)
-                                            .font(regular_font(11.0))
-                                            .color(colors::TEXT_BLACK),
+                                let su_snapshot = self
+                                    .self_update_state
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_default();
+                                let mut trigger_self_update: Option<ReleaseInfo> = None;
+
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(245.0);
+                                        ui.label(
+                                            egui::RichText::new(title_text)
+                                                .font(bold_font(12.0))
+                                                .color(status_col),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(desc_text)
+                                                .font(regular_font(11.0))
+                                                .color(colors::TEXT_BLACK),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if let UpdateStatus::UpdateAvailable(info) = &status_snapshot {
+                                                if win32_button(
+                                                    ui,
+                                                    "Tarayıcıdan",
+                                                    vec2(82.0, 24.0),
+                                                    !su_snapshot.is_busy(),
+                                                )
+                                                .clicked()
+                                                {
+                                                    open_url_in_browser(&info.download_url);
+                                                }
+                                            }
+                                            let can_check =
+                                                !matches!(status_snapshot, UpdateStatus::Checking)
+                                                    && !su_snapshot.is_busy();
+                                            if win32_button(
+                                                ui,
+                                                "Denetle",
+                                                vec2(72.0, 24.0),
+                                                can_check,
+                                            )
+                                            .clicked()
+                                            {
+                                                trigger_check = true;
+                                            }
+                                        },
                                     );
                                 });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if let UpdateStatus::UpdateAvailable(info) = &status_snapshot {
-                                            if win32_button(ui, "İndir", vec2(66.0, 24.0), true)
-                                                .clicked()
-                                            {
-                                                open_url_in_browser(&info.download_url);
-                                            }
-                                        }
-                                        let can_check =
-                                            !matches!(status_snapshot, UpdateStatus::Checking);
-                                        if win32_button(
-                                            ui,
-                                            "Güncellemeleri Denetle",
-                                            vec2(142.0, 24.0),
-                                            can_check,
+
+                                if let UpdateStatus::UpdateAvailable(info) = &status_snapshot {
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        let btn_lbl = if su_snapshot.is_busy() {
+                                            "Güncelleniyor..."
+                                        } else {
+                                            "Şimdi İndir ve Güncelle"
+                                        };
+                                        let upd_btn = egui::Button::new(
+                                            egui::RichText::new(btn_lbl)
+                                                .font(bold_font(11.0))
+                                                .color(if su_snapshot.is_busy() {
+                                                    colors::TEXT_SECONDARY
+                                                } else {
+                                                    colors::TEXT_BLACK
+                                                }),
                                         )
-                                        .clicked()
+                                        .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                                        .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                                        .corner_radius(CornerRadius::ZERO)
+                                        .min_size(vec2(172.0, 24.0));
+                                        if ui.add_enabled(!su_snapshot.is_busy(), upd_btn).clicked()
                                         {
-                                            trigger_check = true;
+                                            trigger_self_update = Some(info.clone());
                                         }
-                                    },
-                                );
-                            });
+                                    });
+                                    show_self_update_status_ui(
+                                        ui,
+                                        &su_snapshot,
+                                        self.update_unsaved_warn,
+                                    );
+                                    if let Some(rel) = trigger_self_update {
+                                        self.start_self_update(ctx, rel);
+                                    }
+                                }
 
                             if let UpdateStatus::UpdateAvailable(info) = &status_snapshot {
                                 let summary =
@@ -3468,8 +3554,8 @@ impl KalipEditorApp {
                                     if !is_ignored {
                                         if win32_button(
                                             ui,
-                                            "Bu sürümü şimdilik gizle",
-                                            vec2(168.0, 22.0),
+                                            "Bu sürümü gizle",
+                                            vec2(138.0, 22.0),
                                             true,
                                         )
                                         .clicked()
@@ -3972,8 +4058,169 @@ impl KalipEditorApp {
             self.execute_actions(ctx, settings_actions);
         }
 
-        // 13. Startup M1plus Default Editor prompt (at most once/day unless skipped for this version)
-        if self.state.m1_prompt_open && !self.m1_prompt_targets.is_empty() {
+        // 12b. Startup Update Available prompt (asks on every launch unless hidden in Settings)
+        let su_now = self
+            .self_update_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if matches!(su_now, SelfUpdateState::Restarting) {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let avail_release: Option<ReleaseInfo> = self
+            .update_status
+            .lock()
+            .ok()
+            .and_then(|g| match &*g {
+                UpdateStatus::UpdateAvailable(info) => Some(info.clone()),
+                _ => None,
+            });
+        if let Some(ref rel) = avail_release {
+            let is_hidden = self
+                .state
+                .user_settings
+                .ignored_update_version
+                .as_deref()
+                == Some(rel.tag_name.as_str());
+            if self.capture.is_none()
+                && !is_hidden
+                && self.update_prompt_shown_for_tag.as_deref() != Some(rel.tag_name.as_str())
+            {
+                self.update_prompt_shown_for_tag = Some(rel.tag_name.clone());
+                self.update_prompt_open = true;
+            }
+        }
+        if self.update_prompt_open {
+            if let Some(rel) = avail_release {
+                let mut open = self.update_prompt_open;
+                let busy = su_now.is_busy();
+                if !busy
+                    && !ctx.wants_keyboard_input()
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+                {
+                    open = false;
+                }
+                show_modal_backdrop(ctx, "update_prompt_backdrop", false);
+                let mut trigger_update = false;
+                egui::Window::new("Yeni Güncelleme Mevcut")
+                    .id(egui::Id::new("startup_update_prompt_modal"))
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .fixed_size(vec2(450.0, 238.0))
+                    .frame(
+                        Frame::window(&ctx.style())
+                            .fill(chrome_bg())
+                            .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
+                            .inner_margin(Margin::same(14)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Stoll Kalıp Editörü {} sürümü yayınlandı!",
+                                rel.tag_name
+                            ))
+                            .font(bold_font(12.5))
+                            .color(Color32::from_rgb(0x02, 0x84, 0xC7)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Mevcut sürümünüz: {CURRENT_VERSION}. İndirip otomatik güncelleyebilirsiniz (orijinal Stoll dosyalarına dokunulmaz)."
+                            ))
+                            .font(regular_font(10.5))
+                            .color(colors::TEXT_BLACK),
+                        );
+
+                        let summary = format_release_notes_summary(&rel.body_notes, 8, 500);
+                        if !summary.is_empty() {
+                            ui.add_space(6.0);
+                            Frame::NONE
+                                .fill(colors::CARD_BG)
+                                .corner_radius(ui_radius(4))
+                                .stroke(Stroke::new(1.0_f32, colors::BORDER_LIGHT))
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    egui::ScrollArea::vertical()
+                                        .max_height(82.0)
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(summary)
+                                                    .font(regular_font(10.5))
+                                                    .color(colors::TEXT_BLACK),
+                                            );
+                                        });
+                                });
+                        }
+
+                        show_self_update_status_ui(ui, &su_now, self.update_unsaved_warn);
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let show_browser_btn = matches!(su_now, SelfUpdateState::Error(_));
+                            let total_btn_w = if show_browser_btn {
+                                180.0 + 8.0 + 96.0 + 8.0 + 118.0
+                            } else {
+                                180.0 + 8.0 + 96.0
+                            };
+                            let left_pad = ((ui.available_width() - total_btn_w) * 0.5).max(0.0);
+                            if left_pad > 0.0 {
+                                ui.add_space(left_pad);
+                            }
+                            let btn_lbl = if busy {
+                                "Güncelleniyor..."
+                            } else {
+                                "Şimdi İndir ve Güncelle"
+                            };
+                            let upd_btn = egui::Button::new(
+                                egui::RichText::new(btn_lbl)
+                                    .font(bold_font(11.0))
+                                    .color(if busy {
+                                        colors::TEXT_SECONDARY
+                                    } else {
+                                        colors::TEXT_BLACK
+                                    }),
+                            )
+                            .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                            .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                            .corner_radius(CornerRadius::ZERO)
+                            .min_size(vec2(180.0, 26.0));
+                            if ui.add_enabled(!busy, upd_btn).clicked() {
+                                trigger_update = true;
+                            }
+                            if win32_button(ui, "Daha Sonra", vec2(96.0, 26.0), !busy).clicked() {
+                                self.update_prompt_open = false;
+                            }
+                            if show_browser_btn {
+                                if win32_button(ui, "Tarayıcıdan İndir", vec2(118.0, 26.0), true)
+                                    .clicked()
+                                {
+                                    open_url_in_browser(&rel.download_url);
+                                }
+                            }
+                        });
+                    });
+                if trigger_update {
+                    self.start_self_update(ctx, rel);
+                }
+                if !open && !busy {
+                    self.update_prompt_open = false;
+                }
+            } else {
+                self.update_prompt_open = false;
+            }
+        }
+
+        // 13. Startup M1plus Default Editor prompt (no daily mute on X / Şimdi Değil)
+        if !self.update_prompt_open
+            && self.state.m1_prompt_open
+            && !self.m1_prompt_targets.is_empty()
+        {
             let mut open = self.state.m1_prompt_open;
             if !ctx.wants_keyboard_input()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
@@ -4044,6 +4291,15 @@ impl KalipEditorApp {
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        let total_btn_w = if only_updates {
+                            146.0 + 8.0 + 96.0
+                        } else {
+                            146.0 + 8.0 + 96.0 + 8.0 + 118.0
+                        };
+                        let left_pad = ((ui.available_width() - total_btn_w) * 0.5).max(0.0);
+                        if left_pad > 0.0 {
+                            ui.add_space(left_pad);
+                        }
                         if win32_button(ui, ok_lbl, vec2(146.0, 26.0), true)
                             .clicked()
                         {
@@ -4071,12 +4327,11 @@ impl KalipEditorApp {
                             self.state.m1_prompt_open = false;
                         }
                         if win32_button(ui, "Şimdi Değil", vec2(96.0, 26.0), true).clicked() {
-                            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                            self.state.user_settings.m1_prompt_last_date = Some(today);
-                            let _ = self.state.user_settings.save();
                             self.state.m1_prompt_open = false;
                         }
-                        if win32_button(ui, "Bir Daha Sorma", vec2(118.0, 26.0), true).clicked() {
+                        if !only_updates
+                            && win32_button(ui, "Bir Daha Sorma", vec2(118.0, 26.0), true).clicked()
+                        {
                             self.state.user_settings.m1_prompt_skip_version =
                                 Some(CURRENT_VERSION.to_string());
                             let _ = self.state.user_settings.save();
@@ -4085,12 +4340,112 @@ impl KalipEditorApp {
                     });
                 });
             if !open {
-                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                self.state.user_settings.m1_prompt_last_date = Some(today);
-                let _ = self.state.user_settings.save();
                 self.state.m1_prompt_open = false;
             }
         }
+    }
+}
+
+fn show_self_update_status_ui(
+    ui: &mut egui::Ui,
+    su: &SelfUpdateState,
+    unsaved_warn: bool,
+) {
+    if unsaved_warn {
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "Kaydedilmemiş kalıp değişikliğiniz var. Önce kaydedin (Ctrl+S), sonra güncelleyin.",
+            )
+            .font(bold_font(10.5))
+            .color(colors::STATUS_ERR_RED),
+        );
+    }
+    match su {
+        SelfUpdateState::Idle => {}
+        SelfUpdateState::Downloading { downloaded, total } => {
+            ui.add_space(6.0);
+            let mb = *downloaded as f64 / (1024.0 * 1024.0);
+            let (frac, text) = if let Some(tot) = total.filter(|&t| t > 0) {
+                let f = (*downloaded as f32 / tot as f32).clamp(0.0, 1.0);
+                let tot_mb = tot as f64 / (1024.0 * 1024.0);
+                (
+                    f,
+                    format!("İndiriliyor: {mb:.1} / {tot_mb:.1} MB (%{:.0})", f * 100.0),
+                )
+            } else {
+                (0.0, format!("İndiriliyor: {mb:.1} MB..."))
+            };
+            ui.add(egui::ProgressBar::new(frac).text(text).desired_height(16.0));
+        }
+        SelfUpdateState::Extracting => {
+            ui.add_space(6.0);
+            ui.add(
+                egui::ProgressBar::new(0.92)
+                    .text("ZIP paketi açılıyor ve doğrulanıyor...")
+                    .desired_height(16.0),
+            );
+        }
+        SelfUpdateState::Installing => {
+            ui.add_space(6.0);
+            ui.add(
+                egui::ProgressBar::new(0.98)
+                    .text("Güncelleniyor ve yeniden başlatılıyor...")
+                    .desired_height(16.0),
+            );
+        }
+        SelfUpdateState::Restarting => {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Yeni sürüm başlatılıyor...")
+                    .font(bold_font(10.5))
+                    .color(colors::STATUS_OK_GREEN),
+            );
+        }
+        SelfUpdateState::Error(err) => {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(format!("Güncelleme hatası: {err}"))
+                    .font(regular_font(10.5))
+                    .color(colors::STATUS_ERR_RED),
+            );
+        }
+    }
+}
+
+impl KalipEditorApp {
+    fn start_self_update(&mut self, ctx: &egui::Context, info: ReleaseInfo) {
+        let any_dirty = self.doc.dirty
+            || self
+                .open_docs
+                .iter()
+                .enumerate()
+                .any(|(i, slot)| i != self.active_doc_idx && slot.doc.dirty);
+        if any_dirty {
+            self.update_unsaved_warn = true;
+            self.state.set_status(
+                "Güncellemeden önce kaydedilmemiş kalıplarınızı kaydedin (Ctrl+S).",
+                true,
+            );
+            return;
+        }
+        self.update_unsaved_warn = false;
+        let reopen_file = self.doc.file_path.clone();
+        let custom_df = self
+            .state
+            .user_settings
+            .custom_stoll_defaultform_path
+            .clone();
+        let ctx_clone = ctx.clone();
+        spawn_self_update(
+            info,
+            reopen_file,
+            custom_df,
+            Arc::clone(&self.self_update_state),
+            move || {
+                ctx_clone.request_repaint();
+            },
+        );
     }
 }
 
@@ -4416,15 +4771,23 @@ impl eframe::App for KalipEditorApp {
                                     );
                                 }
                             } else if let Some(eg) = geom.elements.get(self.state.selected_elem) {
+                                let w_str = if self.doc.header.density_x > 0.0 {
+                                    format!("{} iğne ({:.1} cm)", eg.max_width_stitches, eg.max_width_mm / 10.0)
+                                } else {
+                                    format!("{} iğne", eg.max_width_stitches)
+                                };
+                                let h_str = if self.doc.header.density_y > 0.0 {
+                                    format!("{} may ({:.1} cm)", eg.total_height_rows, eg.total_height_mm / 10.0)
+                                } else {
+                                    format!("{} may", eg.total_height_rows)
+                                };
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Eleman {}/{}  |  En: {} iğne ({:.1} cm)  |  Boy: {} may ({:.1} cm)",
+                                        "Eleman {}/{}  |  En: {}  |  Boy: {}",
                                         self.state.selected_elem + 1,
                                         self.doc.elements.len(),
-                                        eg.max_width_stitches,
-                                        eg.max_width_mm / 10.0,
-                                        eg.total_height_rows,
-                                        eg.total_height_mm / 10.0,
+                                        w_str,
+                                        h_str,
                                     ))
                                     .font(regular_font(10.5))
                                     .color(colors::TEXT_SECONDARY),
@@ -4451,6 +4814,7 @@ impl eframe::App for KalipEditorApp {
         // ── Left Pane (resizable splitter): Live Interactive CAD Canvas + Elemanlar ──
         ctx.style_mut(|s| {
             s.interaction.resize_grab_radius_side = 6.0;
+            s.interaction.tooltip_delay = 0.05;
         });
         let screen_w = ctx.screen_rect().width();
         let max_left_w = (screen_w - 340.0).max(260.0);
@@ -4479,7 +4843,7 @@ impl eframe::App for KalipEditorApp {
                     .state
                     .user_settings
                     .elements_panel_height
-                    .unwrap_or(275.0)
+                    .unwrap_or(195.0)
                     .clamp(110.0, max_elem_h);
                 let canvas_h = (avail_h - elem_strip_h - splitter_h).max(160.0);
 

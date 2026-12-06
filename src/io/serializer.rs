@@ -7,15 +7,35 @@ use crate::model::{
 
 const CRLF: &str = "\r\n";
 
+/// Return true if `version` (e.g. `"M1 SHX-Version 0.36"`) is SHX `0.36` or newer,
+/// where Stoll `formaccess.dll` strictly requires `FillOffsetX`/`FillOffsetY` in `[Ausblenden]`
+/// and `FillGuid`/`BorderOptGuid`/`BorderWidth*` in every `[ModuleArt]` (missing any of them
+/// causes Stoll VecFormEditor & M1plus to abort parsing mid-file!).
+fn shx_requires_036_fill_fields(version: &str) -> bool {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let last_tok = trimmed.split_whitespace().last().unwrap_or("");
+    let mut parts = last_tok.split('.');
+    let major = parts.next().and_then(|s| s.parse::<u32>().ok());
+    let minor = parts.next().and_then(|s| s.parse::<u32>().ok());
+    match (major, minor) {
+        (Some(maj), Some(min)) => (maj, min) >= (0, 36),
+        _ => true,
+    }
+}
+
 /// Serialize a `FormDocument` into the Stoll INI-like `Form` text stream.
 /// Preserves exact original key order, section order, formatting, and unknown keys for 100% lossless round-trips.
 pub fn serialize_form_text(doc: &FormDocument) -> String {
     let mut out = String::with_capacity(64 * 1024);
+    let require_036_fill = shx_requires_036_fill_fields(&doc.header.version);
 
     write_form_header(&mut out, &doc.header);
 
     for el in &doc.elements {
-        write_element(&mut out, el);
+        write_element(&mut out, el, require_036_fill);
     }
 
     if !doc.ole.form_trailing_newline && out.ends_with(CRLF) {
@@ -210,8 +230,6 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
     }
 
     // Preserve original raw key order & keep GuidExterneLokaleModule / NameExterneLokaleModule count in sync
-    let mut ext_guid_idx = 0usize;
-    let mut ext_name_idx = 0usize;
     let has_raw_ext_count = h.raw.get_raw("AnzExterneLokaleModule").is_some();
     let has_raw_comment = h.raw.get_raw("Kommentar").is_some();
     let has_raw_gauge = h.raw.get_raw("Feinheit").is_some();
@@ -219,6 +237,7 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
     let mut emitted_comment = has_raw_comment;
     let mut emitted_gauge = has_raw_gauge;
     let mut emitted_last_line = has_raw_last_line;
+    let mut emitted_ext_modules = false;
     let raw_guid_count = h
         .raw
         .raw_entries
@@ -234,6 +253,18 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
             k.as_str(),
             "LastLinienTagId" | "LastFreeLinienTagId" | "LastPunkteTagId" | "LastFreePunkteTagId"
         ) {
+            if !has_raw_ext_count && !emitted_ext_modules && !h.external_local_modules.is_empty() {
+                push_kv(
+                    out,
+                    "AnzExterneLokaleModule",
+                    &h.external_local_modules.len().to_string(),
+                );
+                for m in &h.external_local_modules {
+                    push_kv(out, "GuidExterneLokaleModule", &m.guid);
+                    push_kv(out, "NameExterneLokaleModule", &m.name);
+                }
+                emitted_ext_modules = true;
+            }
             if !emitted_gauge {
                 if let Some(g) = h.gauge {
                     push_kv(out, "Feinheit", &g.to_string());
@@ -251,24 +282,15 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
             continue;
         }
         if k == "GuidExterneLokaleModule" {
-            if let Some(m) = h.external_local_modules.get(ext_guid_idx) {
-                push_kv(out, k, &m.guid);
-                ext_guid_idx += 1;
-            }
+            // Emitted immediately after `AnzExterneLokaleModule` so Stoll always sees
+            // `GuidExterneLokaleModule` / `NameExterneLokaleModule` before `LastLinienTagId`.
             continue;
         }
         if k == "NameExterneLokaleModule" {
             if h.external_local_modules.is_empty() && raw_guid_count == 0 {
                 // Preserve Stoll orphan `NameExterneLokaleModule = N` when no GUID pairs existed
                 push_kv(out, k, orig_v);
-            } else if raw_guid_count > 0 {
-                if let Some(m) = h.external_local_modules.get(ext_name_idx) {
-                    push_kv(out, k, &m.name);
-                    ext_name_idx += 1;
-                }
             }
-            // If raw_guid_count == 0 && !external_local_modules.is_empty(), skip the orphan
-            // Name slot so all (Guid, Name) pairs are emitted cleanly together below.
             continue;
         }
         let v = match k.as_str() {
@@ -286,7 +308,7 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
             "FormAnfangType" => h.form_start_type.to_string(),
             "MaschenDichteAuf" => fmt_f2(h.density_base_mm),
             "Breite" => fmt_f2(h.width_mm),
-            "Höhe" => fmt_f2(h.height_mm),
+            "Höhe" | "Hhe" => fmt_f2(h.height_mm),
             "MaschenDichteX" => fmt_f2(h.density_x),
             "MaschenDichteY" => fmt_f2(h.density_y),
             "KawAlleNadeln" => fmt_bool_preserving(&h.raw, k, h.kaw_all_needles, false),
@@ -322,19 +344,27 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
             _ => orig_v.clone(),
         };
         push_kv(out, k, &v);
+        if k == "AnzExterneLokaleModule" && !emitted_ext_modules {
+            for m in &h.external_local_modules {
+                push_kv(out, "GuidExterneLokaleModule", &m.guid);
+                push_kv(out, "NameExterneLokaleModule", &m.name);
+            }
+            emitted_ext_modules = true;
+        }
     }
-    // Emit any newly added external local modules beyond what existed in raw_entries
-    if !h.external_local_modules.is_empty() && !has_raw_ext_count {
-        push_kv(
-            out,
-            "AnzExterneLokaleModule",
-            &h.external_local_modules.len().to_string(),
-        );
-    }
-    let emitted = ext_guid_idx.min(ext_name_idx);
-    for m in h.external_local_modules.iter().skip(emitted) {
-        push_kv(out, "GuidExterneLokaleModule", &m.guid);
-        push_kv(out, "NameExterneLokaleModule", &m.name);
+    // Emit any newly added external local modules if `AnzExterneLokaleModule` was absent from raw_entries
+    if !emitted_ext_modules && !h.external_local_modules.is_empty() {
+        if !has_raw_ext_count {
+            push_kv(
+                out,
+                "AnzExterneLokaleModule",
+                &h.external_local_modules.len().to_string(),
+            );
+        }
+        for m in &h.external_local_modules {
+            push_kv(out, "GuidExterneLokaleModule", &m.guid);
+            push_kv(out, "NameExterneLokaleModule", &m.name);
+        }
     }
     for (key, opt_val, already) in [
         ("Kommentar", (!h.comment.is_empty()).then(|| h.comment.clone()), emitted_comment),
@@ -364,7 +394,7 @@ fn write_form_header(out: &mut String, h: &FormHeader) {
     }
 }
 
-fn write_element(out: &mut String, el: &ShapeElement) {
+fn write_element(out: &mut String, el: &ShapeElement, require_036_fill: bool) {
     let hdr = el
         .raw
         .original_header
@@ -372,6 +402,9 @@ fn write_element(out: &mut String, el: &ShapeElement) {
         .unwrap_or_else(|| format!("[Element] = {}", el.index));
     out.push_str(&hdr);
     out.push_str(CRLF);
+    if !el.raw.raw_entries.is_empty() && !el.name.is_empty() && el.raw.get_raw("Name").is_none() {
+        push_kv(out, "Name", &el.name);
+    }
 
     let defaults: Vec<(&str, Option<String>)> = vec![
         ("Name", (!el.name.is_empty()).then(|| el.name.clone())),
@@ -401,15 +434,15 @@ fn write_element(out: &mut String, el: &ShapeElement) {
         ("Z-Order", el.z_order.map(|v| v.to_string())),
     ];
 
-    let extra_added: Vec<(&str, Option<String>)> = if el.raw.raw_entries.is_empty() {
-        defaults
-    } else {
-        let mut add = Vec::new();
-        if !el.name.is_empty() && el.raw.get_raw("Name").is_none() {
-            add.push(("Name", Some(el.name.clone())));
-        }
-        add
-    };
+    let extra_added = select_extra_added(
+        &el.raw,
+        defaults,
+        vec![
+            ("GuidId", (!el.guid_id.is_empty()).then(|| el.guid_id.clone())),
+            ("ElementTagId", el.element_tag_id.map(|v| v.to_string())),
+            ("Z-Order", el.z_order.map(|v| v.to_string())),
+        ],
+    );
 
     emit_section_keys_ex(
         out,
@@ -464,7 +497,7 @@ fn write_element(out: &mut String, el: &ShapeElement) {
         out.push_str("[LinienLinks]");
         out.push_str(CRLF);
         for line in &el.left_lines {
-            write_kante(out, line);
+            write_kante(out, line, require_036_fill);
         }
     }
 
@@ -472,7 +505,7 @@ fn write_element(out: &mut String, el: &ShapeElement) {
         out.push_str("[LinienRechts]");
         out.push_str(CRLF);
         for line in &el.right_lines {
-            write_kante(out, line);
+            write_kante(out, line, require_036_fill);
         }
     }
 
@@ -480,7 +513,7 @@ fn write_element(out: &mut String, el: &ShapeElement) {
         out.push_str("[PunkteLinks]");
         out.push_str(CRLF);
         for pt in &el.left_points {
-            write_point(out, pt);
+            write_point(out, pt, require_036_fill);
         }
     }
 
@@ -488,12 +521,12 @@ fn write_element(out: &mut String, el: &ShapeElement) {
         out.push_str("[PunkteRechts]");
         out.push_str(CRLF);
         for pt in &el.right_points {
-            write_point(out, pt);
+            write_point(out, pt, require_036_fill);
         }
     }
 }
 
-fn write_kante(out: &mut String, k: &LineSegment) {
+fn write_kante(out: &mut String, k: &LineSegment, require_036_fill: bool) {
     let hdr = k
         .raw
         .original_header
@@ -588,8 +621,35 @@ fn write_kante(out: &mut String, k: &LineSegment) {
     ];
 
     // If the user added a comment or optional/neck/gore/color flags to a parsed line that didn't originally have them, emit them!
+    let k_raw: std::borrow::Cow<'_, RawSectionMeta> = if !k.raw.raw_entries.is_empty()
+        && !k.comment.is_empty()
+        && k.raw.get_raw("Kommentar").is_none()
+    {
+        let mut cloned = k.raw.clone();
+        if let Some(pos) = cloned
+            .raw_entries
+            .iter()
+            .position(|(key, _)| key == "Gruppe")
+        {
+            cloned
+                .raw_entries
+                .insert(pos + 1, ("Kommentar".to_string(), k.comment.clone()));
+        } else if let Some(pos) = cloned
+            .raw_entries
+            .iter()
+            .position(|(key, _)| key == "Funktion")
+        {
+            cloned
+                .raw_entries
+                .insert(pos, ("Kommentar".to_string(), k.comment.clone()));
+        }
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(&k.raw)
+    };
+
     let extra_added = select_extra_added(
-        &k.raw,
+        &k_raw,
         defaults,
         vec![
             ("Kommentar", (!k.comment.is_empty()).then(|| k.comment.clone())),
@@ -635,13 +695,13 @@ fn write_kante(out: &mut String, k: &LineSegment) {
 
     emit_section_keys_ex(
         out,
-        &k.raw,
+        &k_raw,
         |key, orig| match key {
             "GuidId" => KeyEmit::Replace(k.guid_id.clone()),
             "ParamGuidId" => KeyEmit::Replace(k.param_guid_id.clone()),
             "TagID" => KeyEmit::Replace(k.tag_id.to_string()),
             "Breite" => KeyEmit::Replace(fmt_f2(k.width_mm)),
-            "Höhe" => KeyEmit::Replace(fmt_f2(k.height_mm)),
+            "Höhe" | "Hhe" => KeyEmit::Replace(fmt_f2(k.height_mm)),
             "NadelZahl" => KeyEmit::Replace(k.stitches.to_string()),
             "Reihen" => KeyEmit::Replace(k.rows.to_string()),
             "Gruppe" => KeyEmit::Replace(k.group.to_string()),
@@ -661,7 +721,7 @@ fn write_kante(out: &mut String, k: &LineSegment) {
                 .to_string(),
             ),
             "UserSetFunction" => {
-                KeyEmit::Replace(fmt_bool_preserving(&k.raw, key, k.user_set_function, false))
+                KeyEmit::Replace(fmt_bool_preserving(&k_raw, key, k.user_set_function, false))
             }
             "StufungX" => KeyEmit::Replace(k.step_x.to_string()),
             "StufungY" => KeyEmit::Replace(k.step_y.to_string()),
@@ -756,35 +816,42 @@ fn write_kante(out: &mut String, k: &LineSegment) {
     let mut emitted_cp = false;
     let mut emitted_pts = vec![false; k.points.len()];
 
+    if !k.child_order.contains(&KanteChildSlot::Curve) {
+        if let Some(ref c) = k.curve {
+            write_curve(out, c);
+            emitted_curve = true;
+        }
+    }
+
     for slot in &k.child_order {
         match *slot {
             KanteChildSlot::FadeOut => {
                 if let Some(ref f) = k.fade_out {
-                    write_fade_out(out, f);
+                    write_fade_out(out, f, require_036_fill);
                     emitted_fade = true;
                 }
             }
             KanteChildSlot::Narrowing => {
                 if let Some(ref n) = k.narrowing {
-                    write_narrowing(out, n);
+                    write_narrowing(out, n, require_036_fill);
                     emitted_nar = true;
                 }
             }
             KanteChildSlot::Widening => {
                 if let Some(ref w) = k.widening {
-                    write_widening(out, w);
+                    write_widening(out, w, require_036_fill);
                     emitted_wid = true;
                 }
             }
             KanteChildSlot::BindingOff => {
                 if let Some(ref b) = k.binding_off {
-                    write_binding_off(out, b);
+                    write_binding_off(out, b, require_036_fill);
                     emitted_bo = true;
                 }
             }
             KanteChildSlot::Point(idx) => {
                 if let Some(p) = k.points.get(idx) {
-                    write_point(out, p);
+                    write_point(out, p, require_036_fill);
                     emitted_pts[idx] = true;
                 }
             }
@@ -803,35 +870,35 @@ fn write_kante(out: &mut String, k: &LineSegment) {
         }
     }
 
-    // Emit any newly added sub-sections not already emitted
+    // Emit any newly added sub-sections not already emitted ([Kurve] first per Stoll schema)
+    if !emitted_curve {
+        if let Some(ref c) = k.curve {
+            write_curve(out, c);
+        }
+    }
     if !emitted_fade {
         if let Some(ref f) = k.fade_out {
-            write_fade_out(out, f);
+            write_fade_out(out, f, require_036_fill);
         }
     }
     if !emitted_nar {
         if let Some(ref n) = k.narrowing {
-            write_narrowing(out, n);
+            write_narrowing(out, n, require_036_fill);
         }
     }
     if !emitted_wid {
         if let Some(ref w) = k.widening {
-            write_widening(out, w);
+            write_widening(out, w, require_036_fill);
         }
     }
     if !emitted_bo {
         if let Some(ref b) = k.binding_off {
-            write_binding_off(out, b);
+            write_binding_off(out, b, require_036_fill);
         }
     }
     for (idx, p) in k.points.iter().enumerate() {
         if !emitted_pts[idx] {
-            write_point(out, p);
-        }
-    }
-    if !emitted_curve {
-        if let Some(ref c) = k.curve {
-            write_curve(out, c);
+            write_point(out, p, require_036_fill);
         }
     }
     if !emitted_cp {
@@ -841,7 +908,7 @@ fn write_kante(out: &mut String, k: &LineSegment) {
     }
 }
 
-fn write_module_art(out: &mut String, m: &ModuleAssignment) {
+fn write_module_art(out: &mut String, m: &ModuleAssignment, require_036_fill: bool) {
     let hdr = m
         .raw
         .original_header
@@ -886,29 +953,31 @@ fn write_module_art(out: &mut String, m: &ModuleAssignment) {
             ),
             (
                 "FillGuid",
-                (m.fill_guid != def.fill_guid).then(|| m.fill_guid.clone()),
+                (require_036_fill || m.fill_guid != def.fill_guid).then(|| m.fill_guid.clone()),
             ),
             (
                 "BorderOptGuid",
-                (m.border_opt_guid != def.border_opt_guid).then(|| m.border_opt_guid.clone()),
+                (require_036_fill || m.border_opt_guid != def.border_opt_guid)
+                    .then(|| m.border_opt_guid.clone()),
             ),
             (
                 "BorderWidthLeft",
-                (m.border_width_left != def.border_width_left)
+                (require_036_fill || m.border_width_left != def.border_width_left)
                     .then(|| m.border_width_left.to_string()),
             ),
             (
                 "BorderWidthRight",
-                (m.border_width_right != def.border_width_right)
+                (require_036_fill || m.border_width_right != def.border_width_right)
                     .then(|| m.border_width_right.to_string()),
             ),
             (
                 "BorderWidthUp",
-                (m.border_width_up != def.border_width_up).then(|| m.border_width_up.to_string()),
+                (require_036_fill || m.border_width_up != def.border_width_up)
+                    .then(|| m.border_width_up.to_string()),
             ),
             (
                 "BorderWidthDown",
-                (m.border_width_down != def.border_width_down)
+                (require_036_fill || m.border_width_down != def.border_width_down)
                     .then(|| m.border_width_down.to_string()),
             ),
         ],
@@ -935,7 +1004,7 @@ fn write_module_art(out: &mut String, m: &ModuleAssignment) {
     );
 }
 
-fn write_fade_out(out: &mut String, f: &FadeOutProps) {
+fn write_fade_out(out: &mut String, f: &FadeOutProps, require_036_fill: bool) {
     out.push_str("[Ausblenden]");
     out.push_str(CRLF);
     let defaults: Vec<(&str, Option<String>)> = vec![
@@ -978,11 +1047,13 @@ fn write_fade_out(out: &mut String, f: &FadeOutProps) {
             ),
             (
                 "FillOffsetX",
-                (f.fill_offset_x != def.fill_offset_x).then(|| f.fill_offset_x.to_string()),
+                (require_036_fill || f.fill_offset_x != def.fill_offset_x)
+                    .then(|| f.fill_offset_x.to_string()),
             ),
             (
                 "FillOffsetY",
-                (f.fill_offset_y != def.fill_offset_y).then(|| f.fill_offset_y.to_string()),
+                (require_036_fill || f.fill_offset_y != def.fill_offset_y)
+                    .then(|| f.fill_offset_y.to_string()),
             ),
         ],
     );
@@ -1003,11 +1074,11 @@ fn write_fade_out(out: &mut String, f: &FadeOutProps) {
         &extra_added,
     );
     for m in &f.modules {
-        write_module_art(out, m);
+        write_module_art(out, m, require_036_fill);
     }
 }
 
-fn write_narrowing(out: &mut String, n: &NarrowingProps) {
+fn write_narrowing(out: &mut String, n: &NarrowingProps, require_036_fill: bool) {
     out.push_str("[Mindern]");
     out.push_str(CRLF);
     let sofort_str = |nr: &NarrowingProps| -> String {
@@ -1065,12 +1136,16 @@ fn write_narrowing(out: &mut String, n: &NarrowingProps) {
         },
         &extra_added,
     );
-    for m in &n.modules {
-        write_module_art(out, m);
+    if n.modules.is_empty() && n.raw.raw_entries.is_empty() {
+        write_module_art(out, &ModuleAssignment::default(), require_036_fill);
+    } else {
+        for m in &n.modules {
+            write_module_art(out, m, require_036_fill);
+        }
     }
 }
 
-fn write_widening(out: &mut String, w: &WideningProps) {
+fn write_widening(out: &mut String, w: &WideningProps, require_036_fill: bool) {
     out.push_str("[Zunehmen]");
     out.push_str(CRLF);
     let defaults: Vec<(&str, Option<String>)> = vec![
@@ -1117,12 +1192,16 @@ fn write_widening(out: &mut String, w: &WideningProps) {
         },
         &extra_added,
     );
-    for m in &w.modules {
-        write_module_art(out, m);
+    if w.modules.is_empty() && w.raw.raw_entries.is_empty() {
+        write_module_art(out, &ModuleAssignment::default(), require_036_fill);
+    } else {
+        for m in &w.modules {
+            write_module_art(out, m, require_036_fill);
+        }
     }
 }
 
-fn write_binding_off(out: &mut String, b: &BindingOffProps) {
+fn write_binding_off(out: &mut String, b: &BindingOffProps, require_036_fill: bool) {
     out.push_str("[Abketteln]");
     out.push_str(CRLF);
     let defaults: Vec<(&str, Option<String>)> = vec![
@@ -1159,8 +1238,12 @@ fn write_binding_off(out: &mut String, b: &BindingOffProps) {
         },
         &extra_added,
     );
-    for m in &b.modules {
-        write_module_art(out, m);
+    if b.modules.is_empty() && b.raw.raw_entries.is_empty() {
+        write_module_art(out, &ModuleAssignment::default(), require_036_fill);
+    } else {
+        for m in &b.modules {
+            write_module_art(out, m, require_036_fill);
+        }
     }
 }
 
@@ -1196,7 +1279,7 @@ fn write_point_offset(out: &mut String, o: &PointOffset) {
     );
 }
 
-fn write_point(out: &mut String, p: &PointEntry) {
+fn write_point(out: &mut String, p: &PointEntry, require_036_fill: bool) {
     let hdr = p
         .raw
         .original_header
@@ -1267,7 +1350,7 @@ fn write_point(out: &mut String, p: &PointEntry) {
         write_point_offset(out, o);
     }
     for m in &p.modules {
-        write_module_art(out, m);
+        write_module_art(out, m, require_036_fill);
     }
 }
 

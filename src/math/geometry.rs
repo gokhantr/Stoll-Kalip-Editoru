@@ -411,49 +411,96 @@ pub fn validate_document(doc: &FormDocument) -> ValidationReport {
             });
         }
 
-        // 2. Closed contour X check
-        let sum_x_left: i32 = el.left_lines.iter().map(|l| l.stitches).sum();
-        let sum_x_right: i32 = el.right_lines.iter().map(|l| l.stitches).sum();
-        if el.mirrored {
-            if sum_x_left != 0 && !el.left_lines.is_empty() {
+        // 2. Closed contour X check (use mm tolerance in InputFormat::Mm so ±1 stitch rounding doesn't false-error)
+        if doc.header.input_format == InputFormat::Mm {
+            let sum_mm_left: f64 = el.left_lines.iter().map(|l| l.width_mm).sum();
+            let sum_mm_right: f64 = el.right_lines.iter().map(|l| l.width_mm).sum();
+            if el.mirrored {
+                if sum_mm_left.abs() > 0.05 && !el.left_lines.is_empty() {
+                    report.issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Warning,
+                        element_index: ei,
+                        message: format!(
+                            "Eleman {} ({}): Sol kontur eksene kapanmıyor (Toplam dX={:.2} mm)",
+                            el.index, el.name, sum_mm_left
+                        ),
+                    });
+                }
+            } else if !el.left_lines.is_empty() && !el.right_lines.is_empty() {
+                let axis_x_mm = el.offset_x_mm;
+                let half_gap_mm = if doc.header.density_x.abs() > 1e-9 {
+                    (el.distance_halves as f64 * 0.5) * doc.header.density_base_mm
+                        / doc.header.density_x
+                } else {
+                    0.0
+                };
+                let left_end_mm = -axis_x_mm - half_gap_mm + sum_mm_left;
+                let right_end_mm = axis_x_mm + half_gap_mm + sum_mm_right;
+                let gap_mm = right_end_mm - left_end_mm;
+                if gap_mm.abs() > 0.05 {
+                    report.issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Error,
+                        element_index: ei,
+                        message: format!(
+                            "Eleman {} ({}): Yatay poligon açık (Sol uç X={:.2} mm, Sağ uç X={:.2} mm, Fark={:.2} mm)",
+                            el.index, el.name, left_end_mm, right_end_mm, gap_mm
+                        ),
+                    });
+                }
+            } else if !el.left_lines.is_empty() && sum_mm_left.abs() > 0.05 {
                 report.issues.push(ValidationIssue {
                     severity: ValidationSeverity::Warning,
                     element_index: ei,
                     message: format!(
-                        "Eleman {} ({}): Sol kontur eksene kapanmıyor (Toplam dX={})",
+                        "Eleman {} ({}): Sol kontur kapanmıyor (Toplam dX={:.2} mm)",
+                        el.index, el.name, sum_mm_left
+                    ),
+                });
+            }
+        } else {
+            let sum_x_left: i32 = el.left_lines.iter().map(|l| l.stitches).sum();
+            let sum_x_right: i32 = el.right_lines.iter().map(|l| l.stitches).sum();
+            if el.mirrored {
+                if sum_x_left != 0 && !el.left_lines.is_empty() {
+                    report.issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Warning,
+                        element_index: ei,
+                        message: format!(
+                            "Eleman {} ({}): Sol kontur eksene kapanmıyor (Toplam dX={})",
+                            el.index, el.name, sum_x_left
+                        ),
+                    });
+                }
+            } else if !el.left_lines.is_empty() && !el.right_lines.is_empty() {
+                // Left starts at (-axis_x - left_gap) and ends at (-axis_x - left_gap + sum_x_left).
+                // Right starts at (+axis_x + right_gap) and ends at (+axis_x + right_gap + sum_x_right).
+                // Top closure requires left_end_x == right_end_x.
+                let axis_x = el.offset_x_stitches.round() as i32;
+                let left_gap = el.distance_halves / 2;
+                let right_gap = el.distance_halves - left_gap;
+                let left_end_x = -axis_x - left_gap + sum_x_left;
+                let right_end_x = axis_x + right_gap + sum_x_right;
+                let gap = right_end_x - left_end_x;
+                if gap != 0 {
+                    report.issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Error,
+                        element_index: ei,
+                        message: format!(
+                            "Eleman {} ({}): Yatay poligon açık (Sol uç X={}, Sağ uç X={}, Fark={})",
+                            el.index, el.name, left_end_x, right_end_x, gap
+                        ),
+                    });
+                }
+            } else if !el.left_lines.is_empty() && sum_x_left != 0 {
+                report.issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Warning,
+                    element_index: ei,
+                    message: format!(
+                        "Eleman {} ({}): Sol kontur kapanmıyor (Toplam dX={})",
                         el.index, el.name, sum_x_left
                     ),
                 });
             }
-        } else if !el.left_lines.is_empty() && !el.right_lines.is_empty() {
-            // Left starts at (-axis_x - left_gap) and ends at (-axis_x - left_gap + sum_x_left).
-            // Right starts at (+axis_x + right_gap) and ends at (+axis_x + right_gap + sum_x_right).
-            // Top closure requires left_end_x == right_end_x.
-            let axis_x = el.offset_x_stitches.round() as i32;
-            let left_gap = el.distance_halves / 2;
-            let right_gap = el.distance_halves - left_gap;
-            let left_end_x = -axis_x - left_gap + sum_x_left;
-            let right_end_x = axis_x + right_gap + sum_x_right;
-            let gap = right_end_x - left_end_x;
-            if gap != 0 {
-                report.issues.push(ValidationIssue {
-                    severity: ValidationSeverity::Error,
-                    element_index: ei,
-                    message: format!(
-                        "Eleman {} ({}): Yatay poligon açık (Sol uç X={}, Sağ uç X={}, Fark={})",
-                        el.index, el.name, left_end_x, right_end_x, gap
-                    ),
-                });
-            }
-        } else if !el.left_lines.is_empty() && sum_x_left != 0 {
-            report.issues.push(ValidationIssue {
-                severity: ValidationSeverity::Warning,
-                element_index: ei,
-                message: format!(
-                    "Eleman {} ({}): Sol kontur kapanmıyor (Toplam dX={})",
-                    el.index, el.name, sum_x_left
-                ),
-            });
         }
 
         // 3. Element 2+ upper/lower bound check (Error 0x3557: 0 <= y_bottom && y_bottom + H_elem <= H_base)
@@ -932,6 +979,173 @@ pub fn snapshot_endline_distances(doc: &FormDocument) -> Vec<(usize, f64)> {
 pub fn sync_all_endline_elements(doc: &mut FormDocument, dists: &[(usize, f64)]) {
     for &(ei, dist_top) in dists {
         sync_endline_element_y(doc, ei, dist_top);
+    }
+}
+
+/// Snapshot `(elem_idx, dist_from_top_mm)` for all secondary `EndLine` elements in `.shv` (`InputFormat::Mm`).
+pub fn snapshot_endline_distances_mm(doc: &FormDocument) -> Vec<(usize, f64)> {
+    let basic_h_rows: i32 = doc
+        .basic_element()
+        .map(|e| e.left_lines.iter().map(|l| l.rows).sum())
+        .unwrap_or(0);
+    let basic_h_mm: f64 = doc
+        .basic_element()
+        .map(|e| e.left_lines.iter().map(|l| l.height_mm).sum())
+        .unwrap_or(0.0);
+
+    (1..doc.elements.len())
+        .filter(|&ei| doc.elements[ei].y_ref_line == crate::model::YReferenceLine::EndLine)
+        .map(|ei| {
+            let el = &doc.elements[ei];
+            let dist_mm = if el.offset_y_mm.abs() < 1e-6
+                && el.offset_y_rows > 1e-3
+                && basic_h_mm > 1e-6
+                && basic_h_rows > 0
+            {
+                let dist_rows = element_distance_from_top(doc, ei).0;
+                crate::math::units::round2(dist_rows * basic_h_mm / (basic_h_rows as f64))
+            } else {
+                element_distance_from_top(doc, ei).1
+            };
+            (ei, dist_mm)
+        })
+        .collect()
+}
+
+/// Re-anchor a secondary `EndLine` element in `InputFormat::Mm` preserving exact `dist_from_top_mm`
+/// across density or height changes without old-density row drift.
+pub fn sync_endline_element_y_mm(doc: &mut FormDocument, elem_idx: usize, dist_from_top_mm: f64) {
+    if elem_idx == 0 {
+        return;
+    }
+    let basic_h_rows: i32 = doc
+        .basic_element()
+        .map(|e| e.left_lines.iter().map(|l| l.rows).sum())
+        .unwrap_or(0);
+    let basic_h_mm: f64 = doc
+        .basic_element()
+        .map(|e| e.left_lines.iter().map(|l| l.height_mm).sum())
+        .unwrap_or(0.0);
+    let hdr = doc.header.clone();
+    let Some(el) = doc.elements.get_mut(elem_idx) else {
+        return;
+    };
+    if el.y_ref_line != crate::model::YReferenceLine::EndLine {
+        return;
+    }
+    let el_h_rows: i32 = el.left_lines.iter().map(|l| l.rows).sum();
+    let el_h_mm: f64 = el.left_lines.iter().map(|l| l.height_mm).sum();
+    let y_bottom_mm = (basic_h_mm - el_h_mm - dist_from_top_mm).max(0.0);
+    el.offset_y_mm = crate::math::units::round2(y_bottom_mm);
+    let dist_rows = crate::math::units::mm_to_rows(dist_from_top_mm, &hdr) as f64;
+    el.offset_y_rows = (basic_h_rows as f64 - el_h_rows as f64 - dist_rows)
+        .max(0.0)
+        .round();
+}
+
+/// Re-anchor all snapshotted `EndLine` secondary elements in `InputFormat::Mm` using mm distances.
+pub fn sync_all_endline_elements_mm(doc: &mut FormDocument, dists_mm: &[(usize, f64)]) {
+    for &(ei, dist_mm) in dists_mm {
+        sync_endline_element_y_mm(doc, ei, dist_mm);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::operations::{add_element, append_line};
+    use crate::math::units::{recalc_document_for_density_change, recalc_line_from_mm};
+    use crate::model::{ElementType, LineFunction, YReferenceLine};
+
+    #[test]
+    fn test_shv_validate_tolerance_and_endline_density_preservation() {
+        // 1. ±1 stitch rounding on closed .shv contour with sum_width_mm == 0 must not error
+        let mut doc = FormDocument::new_default_template();
+        doc.header.input_format = InputFormat::Mm;
+        doc.header.density_base_mm = 100.0;
+        doc.header.density_x = 100.0;
+        doc.header.density_y = 100.0;
+        doc.elements[0].left_lines = vec![
+            LineSegment {
+                index: 1,
+                tag_id: 1,
+                width_mm: -50.4,
+                stitches: -50,
+                function: LineFunction::BaseLine,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 2,
+                tag_id: 2,
+                width_mm: 20.4,
+                height_mm: 50.0,
+                stitches: 20,
+                rows: 50,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 3,
+                tag_id: 3,
+                width_mm: 30.0, // sum_width_mm == 0.0, while sum_stitches == 0; also test non-zero stitch rounding:
+                stitches: 31,   // intentional ±1 stitch rounding vs 0.00 mm sum
+                default_widening: 1,
+                ..Default::default()
+            },
+        ];
+        let rep = validate_document(&doc);
+        assert!(
+            rep.issues.is_empty(),
+            "Closed .shv contour within 0.05 mm should have no closure issues: {:?}",
+            rep.issues
+        );
+
+        // 2. .shv EndLine secondary element with non-zero dist_from_top_mm preserves mm across density changes
+        let mut shv = FormDocument::new_default_template();
+        shv.header.input_format = InputFormat::Mm;
+        shv.header.density_base_mm = 100.0;
+        shv.header.density_x = 100.0;
+        shv.header.density_y = 100.0;
+        shv.elements[0].left_lines = vec![
+            LineSegment {
+                index: 1,
+                tag_id: 1,
+                width_mm: -80.0,
+                stitches: -80,
+                function: LineFunction::BaseLine,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 2,
+                tag_id: 2,
+                width_mm: 0.0,
+                height_mm: 180.0,
+                stitches: 0,
+                rows: 180,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 3,
+                tag_id: 3,
+                width_mm: 80.0,
+                stitches: 80,
+                default_widening: 1,
+                ..Default::default()
+            },
+        ];
+        let neck = add_element(&mut shv, ElementType::Neckline, None);
+        let n0 = append_line(&mut shv, neck, LineSide::Left).unwrap();
+        shv.elements[neck].y_ref_line = YReferenceLine::EndLine;
+        shv.elements[neck].left_lines[n0].width_mm = -20.0;
+        shv.elements[neck].left_lines[n0].height_mm = 20.0;
+        recalc_line_from_mm(&mut shv.elements[neck].left_lines[n0], &shv.header);
+        shv.elements[neck].offset_y_mm = 130.0; // dist_from_top = 180 - (130 + 20) = 30.0 mm
+        shv.elements[neck].offset_y_rows = 130.0;
+
+        shv.header.density_y = 150.0;
+        recalc_document_for_density_change(&mut shv);
+        assert!((shv.elements[neck].offset_y_mm - 130.0).abs() < 0.02);
+        assert_eq!(shv.elements[neck].offset_y_rows, 195.0);
+        assert!((element_distance_from_top(&shv, neck).1 - 30.0).abs() < 0.02);
     }
 }
 

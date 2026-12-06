@@ -722,8 +722,12 @@ pub fn show_toolbar(
                     true,
                 ) {
                     if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                        if v > 0.0 && v.is_finite() {
-                            let stored = (v * factor).clamp(1.0, 500.0);
+                        if v >= 0.0 && v.is_finite() {
+                            let stored = if v <= 0.0 {
+                                0.0
+                            } else {
+                                (v * factor).clamp(1.0, 500.0)
+                            };
                             if (stored - cur_dx).abs() > 1e-6 {
                                 new_dx = Some(stored);
                             }
@@ -740,8 +744,12 @@ pub fn show_toolbar(
                     true,
                 ) {
                     if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                        if v > 0.0 && v.is_finite() {
-                            let stored = (v * factor).clamp(1.0, 500.0);
+                        if v >= 0.0 && v.is_finite() {
+                            let stored = if v <= 0.0 {
+                                0.0
+                            } else {
+                                (v * factor).clamp(1.0, 500.0)
+                            };
                             if (stored - cur_dy).abs() > 1e-6 {
                                 new_dy = Some(stored);
                             }

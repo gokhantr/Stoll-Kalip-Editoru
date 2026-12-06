@@ -136,13 +136,21 @@ pub fn check_curve_feasibility(params: &CurveGenParams) -> CurveFeasibility {
     );
 
     if drive_by_height {
-        let (eff_min, required_dy) = if params.parity_mode == CourseParityMode::SingleSystemLeftOdd {
-            let first_min = if min_h % 2 == 0 { min_h + 1 } else { min_h };
-            let trailing = if params.total_dy % 2 == 0 { 1 } else { 0 };
-            (first_min, first_min + trailing)
-        } else {
-            let em = if even_mode && min_h % 2 != 0 { min_h + 1 } else { min_h };
-            (em, em)
+        let (eff_min, required_dy) = match params.parity_mode {
+            CourseParityMode::SingleSystemLeftOdd => {
+                let first_min = if min_h % 2 == 0 { min_h + 1 } else { min_h };
+                let trailing = if params.total_dy % 2 == 0 { 1 } else { 0 };
+                (first_min, first_min + trailing)
+            }
+            CourseParityMode::SingleSystemRightEven => {
+                let em = if min_h % 2 != 0 { min_h + 1 } else { min_h };
+                let trailing = if params.total_dy % 2 != 0 { 1 } else { 0 };
+                (em, em + trailing)
+            }
+            CourseParityMode::EvenCourses | CourseParityMode::Any => {
+                let em = if even_mode && min_h % 2 != 0 { min_h + 1 } else { min_h };
+                (em, em)
+            }
         };
         let feasible = required_dy <= abs_dy;
         let warning_tr = if feasible {
@@ -168,15 +176,23 @@ pub fn check_curve_feasibility(params: &CurveGenParams) -> CurveFeasibility {
     let rem_x = abs_dx - num_full * step_x_mag;
     let num_steps = num_full + if rem_x != 0 { 1 } else { 0 };
 
-    let (eff_min, required_dy) = if params.parity_mode == CourseParityMode::SingleSystemLeftOdd {
-        let first_min = if min_h % 2 == 0 { min_h + 1 } else { min_h };
-        let sub_min = if min_h % 2 != 0 { min_h + 1 } else { min_h };
-        let trailing = if params.total_dy % 2 == 0 { 1 } else { 0 };
-        let req = first_min + (num_steps - 1).max(0) * sub_min + trailing;
-        (sub_min, req)
-    } else {
-        let em = if even_mode && min_h % 2 != 0 { min_h + 1 } else { min_h };
-        (em, num_steps * em)
+    let (eff_min, required_dy) = match params.parity_mode {
+        CourseParityMode::SingleSystemLeftOdd => {
+            let first_min = if min_h % 2 == 0 { min_h + 1 } else { min_h };
+            let sub_min = if min_h % 2 != 0 { min_h + 1 } else { min_h };
+            let trailing = if params.total_dy % 2 == 0 { 1 } else { 0 };
+            let req = first_min + (num_steps - 1).max(0) * sub_min + trailing;
+            (sub_min, req)
+        }
+        CourseParityMode::SingleSystemRightEven => {
+            let em = if min_h % 2 != 0 { min_h + 1 } else { min_h };
+            let trailing = if params.total_dy % 2 != 0 { 1 } else { 0 };
+            (em, num_steps * em + trailing)
+        }
+        CourseParityMode::EvenCourses | CourseParityMode::Any => {
+            let em = if even_mode && min_h % 2 != 0 { min_h + 1 } else { min_h };
+            (em, num_steps * em)
+        }
     };
 
     let feasible = required_dy <= abs_dy;
@@ -643,10 +659,49 @@ pub fn mirror_curve_steps_single_system(
         steps[0].fade_out_width,
     );
 
+    let expanded_len = expanded.len();
+    let even_bound = if total_dy % 2 != 0 {
+        total_dy - sign_y
+    } else {
+        total_dy
+    };
+    let odd_bound = if total_dy % 2 == 0 {
+        total_dy - sign_y
+    } else {
+        total_dy
+    };
+
     for (idx, (dx, dy, nw, ww, fw)) in expanded.into_iter().enumerate() {
         cur_src_y += dy;
         last_widths = (nw, ww, fw);
         if dx == 0 {
+            if dy == 0 || (idx + 1 == expanded_len && cur_src_y == total_dy) {
+                continue;
+            }
+            let target_y = if target_right_even {
+                let cand = if cur_src_y % 2 != 0 {
+                    cur_src_y + sign_y
+                } else {
+                    cur_src_y
+                };
+                if sign_y > 0 {
+                    cand.min(even_bound)
+                } else {
+                    cand.max(even_bound)
+                }
+            } else {
+                let shifted = cur_src_y - sign_y;
+                if sign_y > 0 {
+                    shifted.max(sign_y).min(odd_bound)
+                } else {
+                    shifted.min(sign_y).max(odd_bound)
+                }
+            };
+            let new_dy = target_y - cur_dst_y;
+            if new_dy != 0 {
+                cur_dst_y += new_dy;
+                rich_pairs.push((0, new_dy, nw, ww, fw));
+            }
             continue;
         }
         if dy == 0 {
@@ -657,9 +712,9 @@ pub fn mirror_curve_steps_single_system(
         let target_y = if target_right_even {
             let shifted = cur_src_y + sign_y;
             if sign_y > 0 {
-                shifted.min(total_dy)
+                shifted.min(even_bound)
             } else {
-                shifted.max(total_dy)
+                shifted.max(even_bound)
             }
         } else {
             let is_last = idx == last_shaping_idx;
@@ -1005,34 +1060,95 @@ pub fn generate_curve_steps(params: &CurveGenParams) -> Vec<CurveStep> {
         }
     }
 
-    let mut steps = compress_pairs_to_steps(
+    if !params.reverse_j && params.curve_form == CurveForm::Step && !pairs.is_empty() {
+        let dx0 = pairs[0].0;
+        pairs[0].0 = 0;
+        pairs.push((dx0, 0));
+    }
+
+    compress_pairs_to_steps(
         &pairs,
         params.narrowing_width,
         params.widening_width,
         params.fade_out_width,
-    );
-    if !params.reverse_j && params.curve_form == CurveForm::Step && !steps.is_empty() {
-        let dx0 = steps[0].step_width;
-        let dy0 = steps[0].step_height;
-        let f0 = steps[0].factor;
-        if f0 > 1 {
-            steps[0].factor = f0 - 1;
-            let mut lead = steps[0].clone();
-            lead.step_width = 0;
-            lead.step_height = dy0;
-            lead.factor = 1;
-            steps.insert(0, lead);
-        } else {
-            steps[0].step_width = 0;
-        }
-        let mut tail = steps[0].clone();
-        tail.step_width = dx0;
-        tail.step_height = 0;
-        tail.factor = 1;
-        steps.push(tail);
-        renumber_steps(&mut steps);
+    )
+}
+
+/// Generate curve steps honoring `May Katı` (`row_multiple >= 3`).
+///
+/// For `row_multiple <= 2`, delegates directly to `generate_curve_steps(params)` and returns `(steps, 0)`.
+/// For `row_multiple >= 3`, scales `total_dy` by `1 / row_multiple`, generates steps, scales each step height
+/// back by `row_multiple`, and adds any remainder (`total_dy % row_multiple`) onto the final step so total
+/// `(dx, dy)` is ALWAYS preserved 1:1. Returns `(steps, remainder_dy)`.
+pub fn generate_curve_steps_with_row_multiple(
+    params: &CurveGenParams,
+    row_multiple: i32,
+) -> (Vec<CurveStep>, i32) {
+    let eff_mult = row_multiple.max(1);
+    if eff_mult < 3 {
+        return (generate_curve_steps(params), 0);
     }
-    steps
+
+    let scaled_dy = params.total_dy / eff_mult;
+    let rem_dy = params.total_dy - scaled_dy * eff_mult;
+    let scaled_min_h = if params.min_step_height > 0 {
+        (params.min_step_height + eff_mult - 1) / eff_mult
+    } else {
+        0
+    };
+    let scaled_step_y = ((params.step_y.abs() + eff_mult - 1) / eff_mult).max(1)
+        * if params.step_y < 0 { -1 } else { 1 };
+
+    let mut steps = if scaled_dy != 0 {
+        let scaled_params = CurveGenParams {
+            total_dy: scaled_dy,
+            step_y: scaled_step_y,
+            parity_mode: CourseParityMode::Any,
+            min_step_height: scaled_min_h,
+            control_points: params.control_points.clone(),
+            ..*params
+        };
+        let mut s = generate_curve_steps(&scaled_params);
+        for st in &mut s {
+            st.step_height *= eff_mult;
+        }
+        s
+    } else {
+        Vec::new()
+    };
+
+    let (_, cur_dy) = curve_steps_sum_slice(&steps);
+    let final_rem = params.total_dy - cur_dy;
+    if final_rem != 0 {
+        if let Some(last) = steps.last_mut() {
+            if last.factor > 1 {
+                last.factor -= 1;
+                let mut tail = last.clone();
+                tail.factor = 1;
+                tail.step_height += final_rem;
+                tail.group_tag_id = 0;
+                tail.group_factor = 1;
+                steps.push(tail);
+            } else {
+                last.step_height += final_rem;
+            }
+        } else if params.total_dy != 0 || params.total_dx != 0 {
+            steps.push(CurveStep {
+                index: 1,
+                step_width: params.total_dx,
+                step_height: params.total_dy,
+                factor: 1,
+                narrowing_width: params.narrowing_width,
+                widening_width: params.widening_width,
+                fade_out_width: params.fade_out_width,
+                ..Default::default()
+            });
+        }
+    }
+    for (i, st) in steps.iter_mut().enumerate() {
+        st.index = (i + 1) as i32;
+    }
+    (steps, rem_dy)
 }
 
 /// Lift any shaping step (`px != 0`) below `Min May` by borrowing `q` courses from the nearest
@@ -1249,10 +1365,16 @@ where
         return pairs;
     }
 
+    let is_ss_right = parity_mode == CourseParityMode::SingleSystemRightEven;
     let even_mode = matches!(
         parity_mode,
         CourseParityMode::EvenCourses | CourseParityMode::SingleSystemRightEven
     );
+    let even_target_dy = if is_ss_right && dy % 2 != 0 {
+        dy - sign_y
+    } else {
+        dy
+    };
 
     let mut cur_y = 0i32;
     let mut cur_x = 0i32;
@@ -1263,10 +1385,10 @@ where
 
     for i in 1..=num_full {
         let x_i = sx * i;
-        let is_final = x_i.abs() == abs_dx;
+        let is_final = x_i.abs() == abs_dx && rem_x == 0;
 
         let mut y_i = if is_final {
-            dy
+            even_target_dy
         } else {
             let raw_y = eval_y(x_i as f64 - x_offset, eff_dx, eff_dy);
             let rounded = if even_mode {
@@ -1276,14 +1398,18 @@ where
             };
             let raw_sum = y_offset + rounded;
             if dy >= 0 {
-                raw_sum.clamp(0, dy)
+                raw_sum.clamp(0, even_target_dy)
             } else {
-                raw_sum.clamp(dy, 0)
+                raw_sum.clamp(even_target_dy, 0)
             }
         };
 
-        if i == 1 && first_step_guard && y_i == 0 && !is_final && dy != 0 {
-            let min_first = if even_mode && dy.abs() >= 2 { 2 } else { 1 };
+        if i == 1 && first_step_guard && y_i == 0 && !is_final && even_target_dy != 0 {
+            let min_first = if even_mode && even_target_dy.abs() >= 2 {
+                2
+            } else {
+                1
+            };
             let y1 = sign_y * min_first;
             y_i = y1;
             x_offset = sx as f64;
@@ -1305,17 +1431,27 @@ where
     }
 
     if rem_x != 0 {
-        let delta_y = dy - cur_y;
-        pairs.push((rem_x, delta_y));
+        let delta_y = even_target_dy - cur_y;
+        let clamped_dy = if (dy >= 0 && delta_y < 0) || (dy < 0 && delta_y > 0) {
+            0
+        } else {
+            delta_y
+        };
+        pairs.push((rem_x, clamped_dy));
         cur_x += rem_x;
-        cur_y += delta_y;
+        cur_y += clamped_dy;
     }
 
-    if cur_x != dx || cur_y != dy {
+    if cur_x != dx || cur_y != even_target_dy {
         if let Some(last) = pairs.last_mut() {
             last.0 += dx - cur_x;
-            last.1 += dy - cur_y;
+            last.1 += even_target_dy - cur_y;
+            cur_y = even_target_dy;
         }
+    }
+
+    if is_ss_right && cur_y != dy {
+        pairs.push((0, dy - cur_y));
     }
 
     pairs
@@ -1637,10 +1773,20 @@ pub fn apply_curve_to_line(
     curve.steps = steps;
 
     let (sum_dx, sum_dy) = curve_steps_sum(&curve);
+    let preserve_mm_x = header.input_format == crate::model::InputFormat::Mm
+        && line.stitches == sum_dx
+        && (line.width_mm != 0.0 || sum_dx == 0);
+    let preserve_mm_y = header.input_format == crate::model::InputFormat::Mm
+        && line.rows == sum_dy
+        && (line.height_mm != 0.0 || sum_dy == 0);
     line.stitches = sum_dx;
     line.rows = sum_dy;
-    line.width_mm = round2(stitches_to_mm(sum_dx, header));
-    line.height_mm = round2(rows_to_mm(sum_dy, header));
+    if !preserve_mm_x {
+        line.width_mm = round2(stitches_to_mm(sum_dx, header));
+    }
+    if !preserve_mm_y {
+        line.height_mm = round2(rows_to_mm(sum_dy, header));
+    }
     // Stoll zeroes step columns when a multi-step [Kurve] is active
     line.step_x = 0;
     line.step_y = 0;
@@ -1661,6 +1807,7 @@ pub struct DetectedCurveFormula {
     pub step_x_mag: i32,
     pub step_y_mag: i32,
     pub even_courses: bool,
+    pub row_multiple: i32,
     pub single_system: bool,
     pub min_step_height: i32,
 }
@@ -1892,6 +2039,7 @@ pub fn detect_curve_formula_from_steps(
                                     step_x_mag: sx_mag.clamp(1, 99),
                                     step_y_mag: sy_mag.clamp(1, 99),
                                     even_courses: ev,
+                                    row_multiple: if ev { 2 } else { 1 },
                                     single_system: ss,
                                     min_step_height: mh,
                                 });
@@ -1949,6 +2097,7 @@ pub fn detect_curve_formula_from_steps(
                                 step_x_mag: sx_mag.clamp(1, 99),
                                 step_y_mag: sy_mag.clamp(1, 99),
                                 even_courses: ev,
+                                row_multiple: if ev { 2 } else { 1 },
                                 single_system: ss,
                                 min_step_height: mh,
                             });
@@ -1977,6 +2126,7 @@ pub fn detect_curve_formula_from_steps(
             step_x_mag: sx_cands.first().copied().unwrap_or(1).clamp(1, 99),
             step_y_mag: sy_cands.first().copied().unwrap_or(1).clamp(1, 99),
             even_courses: ev,
+            row_multiple: if ev { 2 } else { 1 },
             single_system: ss,
             min_step_height: 0,
         });
@@ -2130,5 +2280,97 @@ mod tests {
             raw: Default::default(),
         };
         assert!(detect_curve_formula_from_steps(&manual, LineSide::Left, false).is_none());
+    }
+
+    #[test]
+    fn test_step_curve_grouping_and_single_system_right_even_odd_dy() {
+        // 1. CurveForm::Step with repeating leading pattern must keep exact closure & valid group structure
+        let step_params = CurveGenParams {
+            curve_form: CurveForm::Step,
+            total_dx: 16,
+            total_dy: 40,
+            step_x: 1,
+            narrowing_width: 6,
+            ..Default::default()
+        };
+        let steps = generate_curve_steps(&step_params);
+        assert_eq!(curve_steps_sum_slice(&steps), (16, 40));
+        assert_eq!(steps[0].step_width, 0);
+        assert_eq!(steps.last().unwrap().step_height, 0);
+        // Verify group headers are well-formed (every group_tag_id > 0 block starts with group_factor >= 2)
+        let mut seen_gids = std::collections::HashSet::new();
+        for s in &steps {
+            if s.group_tag_id > 0 && seen_gids.insert(s.group_tag_id) {
+                assert!(s.group_factor >= 2);
+            }
+        }
+
+        // 2. SingleSystemRightEven + ByWidth + odd total_dy keeps every shaping step even and ends with (0, 1)
+        let ss_params = CurveGenParams {
+            curve_form: CurveForm::JCurve,
+            total_dx: -12,
+            total_dy: 15,
+            step_x: -1,
+            step_drive: CurveStepDrive::ByWidth,
+            parity_mode: CourseParityMode::SingleSystemRightEven,
+            min_step_height: 2,
+            ..Default::default()
+        };
+        let feas = check_curve_feasibility(&CurveGenParams {
+            total_dy: 24,
+            min_step_height: 2,
+            ..ss_params.clone()
+        });
+        assert!(feas.feasible);
+        let infeas_odd = check_curve_feasibility(&CurveGenParams {
+            total_dy: 23,
+            min_step_height: 2,
+            ..ss_params.clone()
+        });
+        assert!(!infeas_odd.feasible);
+        assert_eq!(infeas_odd.required_min_dy, 25);
+
+        let ss_steps = generate_curve_steps(&ss_params);
+        assert_eq!(curve_steps_sum_slice(&ss_steps), (-12, 15));
+        for (dx_s, dy_s) in expand_curve_steps(&ss_steps) {
+            if dx_s != 0 {
+                assert_eq!(dy_s % 2, 0, "Right shaping step must be even, got ({dx_s}, {dy_s})");
+            }
+        }
+
+        // 3. mirror_curve_steps_single_system preserves mid-curve dx == 0 vertical segment & odd dy parity
+        let left_custom = compress_pairs_to_steps(&[(2, 1), (0, 4), (2, 2), (2, 2)], 6, 0, 0);
+        let right_mir = mirror_curve_steps_single_system(&left_custom, true);
+        assert_eq!(curve_steps_sum_slice(&right_mir), (-6, 9));
+        let exp_mir = expand_curve_steps(&right_mir);
+        assert!(exp_mir.iter().any(|&(dx_s, dy_s)| dx_s == 0 && dy_s >= 2));
+        for &(dx_s, dy_s) in &exp_mir {
+            if dx_s != 0 {
+                assert_eq!(dy_s % 2, 0, "Mirrored right shaping step must be even: {exp_mir:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_apply_curve_to_line_preserves_mm_when_totals_match() {
+        let mut hdr = FormHeader::default();
+        hdr.input_format = crate::model::InputFormat::Mm;
+        let mut line = LineSegment {
+            stitches: 10,
+            rows: 30,
+            width_mm: 10.42,
+            height_mm: 30.37,
+            ..Default::default()
+        };
+        let steps = generate_curve_steps(&CurveGenParams {
+            curve_form: CurveForm::Line,
+            total_dx: 10,
+            total_dy: 30,
+            step_x: 1,
+            ..Default::default()
+        });
+        apply_curve_to_line(&mut line, &hdr, CurveForm::Line, steps);
+        assert!((line.width_mm - 10.42).abs() < 1e-6);
+        assert!((line.height_mm - 30.37).abs() < 1e-6);
     }
 }

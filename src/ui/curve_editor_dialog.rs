@@ -8,7 +8,7 @@ use stoll_kalip_editoru::math::{
     apply_curve_to_line, auto_detect_line_function_in_context, auto_sync_closing_line_for_side,
     check_curve_feasibility, curve_steps_sum_slice, detect_curve_formula_from_steps,
     detect_even_courses_from_steps, element_distance_from_top,
-    generate_curve_steps, normalize_curve_groups, recalc_line_from_stitches_and_rows_for_side,
+    generate_curve_steps, generate_curve_steps_with_row_multiple, normalize_curve_groups, recalc_line_from_stitches_and_rows_for_side,
     resample_user_curve, resolve_curve_module_widths, sync_endline_element_y,
     sync_mirrored_right_lines, CourseParityMode, CurveGenParams, CurveStepDrive,
 };
@@ -53,6 +53,10 @@ pub struct CurveEditorDialogState {
     /// Target `(NadelZahl, Reihen)` of the parent `[Kante]`.
     pub target_dx: i32,
     pub target_dy: i32,
+    /// Original `(NadelZahl, Reihen)` when the dialog opened (or after last `Uygula`)
+    /// so the status bar shows live `Değişim: Boy +X | En +Y` for both row & header edits.
+    initial_dx: i32,
+    initial_dy: i32,
     /// Whether the parent line is a widening line (controls whether `En ---` edits `widening_width`).
     pub is_widening: bool,
     /// Mutually exclusive step-axis selector (`En basamak` vs `Boy basamak`).
@@ -61,8 +65,10 @@ pub struct CurveEditorDialogState {
     pub step_x_mag: i32,
     /// Vertical step magnitude (`1..=99`) used when `step_axis_mode == StepAxisMode::Height`.
     pub step_y_mag: i32,
-    /// `☑ Çift May` — even-course curve stepping (default from `UserSettings.default_even_courses`).
+    /// `☑ Çift May` — even-course curve stepping (kept in sync with `row_multiple == 2`).
     pub even_courses: bool,
+    /// `May Katı` (`1` = serbest/`-`, `2` = Çift May, `3..=99` = Çelik / çoklu örgü raporu).
+    pub row_multiple: i32,
     /// `☑ Tek Sistem` — right side even courses, left side odd courses (1 course offset).
     pub single_system: bool,
     /// `Min May` (`0` = `-` disabled, `1..=9` = minimum vertical step height).
@@ -131,11 +137,14 @@ impl Default for CurveEditorDialogState {
             steps: Vec::new(),
             target_dx: 0,
             target_dy: 0,
+            initial_dx: 0,
+            initial_dy: 0,
             is_widening: false,
             step_axis_mode: StepAxisMode::Width,
             step_x_mag: 1,
             step_y_mag: 2,
             even_courses: false,
+            row_multiple: 1,
             single_system: false,
             min_step_height: 0,
             j_depth: 0,
@@ -206,12 +215,13 @@ impl CurveEditorDialogState {
     fn effective_stoll_curve_form(&self) -> CurveForm {
         let uses_custom_stepping = self.reverse_j_active
             || self.even_courses
+            || self.row_multiple >= 2
             || self.single_system
             || self.min_step_height > 0
             || self.step_axis_mode == StepAxisMode::Height
             || self.step_x_mag != 1
-            || (self.j_depth != 0
-                && (self.curve_form == CurveForm::JCurve || self.reverse_j_active));
+            || !self.control_points.is_empty()
+            || self.j_depth != 0;
         if uses_custom_stepping {
             CurveForm::UserCurve
         } else {
@@ -406,9 +416,11 @@ impl CurveEditorDialogState {
                 };
                 self.step_x_mag = m.step_x_mag.clamp(1, 99);
                 self.step_y_mag = m.step_y_mag.clamp(1, 99);
-                self.even_courses = m.even_courses;
+                let rm = m.row_multiple.max(if m.even_courses { 2 } else { 1 }).clamp(1, 99);
+                self.row_multiple = rm;
+                self.even_courses = rm == 2 || m.even_courses;
                 self.single_system = m.single_system || single_sys_hint;
-                self.min_step_height = m.min_step_height.clamp(0, 9);
+                self.min_step_height = m.min_step_height.clamp(0, 99);
                 self.j_depth = m.j_depth.clamp(-1, 2);
                 self.control_points = m.control_points.clone();
                 self.dragging_ctrl_idx = None;
@@ -429,6 +441,7 @@ impl CurveEditorDialogState {
             self.step_x_mag = det.step_x_mag.clamp(1, 99);
             self.step_y_mag = det.step_y_mag.clamp(1, 99);
             self.even_courses = det.even_courses;
+            self.row_multiple = if det.even_courses { 2 } else { 1 };
             self.single_system = det.single_system || single_sys_hint;
             self.min_step_height = det.min_step_height;
         } else {
@@ -436,6 +449,7 @@ impl CurveEditorDialogState {
             self.active_formula = None;
             self.reverse_j_active = false;
             self.even_courses = detect_even_courses_from_steps(&self.steps, single_sys_hint);
+            self.row_multiple = if self.even_courses { 2 } else { 1 };
             self.step_y_mag = if self.even_courses { 2 } else { 1 };
             let mut dx_counts: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
             for s in &self.steps {
@@ -518,9 +532,10 @@ impl CurveEditorDialogState {
                 self.vp_just_opened = true;
                 self.vp_owner_attached = false;
                 self.last_vp_always_on_top = None;
-                self.last_vp_always_on_top = None;
                 self.target_dx = line.stitches;
                 self.target_dy = line.rows;
+                self.initial_dx = line.stitches;
+                self.initial_dy = line.rows;
                 self.is_widening = line.function == LineFunction::Widening;
                 self.default_widths = Self::effective_default_widths(
                     line,
@@ -531,6 +546,7 @@ impl CurveEditorDialogState {
                     &doc.guidelines,
                 );
                 self.even_courses = state.user_settings.default_even_courses;
+                self.row_multiple = if self.even_courses { 2 } else { 1 };
                 self.single_system = line.single_system_curve;
                 self.min_step_height = 0;
                 self.orig_single_system = self.single_system;
@@ -558,9 +574,9 @@ impl CurveEditorDialogState {
                     );
                 } else {
                     self.had_initial_curve = false;
-                    self.has_chosen_formula = false;
+                    self.has_chosen_formula = true;
                     self.curve_form = CurveForm::Line;
-                    self.active_formula = None;
+                    self.active_formula = Some(CurveForm::Line);
                     // Only reuse `line.step_x` when the straight line was actually stepped (`step_factor > 1`);
                     // unstepped single-segment lines store `step_x == stitches`, which would collapse curves to 1 step.
                     self.step_x_mag = if line.step_factor > 1 && line.step_x != 0 {
@@ -875,14 +891,24 @@ impl CurveEditorDialogState {
         do_close: &mut bool,
     ) {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        // Lock layout width to the real viewport/parent rect BEFORE rendering toolbar so
+        // `horizontal_wrapped` wraps cleanly and never stretches the split pane or footer off-screen.
+        let total_w = ui.max_rect().width().floor().max(320.0);
+        ui.set_max_width(total_w);
 
         // ── 1. Top Toolbar (`TOOLBAR 12105` + Load/Save `.FormCurve` + Presets) ──
-        self.show_toolbar(ui, side, open_props_after);
+        ui.allocate_ui_with_layout(
+            vec2(total_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(total_w);
+                self.show_toolbar(ui, side, open_props_after);
+            },
+        );
 
         ui.add_space(4.0);
 
         // ── 2. Split View: Left Step Matrix Grid | Right Live Curve Plot ─
-        let total_w = ui.available_width().floor().max(320.0);
         let gap = 8.0_f32;
         let min_right = 180.0_f32.min(total_w * 0.42);
         let max_left = (total_w - gap - min_right).max(180.0);
@@ -890,7 +916,15 @@ impl CurveEditorDialogState {
         let left_w = (total_w * 0.60).clamp(min_left, max_left).floor();
         let right_w = (total_w - left_w - gap).max(120.0).floor();
 
-        let footer_box_h = 34.0_f32;
+        let footer_box_h = if let Some((ref msg, _)) = self.notice {
+            if msg.len() > 75 || total_w < 680.0 {
+                68.0_f32
+            } else {
+                54.0_f32
+            }
+        } else {
+            34.0_f32
+        };
         let body_h = (ui.available_height() - footer_box_h - 4.0)
             .floor()
             .max(90.0);
@@ -925,41 +959,42 @@ impl CurveEditorDialogState {
             vec2(total_w, footer_box_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                 ui.separator();
-                ui.horizontal(|ui| {
-                    if let Some((ref msg, is_err)) = self.notice {
-                        ui.label(
+                if let Some((ref msg, is_err)) = self.notice {
+                    ui.add(
+                        egui::Label::new(
                             egui::RichText::new(msg)
-                                .font(regular_font(10.5))
+                                .font(bold_font(11.5))
                                 .color(if is_err {
                                     colors::STATUS_ERR_RED
                                 } else {
                                     colors::STATUS_OK_GREEN
                                 }),
-                        );
-                    }
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if win32_button(ui, "Uygula", vec2(74.0, 23.0), true).clicked() {
-                                *do_apply = true;
-                            }
-                            if win32_button(ui, "İptal et", vec2(74.0, 23.0), true).clicked() {
-                                *do_close = true;
-                            }
-                            let ok_btn = egui::Button::new("Tamam")
-                                .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
-                                .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
-                                .corner_radius(CornerRadius::ZERO);
-                            if ui.add_sized(vec2(74.0, 23.0), ok_btn).clicked() {
-                                *do_apply = true;
-                                *do_close = true;
-                            }
-                        },
+                        )
+                        .wrap(),
                     );
-                });
+                }
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if win32_button(ui, "Uygula", vec2(74.0, 23.0), true).clicked() {
+                            *do_apply = true;
+                        }
+                        if win32_button(ui, "İptal et", vec2(74.0, 23.0), true).clicked() {
+                            *do_close = true;
+                        }
+                        let ok_btn = egui::Button::new("Tamam")
+                            .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                            .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                            .corner_radius(CornerRadius::ZERO);
+                        if ui.add_sized(vec2(74.0, 23.0), ok_btn).clicked() {
+                            *do_apply = true;
+                            *do_close = true;
+                        }
+                    },
+                );
             },
         );
     }
@@ -977,7 +1012,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::LoadCurve,
-                        "Eğriyi/Bükümü yükle (.FormCurve)",
+                        "Eğriyi/Bükümü yükle",
                         true,
                         false,
                     ) {
@@ -1054,7 +1089,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::SaveCurve,
-                        "Eğriyi/Bükümü farklı kaydet (.FormCurve)",
+                        "Eğriyi/Bükümü farklı kaydet",
                         !self.steps.is_empty(),
                         false,
                     ) {
@@ -1093,7 +1128,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::Line,
-                        "Doğru oluştur (Bresenham / CalcFormula_Line)",
+                        "Doğru oluştur",
                         true,
                         self.has_chosen_formula
                             && !self.reverse_j_active
@@ -1111,7 +1146,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::JCurve,
-                        "J-eğrisi oluştur (CalcFormula_J)",
+                        "J-eğrisi oluştur",
                         true,
                         self.has_chosen_formula
                             && !self.reverse_j_active
@@ -1129,7 +1164,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::SCurve,
-                        "S-eğrisi oluştur (CalcFormula_S)",
+                        "S-eğrisi oluştur",
                         true,
                         self.has_chosen_formula
                             && !self.reverse_j_active
@@ -1147,7 +1182,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::ReverseJCurve,
-                        "Ters J eğrisi oluştur (Simetrik J-eğrisi)",
+                        "Ters J eğrisi oluştur",
                         true,
                         self.has_chosen_formula
                             && self.reverse_j_active
@@ -1194,21 +1229,7 @@ impl CurveEditorDialogState {
                         } else {
                             let saved_step_x = self.step_x_mag;
                             let saved_step_y = self.step_y_mag;
-                            let mut gf_map = std::collections::HashMap::new();
-                            for s in &self.steps {
-                                if s.group_tag_id > 0 && s.group_factor > 1 {
-                                    gf_map.insert(s.group_tag_id, s.group_factor);
-                                }
-                            }
-                            self.steps.reverse();
-                            for s in &mut self.steps {
-                                if s.group_tag_id > 0 {
-                                    if let Some(&gf) = gf_map.get(&s.group_tag_id) {
-                                        s.group_factor = gf;
-                                    }
-                                }
-                            }
-                            normalize_curve_groups(&mut self.steps);
+                            reverse_curve_steps_preserving_groups(&mut self.steps);
                             self.renumber_local_steps();
                             self.table_gen = self.table_gen.wrapping_add(1);
                             self.has_chosen_formula = true;
@@ -1287,7 +1308,7 @@ impl CurveEditorDialogState {
                         self.reverse_j_active = false;
                     }
 
-                    // Delete selected step(s) (multi-row aware!)
+                    // Delete selected step(s) (multi-row aware; deleting all steps clears the curve)
                     let has_sel = self.selected_steps.iter().any(|&i| i < self.steps.len());
                     if tb_icon_btn(
                         ui,
@@ -1299,11 +1320,11 @@ impl CurveEditorDialogState {
                         self.delete_selected_steps();
                     }
 
-                    // Clear all steps
+                    // Clear all steps (allows committing 0 steps to remove [Kurve] cleanly)
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::ClearAll,
-                        "Bütün satırları sil",
+                        "Tüm satırları sil",
                         !self.steps.is_empty(),
                         false,
                     ) {
@@ -1384,84 +1405,128 @@ impl CurveEditorDialogState {
                 ui.separator();
                 ui.add_space(3.0);
 
-                // Row 2: Mutually exclusive `En basamak (İğne)` & `Boy basamak (May)` spinners + `Çift May` & `Tek Sistem`
+                // Row 2: Mutually exclusive `En basamak (İğne)` & `Boy basamak (May)` spinners + `Çift May`, `Sol/Sağ Kayık`, `Min May`, `Kavis`.
+                // Split cleanly into two rows below 860px so `Min May` and `Kavis` never clip on resize.
                 let formula_params_enabled = self.active_formula.is_some() || !self.has_chosen_formula;
+                let split_row2 = ui.available_width() < 740.0;
                 let row2_resp = ui.add_enabled_ui(formula_params_enabled, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let mut regen = false;
-
+                    let mut regen = false;
+                    let draw_spinners = |ui: &mut Ui, this: &mut Self, regen: &mut bool| {
                         if curve_step_axis_spinner(
                             ui,
-                            &mut self.step_axis_mode,
+                            &mut this.step_axis_mode,
                             StepAxisMode::Width,
-                            "En basamak (İğne):",
-                            ("curve_tb_step_x", self.open_gen),
-                            &mut self.step_x_mag,
+                            "En basamak\n(İğne):",
+                            ("curve_tb_step_x", this.open_gen),
+                            &mut this.step_x_mag,
                         ) {
-                            regen = true;
+                            *regen = true;
                         }
-
                         ui.separator();
-
                         if curve_step_axis_spinner(
                             ui,
-                            &mut self.step_axis_mode,
+                            &mut this.step_axis_mode,
                             StepAxisMode::Height,
-                            "Boy basamak (May):",
-                            ("curve_tb_step_y", self.open_gen),
-                            &mut self.step_y_mag,
+                            "Boy basamak\n(May):",
+                            ("curve_tb_step_y", this.open_gen),
+                            &mut this.step_y_mag,
                         ) {
-                            regen = true;
+                            *regen = true;
                         }
+                    };
+                    let draw_options = |ui: &mut Ui, this: &mut Self, regen: &mut bool| {
+                        // `May Katı:` dropdown-only (`-`, `2 (Çift May)`, `3..=20`, `24`, `30`)
+                        let mult_tip = "Her kavis basamağının boyunu (may) seçilen sayının katı olarak hesaplar.\nÖrn: 2 = Çift May, 3 = Çelik.\nToplam boy seçilen sayının katı olmalıdır.";
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                egui::RichText::new("May\nKatı:")
+                                    .font(regular_font(10.2))
+                                    .color(colors::TEXT_BLACK),
+                            )
+                            .on_hover_text(mult_tip);
 
-                        ui.separator();
-
-                        if win32_checkbox(ui, &mut self.even_courses, "Çift May")
-                            .on_hover_text("Üretilen eğri basamaklarında çift may (2, 4, 6...) kullan")
-                            .changed()
-                        {
-                            if self.even_courses {
-                                self.single_system = false;
+                            let cur_mult = this.row_multiple.max(1);
+                            let sel_mult_txt = match cur_mult {
+                                1 => "-".to_string(),
+                                2 => "2 (Çift)".to_string(),
+                                m => m.to_string(),
+                            };
+                            let prev_m = this.row_multiple;
+                            let mult_opts: [i32; 22] = [
+                                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+                                20, 24, 30,
+                            ];
+                            let combo_resp = win32_combo_scope(ui, |ui| {
+                                egui::ComboBox::from_id_salt(("curve_row_mult_dd", this.open_gen))
+                                    .width(66.0)
+                                    .selected_text(sel_mult_txt)
+                                    .show_ui(ui, |ui| {
+                                        for &m in &mult_opts {
+                                            let lbl = match m {
+                                                1 => "-".to_string(),
+                                                2 => "2 (Çift May)".to_string(),
+                                                v => v.to_string(),
+                                            };
+                                            ui.selectable_value(&mut this.row_multiple, m, lbl);
+                                        }
+                                    })
+                                    .response
+                            });
+                            cycle_combo_on_wheel(
+                                ui,
+                                &combo_resp,
+                                &mut this.row_multiple,
+                                &mult_opts,
+                            );
+                            if this.row_multiple != prev_m {
+                                this.even_courses = this.row_multiple == 2;
+                                if this.row_multiple >= 2 {
+                                    this.single_system = false;
+                                    this.min_step_height = this.row_multiple;
+                                }
+                                *regen = true;
                             }
-                            regen = true;
-                        }
+                        });
 
-                        if win32_checkbox(ui, &mut self.single_system, "Sol/Sağ Kayık")
-                            .on_hover_text("Aynalamayı bozmadan sol çizgiler ile sağ çizgiler arasında 1 may kayık çizdirir,\nMekik tarafında reglan attırmak için ya da arttırmayı girişte kaptırmak için kullanabilirsiniz.")
-                            .changed()
-                        {
-                            if self.single_system {
-                                self.even_courses = false;
+                        ui.add_enabled_ui(this.row_multiple <= 1, |ui| {
+                            if win32_checkbox(ui, &mut this.single_system, "Sol/Sağ\nKayık")
+                                .on_hover_text("Aynalamayı bozmadan sol çizgiler ile sağ çizgiler arasında 1 may kayık çizdirir,\nMekik tarafında reglan attırmak için ya da arttırmayı girişte kaptırmak için kullanabilirsiniz.")
+                                .changed()
+                            {
+                                if this.single_system {
+                                    this.even_courses = false;
+                                    this.row_multiple = 1;
+                                }
+                                *regen = true;
                             }
-                            regen = true;
-                        }
+                        });
 
                         ui.separator();
 
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
-                                egui::RichText::new("Min May:")
-                                    .font(regular_font(11.0))
+                                egui::RichText::new("Min\nMay:")
+                                    .font(regular_font(10.2))
                                     .color(colors::TEXT_BLACK),
                             )
-                            .on_hover_text("Formüldeki en küçük boy (may) basamağını sınırla ('-' = serbest, 1..9 = en az o kadar may)");
-                            let prev_min = self.min_step_height;
-                            let sel_txt = if self.min_step_height <= 0 {
+                            .on_hover_text("Formüldeki en küçük boy (may) basamağını sınırla ('-' = serbest, 1..9 = en az o kadar may)\nÖrn: hesaplamaya göre 0 may istemiyorsan 1 yapabilirsin.");
+                            let prev_min = this.min_step_height;
+                            let sel_txt = if this.min_step_height <= 0 {
                                 "-".to_string()
                             } else {
-                                self.min_step_height.to_string()
+                                this.min_step_height.to_string()
                             };
                             let combo_resp = win32_combo_scope(ui, |ui| {
-                                egui::ComboBox::from_id_salt(("curve_min_may", self.open_gen))
+                                egui::ComboBox::from_id_salt(("curve_min_may", this.open_gen))
                                     .width(42.0)
                                     .selected_text(sel_txt)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut self.min_step_height, 0, "-");
+                                        ui.selectable_value(&mut this.min_step_height, 0, "-");
                                         for m in 1..=9 {
                                             ui.selectable_value(
-                                                &mut self.min_step_height,
+                                                &mut this.min_step_height,
                                                 m,
                                                 m.to_string(),
                                             );
@@ -1473,21 +1538,21 @@ impl CurveEditorDialogState {
                             cycle_combo_on_wheel(
                                 ui,
                                 &combo_resp,
-                                &mut self.min_step_height,
+                                &mut this.min_step_height,
                                 &min_may_opts,
                             );
-                            if self.min_step_height != prev_min {
-                                regen = true;
+                            if this.min_step_height != prev_min {
+                                *regen = true;
                             }
 
-                            if self.active_formula == Some(CurveForm::JCurve)
-                                || self.reverse_j_active
+                            if this.active_formula == Some(CurveForm::JCurve)
+                                || this.reverse_j_active
                             {
                                 ui.add_space(6.0);
                                 ui.separator();
                                 ui.add_space(4.0);
                                 ui.label(egui::RichText::new("Kavis:").font(regular_font(11.0)));
-                                let prev_depth = self.j_depth;
+                                let prev_depth = this.j_depth;
                                 let j_depth_label = |d: i32| -> &'static str {
                                     match d {
                                         -1 => "Yumuşak",
@@ -1500,14 +1565,14 @@ impl CurveEditorDialogState {
                                 let combo_resp = win32_combo_scope(ui, |ui| {
                                     egui::ComboBox::from_id_salt((
                                         "curve_j_depth",
-                                        self.open_gen,
+                                        this.open_gen,
                                     ))
                                     .width(74.0)
-                                    .selected_text(j_depth_label(self.j_depth))
+                                    .selected_text(j_depth_label(this.j_depth))
                                     .show_ui(ui, |ui| {
                                         for &d in &j_opts {
                                             ui.selectable_value(
-                                                &mut self.j_depth,
+                                                &mut this.j_depth,
                                                 d,
                                                 j_depth_label(d),
                                             );
@@ -1515,25 +1580,44 @@ impl CurveEditorDialogState {
                                     })
                                     .response
                                 });
-                                cycle_combo_on_wheel(ui, &combo_resp, &mut self.j_depth, &j_opts);
-                                if self.j_depth != prev_depth {
-                                    regen = true;
+                                cycle_combo_on_wheel(ui, &combo_resp, &mut this.j_depth, &j_opts);
+                                if this.j_depth != prev_depth {
+                                    *regen = true;
                                 }
                             }
                         });
+                    };
 
-                        if regen {
-                            if self.active_formula.is_none() && !self.has_chosen_formula {
-                                self.curve_form = CurveForm::Line;
-                                self.active_formula = Some(CurveForm::Line);
-                                self.reverse_j_active = false;
-                            }
-                            if self.active_formula.is_some() {
-                                self.has_chosen_formula = true;
-                                self.regenerate_formula(side);
-                            }
+                    if split_row2 {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            draw_spinners(ui, self, &mut regen);
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            draw_options(ui, self, &mut regen);
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            draw_spinners(ui, self, &mut regen);
+                            ui.separator();
+                            draw_options(ui, self, &mut regen);
+                        });
+                    }
+
+                    if regen {
+                        if self.active_formula.is_none() && !self.has_chosen_formula {
+                            self.curve_form = CurveForm::Line;
+                            self.active_formula = Some(CurveForm::Line);
+                            self.reverse_j_active = false;
                         }
-                    });
+                        if self.active_formula.is_some() {
+                            self.has_chosen_formula = true;
+                            self.regenerate_formula(side);
+                        }
+                    }
                 });
                 if !formula_params_enabled {
                     row2_resp.response.on_disabled_hover_text(
@@ -1627,16 +1711,16 @@ impl CurveEditorDialogState {
                             let cw = col_widths[ci];
                             let cell_r = Rect::from_min_size(pos2(hx, top_rect.top()), vec2(cw, header_h));
                             let mut hdr_bg = Color32::from_rgb(0xF1, 0xF5, 0xF9);
-                            if ci == 0 && !self.steps.is_empty() {
-                                let corner_resp = ui.interact(
+                            if !self.steps.is_empty() {
+                                let hdr_resp = ui.interact(
                                     cell_r,
-                                    ui.id().with(("ce_select_all_corner", open_gen, table_gen)),
+                                    ui.id().with(("ce_select_all_hdr", ci, open_gen, table_gen)),
                                     Sense::click(),
                                 );
-                                if corner_resp.hovered() {
+                                if hdr_resp.hovered() {
                                     hdr_bg = colors::WIN_BLUE_HOVER;
                                 }
-                                if corner_resp.clicked() {
+                                if hdr_resp.clicked() {
                                     self.flush_active_edit();
                                     self.selected_steps = (0..self.steps.len()).collect();
                                     self.focused_cell = Some((0, 0));
@@ -2112,7 +2196,7 @@ impl CurveEditorDialogState {
                                                     .copied()
                                                     .filter(|&i| i < self.steps.len())
                                                     .collect();
-                                                let can_del = !valid_sel.is_empty() && self.steps.len() > 1;
+                                                let can_del = !valid_sel.is_empty();
                                                 if ui
                                                     .add_enabled(can_del, egui::Button::new("Satır Sil"))
                                                     .clicked()
@@ -2375,7 +2459,9 @@ impl CurveEditorDialogState {
 
     fn show_closure_bar(&mut self, ui: &mut Ui, max_width: f32, bar_height: f32) {
         let (sum_dx, sum_dy) = curve_steps_sum_slice(&self.steps);
-        let exact = sum_dx == self.target_dx && sum_dy == self.target_dy;
+        let diff_dy = sum_dy - self.initial_dy;
+        let diff_dx = sum_dx - self.initial_dx;
+        let exact = diff_dx == 0 && diff_dy == 0;
 
         let (bg, border, fg) = if exact {
             (
@@ -2421,8 +2507,6 @@ impl CurveEditorDialogState {
                                 p.circle_filled(pos2(c.x, c.y + 3.0), 0.9, fg);
                             }
 
-                            let diff_dy = sum_dy - self.target_dy;
-                            let diff_dx = sum_dx - self.target_dx;
                             let fmt_diff = |d: i32| -> String {
                                 if d == 0 {
                                     "0".to_string()
@@ -2431,9 +2515,13 @@ impl CurveEditorDialogState {
                                 }
                             };
                             ui.label(
-                                egui::RichText::new(format!("Boy: {}   |   En: {}", fmt_diff(diff_dy), fmt_diff(diff_dx)))
-                                    .font(bold_font(10.5))
-                                    .color(fg),
+                                egui::RichText::new(format!(
+                                    "Değişim: Boy {}   |   En {}",
+                                    fmt_diff(diff_dy),
+                                    fmt_diff(diff_dx)
+                                ))
+                                .font(bold_font(10.5))
+                                .color(fg),
                             );
                         });
                     });
@@ -2993,13 +3081,37 @@ impl CurveEditorDialogState {
             j_depth: self.j_depth,
             control_points: self.control_points.clone(),
         };
-        let feas = check_curve_feasibility(&params);
-        if !feas.feasible {
-            self.notice = feas.warning_tr.map(|w| (w, true));
+        let eff_mult = if self.row_multiple >= 2 {
+            self.row_multiple
+        } else if self.even_courses {
+            2
         } else {
-            self.notice = None;
+            1
+        };
+        if eff_mult >= 3 {
+            let abs_dy = self.target_dy.abs();
+            let (steps, rem_dy) = generate_curve_steps_with_row_multiple(&params, eff_mult);
+            if rem_dy != 0 {
+                let rem_abs = rem_dy.abs();
+                self.notice = Some((
+                    format!(
+                        "May Katı {eff_mult} için toplam boy {eff_mult}'ün katı olmalıdır (mevcut: {abs_dy}). Artan {rem_abs} may son basamağa eklendi."
+                    ),
+                    true,
+                ));
+            } else {
+                self.notice = None;
+            }
+            self.steps = steps;
+        } else {
+            let feas = check_curve_feasibility(&params);
+            if !feas.feasible {
+                self.notice = feas.warning_tr.map(|w| (w, true));
+            } else {
+                self.notice = None;
+            }
+            self.steps = generate_curve_steps(&params);
         }
-        self.steps = generate_curve_steps(&params);
         self.table_gen = self.table_gen.wrapping_add(1);
         self.selected_steps.clear();
         if !self.steps.is_empty() {
@@ -3089,6 +3201,9 @@ impl CurveEditorDialogState {
     fn delete_selected_steps(&mut self) {
         self.editing_cell = None;
         self.editing_pristine = false;
+        if self.steps.len() <= 1 {
+            return;
+        }
         let mut to_del: Vec<usize> = self
             .selected_steps
             .iter()
@@ -3197,10 +3312,20 @@ impl CurveEditorDialogState {
         }
         undo.push("Çizgi editörü", doc);
         let hdr = doc.header.clone();
-        let endline_dists: Vec<(usize, f64)> = (0..doc.elements.len())
-            .filter(|&ei| doc.elements[ei].y_ref_line == YReferenceLine::EndLine)
-            .map(|ei| (ei, element_distance_from_top(doc, ei).0))
-            .collect();
+        let is_mm_doc = hdr.input_format == stoll_kalip_editoru::model::InputFormat::Mm;
+        let endline_dists_mm = if is_mm_doc {
+            stoll_kalip_editoru::math::geometry::snapshot_endline_distances_mm(doc)
+        } else {
+            Vec::new()
+        };
+        let endline_dists: Vec<(usize, f64)> = if !is_mm_doc {
+            (0..doc.elements.len())
+                .filter(|&ei| doc.elements[ei].y_ref_line == YReferenceLine::EndLine)
+                .map(|ei| (ei, element_distance_from_top(doc, ei).0))
+                .collect()
+        } else {
+            Vec::new()
+        };
         if let Some(el) = doc.elements.get_mut(req.elem_idx) {
             let elem_type = el.element_type();
             let line_count = el.lines(req.side).len();
@@ -3288,7 +3413,8 @@ impl CurveEditorDialogState {
                             drive_by_height: self.step_axis_mode == StepAxisMode::Height,
                             step_x_mag: self.step_x_mag,
                             step_y_mag: self.step_y_mag,
-                            even_courses: self.even_courses,
+                            even_courses: self.even_courses || self.row_multiple == 2,
+                            row_multiple: self.row_multiple.max(1),
                             single_system: self.single_system,
                             min_step_height: self.min_step_height,
                             j_depth: self.j_depth,
@@ -3306,12 +3432,26 @@ impl CurveEditorDialogState {
                 sync_mirrored_right_lines(doc, req.elem_idx);
             }
         }
-        for (ei, dist_top) in endline_dists {
-            sync_endline_element_y(doc, ei, dist_top);
+        if is_mm_doc {
+            stoll_kalip_editoru::math::geometry::sync_all_endline_elements_mm(
+                doc,
+                &endline_dists_mm,
+            );
+        } else {
+            for (ei, dist_top) in endline_dists {
+                sync_endline_element_y(doc, ei, dist_top);
+            }
         }
         self.orig_form = self.effective_stoll_curve_form();
         self.orig_steps = self.steps.clone();
         self.orig_single_system = self.single_system;
+        let (committed_dx, committed_dy) = if self.steps.is_empty() {
+            (self.target_dx, self.target_dy)
+        } else {
+            curve_steps_sum_slice(&self.steps)
+        };
+        self.initial_dx = committed_dx;
+        self.initial_dy = committed_dy;
         self.had_initial_curve = !self.steps.is_empty();
         state.set_status(
             format!(
@@ -4035,6 +4175,7 @@ fn focus_curve_editor_window() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stoll_kalip_editoru::math::expand_curve_steps;
 
     #[test]
     fn reverse_j_curve_closes_exactly_and_is_steep_then_gentle() {
@@ -4153,26 +4294,43 @@ mod tests {
             dlg.show(ctx, &mut doc, &mut undo, &mut state);
         });
 
-        // 1. Opening on a line with NO [Kurve]: preset is unselected
-        assert!(!dlg.has_chosen_formula);
+        // 1. Opening on a line with NO [Kurve]: `/` (CurveForm::Line) is pre-selected
+        assert!(dlg.has_chosen_formula);
         assert!(!dlg.had_initial_curve);
-        // Committing without choosing a formula must NOT attach a curve
-        dlg.commit_to_doc(&mut doc, &mut undo, &mut state, req);
-        assert!(doc.elements[0].left_lines[0].curve.is_none());
+        assert_eq!(dlg.curve_form, CurveForm::Line);
+        assert_eq!(dlg.active_formula, Some(CurveForm::Line));
+        assert!(!dlg.steps.is_empty());
+        assert_eq!(curve_steps_sum_slice(&dlg.steps), (10, 30));
 
-        // 2a. User chooses plain `/` (`CurveForm::Line`, even_courses = false, step_x_mag = 1) -> commit saves Line (1)
-        dlg.has_chosen_formula = true;
-        dlg.curve_form = CurveForm::Line;
-        dlg.even_courses = false;
-        dlg.step_x_mag = 1;
-        dlg.regenerate_formula(LineSide::Left);
+        // Clicking Tamam immediately without extra clicks commits plain `/` (`Line` = 1)
         dlg.commit_to_doc(&mut doc, &mut undo, &mut state, req);
 
         let plain_curve = doc.elements[0].left_lines[0]
             .curve
             .as_ref()
-            .expect("clicking '/' and Tamam must commit [Kurve]");
+            .expect("Tamam with pre-selected '/' must commit [Kurve]");
         assert_eq!(plain_curve.function, CurveForm::Line.to_id());
+
+        // Cancel on a line without [Kurve] must still leave `line.curve == None`
+        let mut doc_cancel = FormDocument::new_default_template();
+        let mut cancel_seg = stoll_kalip_editoru::model::LineSegment {
+            index: 1,
+            tag_id: 1,
+            stitches: 10,
+            rows: 30,
+            function: LineFunction::Narrowing,
+            ..Default::default()
+        };
+        recalc_line_from_stitches_and_rows_for_side(&mut cancel_seg, &hdr, LineSide::Left);
+        doc_cancel.elements[0].left_lines.push(cancel_seg);
+        let mut state_cancel = UiState::default();
+        state_cancel.curve_editor_req = Some(req);
+        let mut dlg_cancel = CurveEditorDialogState::default();
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            dlg_cancel.show(ctx, &mut doc_cancel, &mut undo, &mut state_cancel);
+        });
+        assert!(dlg_cancel.has_chosen_formula);
+        assert!(doc_cancel.elements[0].left_lines[0].curve.is_none());
 
         // 2b. User chooses `J` with `Çift May` and `step_x_mag = 2` -> commit saves UserCurve (5) so Stoll vecformeditor preserves exact steps
         dlg.curve_form = CurveForm::JCurve;
@@ -4201,4 +4359,180 @@ mod tests {
         assert_eq!(dlg2.active_formula, Some(CurveForm::JCurve));
         assert_eq!(dlg2.effective_stoll_curve_form(), CurveForm::UserCurve);
     }
+
+    #[test]
+    fn effective_stoll_curve_form_marks_pchip_and_j_depth_as_user_curve() {
+        let mut dlg = CurveEditorDialogState::default();
+        dlg.curve_form = CurveForm::Line;
+        dlg.step_x_mag = 1;
+        assert_eq!(dlg.effective_stoll_curve_form(), CurveForm::Line);
+
+        dlg.control_points.push((0.5, 0.25));
+        assert_eq!(dlg.effective_stoll_curve_form(), CurveForm::UserCurve);
+
+        dlg.control_points.clear();
+        dlg.j_depth = 3;
+        assert_eq!(dlg.effective_stoll_curve_form(), CurveForm::UserCurve);
+    }
+
+    #[test]
+    fn flip_vertical_preserves_native_zero_tag_repeat_blocks() {
+        let mut steps = vec![
+            CurveStep {
+                index: 1,
+                step_width: 1,
+                step_height: 4,
+                factor: 1,
+                group_tag_id: 0,
+                group_factor: 1,
+                ..Default::default()
+            },
+            CurveStep {
+                index: 2,
+                step_width: 2,
+                step_height: 2,
+                factor: 1,
+                group_tag_id: 0,
+                group_factor: 3,
+                ..Default::default()
+            },
+            CurveStep {
+                index: 3,
+                step_width: 1,
+                step_height: 6,
+                factor: 1,
+                group_tag_id: 0,
+                group_factor: 0,
+                ..Default::default()
+            },
+            CurveStep {
+                index: 4,
+                step_width: 3,
+                step_height: 2,
+                factor: 1,
+                group_tag_id: 0,
+                group_factor: 1,
+                ..Default::default()
+            },
+        ];
+        let before_sum = curve_steps_sum_slice(&steps);
+        let mut expected_rev = expand_curve_steps(&steps);
+        expected_rev.reverse();
+
+        reverse_curve_steps_preserving_groups(&mut steps);
+
+        assert_eq!(curve_steps_sum_slice(&steps), before_sum);
+        assert_eq!(expand_curve_steps(&steps), expected_rev);
+        assert_eq!(steps[1].group_factor, 3);
+        assert_eq!(steps[2].group_factor, 0);
+    }
+
+    #[test]
+    fn delete_selected_steps_allows_clearing_all_steps() {
+        let mut dlg = CurveEditorDialogState::default();
+        dlg.steps = vec![
+            CurveStep { index: 1, step_width: 1, step_height: 2, factor: 1, ..Default::default() },
+            CurveStep { index: 2, step_width: 2, step_height: 4, factor: 1, ..Default::default() },
+        ];
+        dlg.selected_steps = vec![0, 1];
+        dlg.delete_selected_steps();
+        assert!(dlg.steps.is_empty());
+        assert!(dlg.selected_steps.is_empty());
+    }
+
+    #[test]
+    fn may_kati_3_preserves_exact_total_height_and_warns_on_remainder() {
+        for (form, rev_j) in [
+            (CurveForm::Line, false),
+            (CurveForm::JCurve, false),
+            (CurveForm::JCurve, true),
+            (CurveForm::SCurve, false),
+        ] {
+            let mut dlg = CurveEditorDialogState::default();
+            dlg.target_dy = 50;
+            dlg.target_dx = 20;
+            dlg.active_formula = Some(form);
+            dlg.curve_form = form;
+            dlg.reverse_j_active = rev_j;
+            dlg.row_multiple = 3;
+            dlg.step_x_mag = 1;
+            dlg.regenerate_formula(LineSide::Left);
+
+            let (sum_dx, sum_dy) = curve_steps_sum_slice(&dlg.steps);
+            assert_eq!(sum_dx, 20, "dx mismatch for {form:?} rev={rev_j}");
+            assert_eq!(sum_dy, 50, "dy mismatch for {form:?} rev={rev_j}");
+            assert!(
+                dlg.notice.as_ref().is_some_and(|(m, is_err)| *is_err && m.contains("Artan 2 may")),
+                "expected remainder warning for {form:?}"
+            );
+            // Every step except possibly the last must be a multiple of 3
+            for st in dlg.steps.iter().take(dlg.steps.len().saturating_sub(1)) {
+                assert_eq!(st.step_height % 3, 0, "non-multiple step before tail: {st:?}");
+            }
+        }
+
+        // Exact multiple (48 x 20 with May Katı = 3): all steps multiple of 3, no warning
+        let mut dlg_exact = CurveEditorDialogState::default();
+        dlg_exact.target_dy = 48;
+        dlg_exact.target_dx = 20;
+        dlg_exact.active_formula = Some(CurveForm::Line);
+        dlg_exact.curve_form = CurveForm::Line;
+        dlg_exact.row_multiple = 3;
+        dlg_exact.regenerate_formula(LineSide::Left);
+        assert_eq!(curve_steps_sum_slice(&dlg_exact.steps), (20, 48));
+        assert!(dlg_exact.notice.is_none());
+        assert!(dlg_exact.steps.iter().all(|s| s.step_height % 3 == 0));
+    }
+}
+
+fn reverse_curve_steps_preserving_groups(steps: &mut Vec<CurveStep>) {
+    let mut blocks: Vec<(Vec<CurveStep>, i32)> = Vec::new();
+    let mut i = 0usize;
+    while i < steps.len() {
+        let gid = steps[i].group_tag_id;
+        if gid > 0 {
+            let mut end = i + 1;
+            while end < steps.len() && steps[end].group_tag_id == gid {
+                end += 1;
+            }
+            let gf = steps[i..end]
+                .iter()
+                .map(|s| s.group_factor)
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            blocks.push((steps[i..end].to_vec(), gf));
+            i = end;
+        } else if steps[i].group_factor > 1
+            && steps
+                .get(i + 1)
+                .is_some_and(|n| n.group_tag_id == 0 && n.group_factor == 0)
+        {
+            let gf = steps[i].group_factor.max(1);
+            let mut end = i + 1;
+            while end < steps.len() && steps[end].group_tag_id == 0 && steps[end].group_factor == 0
+            {
+                end += 1;
+            }
+            blocks.push((steps[i..end].to_vec(), gf));
+            i = end;
+        } else {
+            let gf = steps[i].group_factor.max(1);
+            blocks.push((vec![steps[i].clone()], gf));
+            i += 1;
+        }
+    }
+    blocks.reverse();
+    steps.clear();
+    for (mut block, gf) in blocks {
+        block.reverse();
+        if let Some(first) = block.first_mut() {
+            first.group_factor = gf;
+        }
+        for s in block.iter_mut().skip(1) {
+            s.group_factor = 0;
+        }
+        steps.extend(block);
+    }
+    normalize_curve_groups(steps);
 }

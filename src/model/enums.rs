@@ -285,9 +285,8 @@ impl InputFormat {
 
     pub fn to_ini(self) -> &'static str {
         match self {
-            Self::Steps => "Raster",
+            Self::Steps | Self::Stitches => "Raster",
             Self::Stufung => "Stufung",
-            Self::Stitches => "Maschen",
             Self::Mm => "RasterNo",
         }
     }
@@ -321,8 +320,7 @@ impl DisplayUnit {
 
     pub fn to_ini(self) -> &'static str {
         match self {
-            Self::Mm => "mm",
-            Self::Cm => "cm",
+            Self::Mm | Self::Cm => "mm",
             Self::Inch => "inch",
         }
     }

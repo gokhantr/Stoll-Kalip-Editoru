@@ -128,10 +128,30 @@ pub fn prepare_and_save_doc(
     }
     if save_as {
         // Farklı Kaydet: M1plus deseninde kaynak kalıpla TagId/GuidId çakışmasını önlemek için yeni kimlik üret.
-        to_save.header.tag_id =
-            format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
+        let new_guid = || format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
+        to_save.header.tag_id = new_guid();
         for el in &mut to_save.elements {
-            el.guid_id = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
+            el.guid_id = new_guid();
+            for (idx, line) in el.left_lines.iter_mut().enumerate() {
+                line.guid_id = new_guid();
+                if !line.param_guid_id.is_empty() {
+                    line.param_guid_id = new_guid();
+                }
+                if el.mirrored {
+                    if let Some(rline) = el.right_lines.get_mut(idx) {
+                        rline.guid_id = line.guid_id.clone();
+                        rline.param_guid_id = line.param_guid_id.clone();
+                    }
+                }
+            }
+            for (idx, line) in el.right_lines.iter_mut().enumerate() {
+                if !el.mirrored || idx >= el.left_lines.len() {
+                    line.guid_id = new_guid();
+                    if !line.param_guid_id.is_empty() {
+                        line.param_guid_id = new_guid();
+                    }
+                }
+            }
         }
     }
 
@@ -139,8 +159,30 @@ pub fn prepare_and_save_doc(
     to_save.header.write_protected = false;
     // Auto-close any open closed-contour elements before saving
     crate::math::ensure_all_closing_lines(&mut to_save);
-    // Ensure TagIDs are strictly monotonic within every side (matching 100% of Stoll files)
+    // Ensure TagIDs are strictly monotonic across the entire document (matching 460/460 real Stoll files)
     to_save.ensure_monotonic_line_tag_ids();
+    // Ensure LastPunkteTagId >= max(PunktTagId) across all standalone & line-attached points (297/297 Stoll files)
+    let max_pt_tag = to_save
+        .elements
+        .iter()
+        .flat_map(|e| {
+            e.left_points
+                .iter()
+                .chain(e.right_points.iter())
+                .chain(
+                    e.left_lines
+                        .iter()
+                        .chain(e.right_lines.iter())
+                        .flat_map(|l| l.points.iter()),
+                )
+        })
+        .map(|p| p.punkt_tag_id)
+        .max()
+        .unwrap_or(0);
+    if max_pt_tag > 0 || to_save.header.last_point_tag_id.is_some() {
+        let cur_pt = to_save.header.last_point_tag_id.unwrap_or(0);
+        to_save.header.last_point_tag_id = Some(cur_pt.max(max_pt_tag));
+    }
 
     let report = crate::math::validate_document(&to_save);
     save_file(&to_save, path_ref)?;
@@ -280,8 +322,21 @@ pub fn save_to_bytes_with_options(
         s.write_all(&bitmap_bytes)?;
     }
 
-    // 2. Write `Form` stream (UTF-16LE, exact BOM/CRLF preservation)
-    let form_text = serialize_form_text(doc);
+    // 2. Write `Form` stream (UTF-16LE, exact BOM/CRLF preservation).
+    // If UI density is unset (0.0), write Stoll's safe factory default (30.0 / 100mm) into `/Form`
+    // so M1plus never divides by zero, while `/StollKalipEditorMeta` records `density_unset=1`.
+    let form_text = if doc.header.density_x <= 0.0 || doc.header.density_y <= 0.0 {
+        let mut safe_doc = doc.clone();
+        if safe_doc.header.density_x <= 0.0 {
+            safe_doc.header.density_x = 30.0;
+        }
+        if safe_doc.header.density_y <= 0.0 {
+            safe_doc.header.density_y = 30.0;
+        }
+        serialize_form_text(&safe_doc)
+    } else {
+        serialize_form_text(doc)
+    };
     let form_bytes = encode_form_utf16le(&form_text, doc.ole.form_had_bom);
     {
         let mut s = comp
@@ -632,6 +687,9 @@ fn serialize_editor_meta_bytes(doc: &FormDocument) -> Option<Vec<u8>> {
     use crate::model::compute_curve_steps_hash;
 
     let mut lines = Vec::new();
+    if doc.header.density_x <= 0.0 || doc.header.density_y <= 0.0 {
+        lines.push("density_unset=1".to_string());
+    }
     for (ei, el) in doc.elements.iter().enumerate() {
         for (side_ch, side_lines) in [('L', &el.left_lines), ('R', &el.right_lines)] {
             for (li, line) in side_lines.iter().enumerate() {
@@ -649,18 +707,20 @@ fn serialize_editor_meta_bytes(doc: &FormDocument) -> Option<Vec<u8>> {
                         .map(|&(u, v)| format!("{u:.5}:{v:.5}"))
                         .collect::<Vec<_>>()
                         .join(";");
+                    let eff_rm = m.row_multiple.max(if m.even_courses { 2 } else { 1 });
                     lines.push(format!(
-                        "E{ei}:{side_ch}:{li}={},{},{},{},{},{},{},{},{hash},{},{}",
+                        "E{ei}:{side_ch}:{li}={},{},{},{},{},{},{},{},{hash},{},{},{}",
                         m.form.to_id(),
                         u8::from(m.reverse_j),
                         u8::from(m.drive_by_height),
                         m.step_x_mag,
                         m.step_y_mag,
-                        u8::from(m.even_courses),
+                        u8::from(m.even_courses || eff_rm == 2),
                         u8::from(m.single_system || line.single_system_curve),
                         m.min_step_height,
                         m.j_depth,
                         ctrl_str,
+                        eff_rm,
                     ));
                 }
             }
@@ -688,6 +748,11 @@ fn apply_editor_meta_bytes(doc: &mut FormDocument, raw: &[u8]) {
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line == "v=1" {
+            continue;
+        }
+        if line == "density_unset=1" {
+            doc.header.density_x = 0.0;
+            doc.header.density_y = 0.0;
             continue;
         }
         let Some((lhs, rhs)) = line.split_once('=') else {
@@ -769,6 +834,11 @@ fn apply_editor_meta_bytes(doc: &mut FormDocument, raw: &[u8]) {
                     .collect()
             })
             .unwrap_or_default();
+        let row_multiple = vals
+            .get(11)
+            .and_then(|s| s.parse::<i32>().ok())
+            .map(|v| v.clamp(1, 99))
+            .unwrap_or(if ev != 0 { 2 } else { 1 });
         let single_sys = ss != 0;
         seg.single_system_curve = single_sys;
         seg.curve_meta = Some(CurveEditorMeta {
@@ -777,9 +847,10 @@ fn apply_editor_meta_bytes(doc: &mut FormDocument, raw: &[u8]) {
             drive_by_height: by_h != 0,
             step_x_mag: sx.clamp(1, 99),
             step_y_mag: sy.clamp(1, 99),
-            even_courses: ev != 0,
+            even_courses: ev != 0 || row_multiple == 2,
+            row_multiple,
             single_system: single_sys,
-            min_step_height: min_h.clamp(0, 9),
+            min_step_height: min_h.clamp(0, 99),
             j_depth,
             control_points,
             steps_hash: hash,

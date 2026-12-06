@@ -10,7 +10,7 @@ use stoll_kalip_editoru::math::{
     stitches_to_mm, sync_all_endline_elements, sync_mirrored_right_lines,
 };
 use stoll_kalip_editoru::model::{
-    CurveForm, FormDocument, InputFormat, KanteChildSlot, LineSegment, LineSide,
+    CurveForm, ElementType, FormDocument, InputFormat, KanteChildSlot, LineSegment, LineSide,
     PointEntry, PointOffset, UndoStack,
 };
 
@@ -1097,10 +1097,10 @@ fn show_lines_grid_for_side(
                         let cell_r = Rect::from_min_size(pos2(x, grid_rect.top()), vec2(w, header_h));
                         let mut hdr_bg = Color32::from_rgb(0xF8, 0xFA, 0xFC);
                         let mut hdr_fg = colors::TEXT_SECONDARY;
-                        if col == LineCol::No && row_count > 0 {
+                        if row_count > 0 {
                             let hdr_resp = ui.interact(
                                 cell_r,
-                                ui.id().with(("lines_grid_select_all", side as u8)),
+                                ui.id().with(("lines_grid_select_all", side as u8, col as u8)),
                                 Sense::click(),
                             );
                             if hdr_resp.hovered() {
@@ -1420,13 +1420,19 @@ fn show_lines_grid_for_side(
                                 }
                             } else {
                                 // Render static text
+                                let x_sign = doc
+                                    .elements
+                                    .get(elem_idx)
+                                    .map(|el| knitting_x_sign_for_element(sign_mode, side, el))
+                                    .unwrap_or_else(|| {
+                                        knitting_x_sign(sign_mode, side, ElementType::BasicShape)
+                                    });
                                 let text = format_line_cell(
                                     line_snap,
                                     col,
                                     is_mm,
                                     unit_cm,
-                                    sign_mode,
-                                    side,
+                                    x_sign,
                                     has_curve,
                                     is_base_row,
                                 );
@@ -1635,13 +1641,19 @@ fn show_lines_grid_for_side(
                                                 initial_tab: line_function_default_tab(func_id),
                                             });
                                         } else if editable {
+                                            let x_sign = doc
+                                                .elements
+                                                .get(elem_idx)
+                                                .map(|el| knitting_x_sign_for_element(sign_mode, side, el))
+                                                .unwrap_or_else(|| {
+                                                    knitting_x_sign(sign_mode, side, ElementType::BasicShape)
+                                                });
                                             let init = format_line_cell(
                                                 line_snap,
                                                 col,
                                                 is_mm,
                                                 unit_cm,
-                                                sign_mode,
-                                                side,
+                                                x_sign,
                                                 has_curve,
                                                 is_base_row,
                                             );
@@ -1894,6 +1906,78 @@ fn show_lines_grid_for_side(
                                         state.select_single_row(nr);
                                     }
                                     ui.ctx().data_mut(|d| d.insert_temp(pending_scroll_id, (nr, nc)));
+                                }
+                                EditMove::Enter => {
+                                    let height_col = visible_cols
+                                        .iter()
+                                        .position(|(vc, _)| *vc == LineCol::Rows);
+                                    let width_col = visible_cols
+                                        .iter()
+                                        .position(|(vc, _)| *vc == LineCol::Stitches);
+                                    match col {
+                                        LineCol::Rows => {
+                                            let nc = width_col.unwrap_or(
+                                                (col_i + 1)
+                                                    .min(visible_cols.len().saturating_sub(1)),
+                                            );
+                                            state.focused_cell = Some((row_i, nc));
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(pending_scroll_id, (row_i, nc))
+                                            });
+                                        }
+                                        LineCol::Stitches => {
+                                            let boy_c =
+                                                height_col.unwrap_or(col_i.saturating_sub(1));
+                                            let cur_len = doc
+                                                .elements
+                                                .get(elem_idx)
+                                                .map(|e| e.lines(side).len())
+                                                .unwrap_or(row_count);
+                                            let has_closing = doc
+                                                .elements
+                                                .get(elem_idx)
+                                                .and_then(|e| {
+                                                    stoll_kalip_editoru::math::closing_line_index(
+                                                        e, side,
+                                                    )
+                                                })
+                                                .is_some();
+                                            if row_i + 1 < cur_len {
+                                                let nr = row_i + 1;
+                                                state.focused_cell = Some((nr, boy_c));
+                                                state.select_single_row(nr);
+                                                ui.ctx().data_mut(|d| {
+                                                    d.insert_temp(pending_scroll_id, (nr, boy_c))
+                                                });
+                                            } else if !has_closing {
+                                                state.table_mode = match side {
+                                                    LineSide::Left => TableMode::LeftLines,
+                                                    LineSide::Right => TableMode::RightLines,
+                                                };
+                                                state.active_table_side = side;
+                                                actions.push(AppAction::AppendLine);
+                                                let nr = cur_len;
+                                                state.focused_cell = Some((nr, boy_c));
+                                                state.select_single_row(nr);
+                                                ui.ctx().data_mut(|d| {
+                                                    d.insert_temp(pending_scroll_id, (nr, boy_c))
+                                                });
+                                            } else {
+                                                state.focused_cell = Some((row_i, col_i));
+                                            }
+                                        }
+                                        _ => {
+                                            let nr = (row_i + 1)
+                                                .min(row_count.saturating_sub(1));
+                                            state.focused_cell = Some((nr, col_i));
+                                            if nr != row_i {
+                                                state.select_single_row(nr);
+                                            }
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(pending_scroll_id, (nr, col_i))
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2249,9 +2333,26 @@ fn show_markers_grid_for_side(
 
                     // Header row
                     let mut x = grid_rect.left();
-                    for &(title, w) in &cols {
+                    for (ci, &(title, w)) in cols.iter().enumerate() {
                         let cell_r = Rect::from_min_size(pos2(x, grid_rect.top()), vec2(w, header_h));
-                        painter.rect_filled(cell_r, CornerRadius::ZERO, colors::CHROME_BG);
+                        let mut hdr_bg = colors::CHROME_BG;
+                        if points_len > 0 {
+                            let hdr_resp = ui.interact(
+                                cell_r,
+                                ui.id().with(("markers_grid_select_all", side as u8, ci)),
+                                Sense::click(),
+                            );
+                            if hdr_resp.hovered() {
+                                hdr_bg = colors::WIN_BLUE_HOVER;
+                            }
+                            if hdr_resp.clicked() {
+                                state.editing_cell = None;
+                                state.active_table_side = side;
+                                state.selected_rows = (0..points_len).collect();
+                                state.focused_cell = Some((0, 0));
+                            }
+                        }
+                        painter.rect_filled(cell_r, CornerRadius::ZERO, hdr_bg);
                         painter.rect_stroke(
                             cell_r,
                             CornerRadius::ZERO,
@@ -2774,6 +2875,14 @@ fn show_markers_grid_for_side(
                     }
                     ui.ctx().data_mut(|d| d.insert_temp(pending_scroll_id, (next_r, next_c)));
                 }
+                EditMove::Enter => {
+                    let next_r = (row_i + 1).min(points_len.saturating_sub(1));
+                    state.focused_cell = Some((next_r, col_i));
+                    if next_r != row_i {
+                        state.select_single_row(next_r);
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(pending_scroll_id, (next_r, col_i)));
+                }
             }
         }
     }
@@ -3092,7 +3201,7 @@ fn handle_lines_grid_keyboard(
         return None;
     }
 
-    let (ctrl_a, home, end, pg_dn, pg_up, down, up, right, left, tab_fwd, tab_back, edit_key, typed_text) =
+    let (ctrl_a, home, end, pg_dn, pg_up, down, up, right, left, tab_fwd, tab_back, enter_nav, edit_key, typed_text) =
         ui.ctx().input_mut(|i| {
             let none = egui::Modifiers::NONE;
             let shift = egui::Modifiers::SHIFT;
@@ -3107,13 +3216,14 @@ fn handle_lines_grid_keyboard(
             let left = i.consume_key(none, Key::ArrowLeft);
             let tab_back = i.consume_key(shift, Key::Tab);
             let tab_fwd = !tab_back && i.consume_key(none, Key::Tab);
+            let enter_nav = !read_only_mirrored
+                && (i.consume_key(none, Key::Enter) || i.consume_key(shift, Key::Enter));
             let edit_key = if !read_only_mirrored {
                 let f2 = i.consume_key(none, Key::F2);
-                let ent = i.consume_key(none, Key::Enter);
                 let bs = i.consume_key(none, Key::Backspace);
                 if bs {
                     Some(true)
-                } else if f2 || ent {
+                } else if f2 {
                     Some(false)
                 } else {
                     None
@@ -3129,13 +3239,58 @@ fn handle_lines_grid_keyboard(
             } else {
                 None
             };
-            (ctrl_a, home, end, pg_dn, pg_up, down, up, right, left, tab_fwd, tab_back, edit_key, typed)
+            (ctrl_a, home, end, pg_dn, pg_up, down, up, right, left, tab_fwd, tab_back, enter_nav, edit_key, typed)
         });
 
     let mut moved_to: Option<(usize, usize)> = None;
 
     if ctrl_a {
         state.selected_rows = (0..row_count).collect();
+    } else if enter_nav {
+        let vis_cols = visible_line_cols(state);
+        let cur_col = vis_cols.get(c).map(|(vc, _)| *vc);
+        let height_col = vis_cols.iter().position(|(vc, _)| *vc == LineCol::Rows);
+        let width_col = vis_cols.iter().position(|(vc, _)| *vc == LineCol::Stitches);
+        match cur_col {
+            Some(LineCol::Rows) => {
+                let nc = width_col.unwrap_or((c + 1).min(col_count.saturating_sub(1)));
+                state.focused_cell = Some((r, nc));
+                moved_to = Some((r, nc));
+            }
+            Some(LineCol::Stitches) => {
+                let boy_c = height_col.unwrap_or(c.saturating_sub(1));
+                let has_closing = doc
+                    .elements
+                    .get(state.selected_elem)
+                    .and_then(|e| stoll_kalip_editoru::math::closing_line_index(e, side))
+                    .is_some();
+                if r + 1 < row_count {
+                    let nr = r + 1;
+                    state.focused_cell = Some((nr, boy_c));
+                    state.select_single_row(nr);
+                    moved_to = Some((nr, boy_c));
+                } else if !has_closing {
+                    state.table_mode = match side {
+                        LineSide::Left => TableMode::LeftLines,
+                        LineSide::Right => TableMode::RightLines,
+                    };
+                    state.active_table_side = side;
+                    actions.push(AppAction::AppendLine);
+                    let nr = row_count;
+                    state.focused_cell = Some((nr, boy_c));
+                    state.select_single_row(nr);
+                    moved_to = Some((nr, boy_c));
+                }
+            }
+            _ => {
+                let nr = (r + 1).min(row_count.saturating_sub(1));
+                state.focused_cell = Some((nr, c));
+                if nr != r {
+                    state.select_single_row(nr);
+                }
+                moved_to = Some((nr, c));
+            }
+        }
     } else if home {
         let nc = 2.min(col_count.saturating_sub(1));
         state.focused_cell = Some((r, nc));
@@ -3206,13 +3361,13 @@ fn handle_lines_grid_keyboard(
                         let init = if clear_init {
                             String::new()
                         } else {
+                            let x_sign = knitting_x_sign_for_element(state.sign_mode, side, el);
                             format_line_cell(
                                 line,
                                 col,
                                 doc.header.input_format == InputFormat::Mm,
                                 state.grid_unit_cm,
-                                state.sign_mode,
-                                side,
+                                x_sign,
                                 has_curve,
                                 is_base,
                             )
@@ -3440,22 +3595,60 @@ fn is_line_cell_editable(
     }
 }
 
+pub(crate) fn knitting_x_sign(
+    sign_mode: SignMode,
+    side: LineSide,
+    elem_type: ElementType,
+) -> i32 {
+    match sign_mode {
+        SignMode::Cartesian => 1,
+        SignMode::Knitting => {
+            // Verified 1:1 against original Stoll VecFormEditor across all 10 element types:
+            // Only `Ana Kesim` (1) uses outer convention (Left = -1, Right = +1);
+            // ALL secondary elements (2..=10, including `Yaka Kesimi`, `Kesim Yaka açıklığı - İşaretleme`,
+            // `Delik`, `Tiktak`, `Açıklık`, `Delik/Açıklık İşaretleme`, `Pens`) use inner convention
+            // (Left = +1, Right = -1).
+            let outer_convention = elem_type == ElementType::BasicShape;
+            match (outer_convention, side) {
+                (true, LineSide::Left) => -1,
+                (true, LineSide::Right) => 1,
+                (false, LineSide::Left) => 1,
+                (false, LineSide::Right) => -1,
+            }
+        }
+    }
+}
+
+pub(crate) fn knitting_x_sign_for_element(
+    sign_mode: SignMode,
+    side: LineSide,
+    el: &stoll_kalip_editoru::model::ShapeElement,
+) -> i32 {
+    let base = knitting_x_sign(sign_mode, side, el.element_type());
+    if sign_mode == SignMode::Knitting && el.element_type() != ElementType::BasicShape {
+        if let Some(ci) = closing_line_index(el, side) {
+            if let Some(cl) = el.lines(side).get(ci) {
+                if cl.stitches * base < 0
+                    || (cl.stitches == 0 && cl.width_mm * (base as f64) < 0.0)
+                {
+                    return -base;
+                }
+            }
+        }
+    }
+    base
+}
+
 fn format_line_cell(
     line: &LineSegment,
     col: LineCol,
     is_mm: bool,
     unit_cm: bool,
-    sign_mode: SignMode,
-    side: LineSide,
+    x_sign: i32,
     has_curve: bool,
     is_base_row: bool,
 ) -> String {
     let _ = is_base_row;
-    let x_sign = if matches!((sign_mode, side), (SignMode::Knitting, LineSide::Left)) {
-        -1
-    } else {
-        1
-    };
     let func_id = line.function.to_id();
 
     match col {
@@ -3594,6 +3787,7 @@ enum EditMove {
     Stay,
     Delta(i32, i32),
     Tab(bool),
+    Enter,
 }
 
 enum EditNavAction {
@@ -3736,7 +3930,7 @@ fn consume_text_edit_nav_keys(ctx: &egui::Context, te_id: egui::Id, buf: &str) -
             return EditNavAction::Cancel;
         }
         if i.consume_key(none, Key::Enter) || i.consume_key(shift, Key::Enter) {
-            return EditNavAction::Move(EditMove::Delta(1, 0));
+            return EditNavAction::Move(EditMove::Enter);
         }
         if i.consume_key(none, Key::ArrowUp) {
             return EditNavAction::Move(EditMove::Delta(-1, 0));
@@ -3987,7 +4181,7 @@ fn show_line_context_menu(
     }
     if ui
         .add_enabled(
-            !state.copied_lines.is_empty(),
+            !state.copied_lines.is_empty() && !is_base_row && !is_closing,
             egui::Button::new("Üzerine Yapıştır (Ctrl+V)"),
         )
         .clicked()
@@ -4011,7 +4205,7 @@ fn show_line_context_menu(
     }
     if ui
         .add_enabled(
-            !state.copied_lines.is_empty(),
+            !state.copied_lines.is_empty() && !is_base_row && !is_closing,
             egui::Button::new("Simetrik Üzerine Yapıştır"),
         )
         .clicked()
@@ -4100,15 +4294,11 @@ fn commit_line_cell_edit(
         _ => return,
     };
 
-    let x_sign = if matches!((sign_mode, side), (SignMode::Knitting, LineSide::Left)) {
-        -1
-    } else {
-        1
-    };
+    let elem_type = doc.elements[elem_idx].element_type();
+    let x_sign = knitting_x_sign_for_element(sign_mode, side, &doc.elements[elem_idx]);
 
     let snapshot = doc.clone();
     let mirrored = doc.elements[elem_idx].mirrored;
-    let elem_type = doc.elements[elem_idx].element_type();
     let endline_dists = snapshot_endline_distances(doc);
     let line_count = doc.elements[elem_idx].lines(side).len();
     let sum_x_others: i32 = doc.elements[elem_idx]
@@ -4351,8 +4541,7 @@ fn commit_line_cell_edit(
                     LineCol::WidthNarrow,
                     is_mm,
                     unit_cm,
-                    sign_mode,
-                    side,
+                    x_sign,
                     line.is_curve(),
                     is_base_row,
                 );
@@ -4391,8 +4580,7 @@ fn commit_line_cell_edit(
                     LineCol::WidthFadeOut,
                     is_mm,
                     unit_cm,
-                    sign_mode,
-                    side,
+                    x_sign,
                     line.is_curve(),
                     is_base_row,
                 );

@@ -162,6 +162,7 @@ pub fn paste_line(
     if row_idx >= el_check.lines(side).len() {
         return false;
     }
+    let has_base = element_has_base_line(el_check.element_type());
     if el_check.is_base_line_row(side, row_idx) && source.function != LineFunction::BaseLine {
         return false;
     }
@@ -174,7 +175,7 @@ pub fn paste_line(
         return false;
     };
     let lines = el.lines_mut(side);
-    if row_idx > 0 && cloned.function == LineFunction::BaseLine {
+    if (row_idx > 0 || !has_base) && cloned.function == LineFunction::BaseLine {
         cloned.function = LineFunction::None;
     }
     cloned.tag_id = tag_id;
@@ -231,10 +232,10 @@ pub fn add_element(doc: &mut FormDocument, element_type: ElementType, name: Opti
     let next_idx = (doc.elements.len() + 1) as i32;
     let el_name = name.unwrap_or_default();
 
-    let y_ref = if element_type == ElementType::Neckline {
-        YReferenceLine::EndLine
-    } else {
+    let y_ref = if element_type == ElementType::BasicShape {
         YReferenceLine::BaseLine
+    } else {
+        YReferenceLine::EndLine
     };
 
     let (init_y_rows, init_y_mm) = if y_ref == YReferenceLine::EndLine {
@@ -497,15 +498,29 @@ pub fn multiply_marking_points(
     if count == 0 {
         return;
     }
+    let mut next_tag = line
+        .points
+        .iter()
+        .map(|p| p.punkt_tag_id)
+        .max()
+        .unwrap_or(0)
+        .max(0)
+        + 1;
     while line.points.len() <= point_index {
         let p_idx = line.points.len();
+        let tag_id = next_tag;
+        next_tag += 1;
         line.points.push(PointEntry {
             index: p_idx as i32,
+            punkt_tag_id: tag_id,
             ..PointEntry::default()
         });
         line.ensure_child_slot(KanteChildSlot::Point(p_idx));
     }
     let pt = &mut line.points[point_index];
+    if pt.punkt_tag_id <= 0 {
+        pt.punkt_tag_id = next_tag;
+    }
     pt.offsets.clear();
     for i in 0..count {
         pt.offsets.push(PointOffset {
@@ -516,6 +531,78 @@ pub fn multiply_marking_points(
         });
     }
     pt.number_of_marks = Some(count as i32);
+}
+
+/// Document-aware variant of `multiply_marking_points` assigning document-unique `PunktTagId`s.
+#[allow(clippy::too_many_arguments)]
+pub fn multiply_marking_points_in_doc(
+    doc: &mut FormDocument,
+    elem_idx: usize,
+    side: LineSide,
+    row: usize,
+    point_index: usize,
+    start_x: i32,
+    start_y: i32,
+    dx: i32,
+    dy: i32,
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    let existing_len = doc
+        .elements
+        .get(elem_idx)
+        .and_then(|el| el.lines(side).get(row))
+        .map(|l| l.points.len())
+        .unwrap_or(0);
+    let mut new_tags = Vec::new();
+    for _ in existing_len..=point_index {
+        new_tags.push(doc.next_point_tag_id());
+    }
+    let existing_needs_tag = doc
+        .elements
+        .get(elem_idx)
+        .and_then(|el| el.lines(side).get(row))
+        .and_then(|l| l.points.get(point_index))
+        .is_some_and(|p| p.punkt_tag_id <= 0);
+    let replacement_tag = if existing_needs_tag {
+        Some(doc.next_point_tag_id())
+    } else {
+        None
+    };
+
+    let Some(line) = doc
+        .elements
+        .get_mut(elem_idx)
+        .and_then(|el| el.lines_mut(side).get_mut(row))
+    else {
+        return;
+    };
+    for tid in new_tags {
+        let p_idx = line.points.len();
+        line.points.push(PointEntry {
+            index: p_idx as i32,
+            punkt_tag_id: tid,
+            ..PointEntry::default()
+        });
+        line.ensure_child_slot(KanteChildSlot::Point(p_idx));
+    }
+    let pt = &mut line.points[point_index];
+    if let Some(tid) = replacement_tag {
+        pt.punkt_tag_id = tid;
+    }
+    pt.offsets.clear();
+    for i in 0..count {
+        pt.offsets.push(PointOffset {
+            index: i as i32,
+            x: start_x + dx * (i as i32),
+            y: start_y + dy * (i as i32),
+            raw: Default::default(),
+        });
+    }
+    pt.number_of_marks = Some(count as i32);
+    doc.dirty = true;
 }
 
 /// Synchronize `[LinienRechts]` as the exact horizontal mirror of `[LinienLinks]` when `Gespiegelt == 1`
@@ -589,6 +676,30 @@ pub fn sync_mirrored_right_lines(doc: &mut FormDocument, elem_idx: usize) {
             }
             for off in &mut pt.offsets {
                 off.x = -off.x;
+            }
+        }
+        // Preserve per-side Normal (`punkt_art_tag_id == 0`) Başlama/Bitiş points when the
+        // existing right twin (`same guid_id`) intentionally differed from the left line
+        // (e.g. user enabled only `Sol çizgiler` or only `Sağ çizgiler` without un-mirroring).
+        if let Some(old_r) = el.right_lines.get(i) {
+            if !left.guid_id.is_empty() && old_r.guid_id == left.guid_id {
+                for slot in [0i32, 1i32] {
+                    let old_r_pt = old_r
+                        .points
+                        .iter()
+                        .find(|p| p.index == slot && p.punkt_art_tag_id == 0);
+                    let new_r_has_normal = r
+                        .points
+                        .iter()
+                        .any(|p| p.index == slot && p.punkt_art_tag_id == 0);
+                    if new_r_has_normal && old_r_pt.is_none() {
+                        r.points.retain(|p| !(p.index == slot && p.punkt_art_tag_id == 0));
+                    } else if !new_r_has_normal {
+                        if let Some(kept) = old_r_pt {
+                            r.points.push(kept.clone());
+                        }
+                    }
+                }
             }
         }
         mirrored_right.push(r);
@@ -873,6 +984,14 @@ pub fn apply_directives_to_lines(
                                 step_x_mag: step_mag,
                                 step_y_mag: sy.max(1),
                                 even_courses: parity_mode == CourseParityMode::EvenCourses,
+                                row_multiple: valid_meta
+                                    .as_ref()
+                                    .map(|m| m.row_multiple.max(1))
+                                    .unwrap_or(if parity_mode == CourseParityMode::EvenCourses {
+                                        2
+                                    } else {
+                                        1
+                                    }),
                                 single_system: line.single_system_curve,
                                 min_step_height: min_h,
                                 j_depth,
@@ -1291,9 +1410,26 @@ pub fn update_or_append_closing_line(
     Some(target_idx)
 }
 
+#[inline]
+fn unmirrored_side_starts(el: &ShapeElement, hdr: &FormHeader) -> (i32, i32, f64, f64) {
+    let axis_x_st = el.offset_x_stitches.round() as i32;
+    let left_gap = el.distance_halves / 2;
+    let right_gap = el.distance_halves - left_gap;
+    let left_start_st = -(axis_x_st + left_gap);
+    let right_start_st = axis_x_st + right_gap;
+    let half_gap_mm = if hdr.density_x.abs() > 1e-9 {
+        (el.distance_halves as f64 * 0.5) * hdr.density_base_mm / hdr.density_x
+    } else {
+        0.0
+    };
+    let left_start_mm = -(el.offset_x_mm + half_gap_mm);
+    let right_start_mm = el.offset_x_mm + half_gap_mm;
+    (left_start_st, right_start_st, left_start_mm, right_start_mm)
+}
+
 /// Returns `Some(last_idx)` if the last line on `side` of `el` is an active horizontal closing row
 /// (`rows == 0 && function != BaseLine`, and either `default_widening == 1` (`DefaultZunehmen = 1`)
-/// or it is already a non-zero horizontal row closing `sum_x == 0`).
+/// or it is already a non-zero horizontal row closing the contour).
 /// Never hijacks a freshly added blank row (`rows == 0 && stitches == 0 && default_widening == 0`).
 pub fn closing_line_index(el: &ShapeElement, side: LineSide) -> Option<usize> {
     let lines = el.lines(side);
@@ -1302,21 +1438,80 @@ pub fn closing_line_index(el: &ShapeElement, side: LineSide) -> Option<usize> {
     }
     let last_i = lines.len() - 1;
     let last = &lines[last_i];
-    if last.rows == 0
-        && last.function != LineFunction::BaseLine
-        && (last.default_widening == 1
-            || (last.stitches != 0 && lines.iter().map(|l| l.stitches).sum::<i32>() == 0))
-    {
-        Some(last_i)
+    if last.rows != 0 || last.function == LineFunction::BaseLine {
+        return None;
+    }
+    if last.default_widening == 1 {
+        return Some(last_i);
+    }
+    if last.stitches == 0 {
+        return None;
+    }
+    if el.mirrored || el.right_lines.is_empty() {
+        let sum_side: i32 = lines.iter().map(|l| l.stitches).sum();
+        if sum_side == 0 {
+            return Some(last_i);
+        }
     } else {
-        None
+        let axis_x = el.offset_x_stitches.round() as i32;
+        let left_gap = el.distance_halves / 2;
+        let right_gap = el.distance_halves - left_gap;
+        let sum_l: i32 = el.left_lines.iter().map(|l| l.stitches).sum();
+        let sum_r: i32 = el.right_lines.iter().map(|l| l.stitches).sum();
+        let left_end = -(axis_x + left_gap) + sum_l;
+        let right_end = (axis_x + right_gap) + sum_r;
+        if left_end == right_end {
+            return Some(last_i);
+        }
+    }
+    None
+}
+
+fn closing_targets_for_side(
+    el: &ShapeElement,
+    hdr: &FormHeader,
+    side: LineSide,
+    prefix_end: usize,
+) -> (i32, f64) {
+    let lines = el.lines(side);
+    let sum_others_st: i32 = lines[..prefix_end].iter().map(|l| l.stitches).sum();
+    let sum_others_mm: f64 = lines[..prefix_end].iter().map(|l| l.width_mm).sum();
+    if el.mirrored || el.right_lines.is_empty() {
+        (-sum_others_st, round2(-sum_others_mm))
+    } else {
+        let opp_side = match side {
+            LineSide::Left => LineSide::Right,
+            LineSide::Right => LineSide::Left,
+        };
+        let opp_sum_st: i32 = el.lines(opp_side).iter().map(|l| l.stitches).sum();
+        let opp_sum_mm: f64 = el.lines(opp_side).iter().map(|l| l.width_mm).sum();
+        let (l_start_st, r_start_st, l_start_mm, r_start_mm) = unmirrored_side_starts(el, hdr);
+        match side {
+            LineSide::Left => {
+                let opp_end_st = r_start_st + opp_sum_st;
+                let opp_end_mm = r_start_mm + opp_sum_mm;
+                (
+                    opp_end_st - (l_start_st + sum_others_st),
+                    round2(opp_end_mm - (l_start_mm + sum_others_mm)),
+                )
+            }
+            LineSide::Right => {
+                let opp_end_st = l_start_st + opp_sum_st;
+                let opp_end_mm = l_start_mm + opp_sum_mm;
+                (
+                    opp_end_st - (r_start_st + sum_others_st),
+                    round2(opp_end_mm - (r_start_mm + sum_others_mm)),
+                )
+            }
+        }
     }
 }
 
 /// Automatically recalculate an EXISTING closing horizontal row on `(elem_idx, side)`
-/// so `sum_x == 0`, preserving any user-chosen `LineFunction` on the closing row.
-/// Also clears any stale `default_widening = 1` on non-closing rows so Stoll `DefaultZunehmen = 1`
-/// appears exclusively on the active closing row (with `LastLine = 0`).
+/// so the contour stays closed (`sum_x == 0` when mirrored/single-sided, or `left_end_x == right_end_x`
+/// when unmirrored with both sides), preserving any user-chosen `LineFunction` on the closing row.
+/// Also clears any stale `default_widening = 1` on non-closing rows and cleans leftover template blocks
+/// when a manual row becomes a closing line.
 /// Does NOT append a new closing row if none exists yet (use `ensure_closing_line_for_side` for that).
 pub fn auto_sync_closing_line_for_side(
     doc: &mut FormDocument,
@@ -1324,14 +1519,16 @@ pub fn auto_sync_closing_line_for_side(
     side: LineSide,
 ) -> bool {
     let hdr = doc.header.clone();
-    let (existing_closing, is_mirrored) = {
+    let (existing_closing, is_mirrored, targets) = {
         let Some(el) = doc.elements.get(elem_idx) else {
             return false;
         };
         if el.lines(side).is_empty() {
             return false;
         }
-        (closing_line_index(el, side), el.mirrored)
+        let closing = closing_line_index(el, side);
+        let t = closing.map(|c_idx| closing_targets_for_side(el, &hdr, side, c_idx));
+        (closing, el.mirrored, t)
     };
 
     let mut changed = false;
@@ -1344,30 +1541,62 @@ pub fn auto_sync_closing_line_for_side(
                 changed = true;
             }
         }
-        if let Some(c_idx) = existing_closing {
+        if let (Some(c_idx), Some((target_stitches, target_width_mm))) = (existing_closing, targets) {
             let use_mm = hdr.input_format == InputFormat::Mm;
-            let sum_others_st: i32 = lines[..c_idx].iter().map(|l| l.stitches).sum();
-            let sum_others_mm: f64 = lines[..c_idx].iter().map(|l| l.width_mm).sum();
-            let target_stitches = -sum_others_st;
-            let target_width_mm = crate::math::units::round2(-sum_others_mm);
             if let Some(line) = lines.get_mut(c_idx) {
+                let was_not_closing = line.default_widening != 1;
+                let has_leftover_blocks = was_not_closing
+                    && !line.user_set_function
+                    && line.function == LineFunction::None
+                    && (line.fade_out.is_some()
+                        || line.narrowing.is_some()
+                        || line.widening.is_some()
+                        || line.binding_off.is_some()
+                        || line
+                            .connection_points
+                            .as_ref()
+                            .is_some_and(|cp| cp.points.is_empty()));
                 let needs_update = if use_mm {
                     (line.width_mm - target_width_mm).abs() > 1e-3
                         || line.height_mm.abs() > 1e-3
                         || line.rows != 0
                         || line.last_line != 0
-                        || line.default_widening != 1
+                        || was_not_closing
+                        || has_leftover_blocks
                 } else {
                     line.stitches != target_stitches
                         || line.rows != 0
                         || line.last_line != 0
-                        || line.default_widening != 1
+                        || was_not_closing
+                        || has_leftover_blocks
                 };
                 if needs_update {
                     line.last_line = 0;
                     line.default_widening = 1;
-                    if !line.user_set_function && line.function == LineFunction::None {
+                    if was_not_closing && !line.user_set_function && line.function == LineFunction::None {
+                        line.comment.clear();
                         line.default_used = 0;
+                        line.fade_out = None;
+                        line.narrowing = None;
+                        line.widening = None;
+                        line.binding_off = None;
+                        if line
+                            .connection_points
+                            .as_ref()
+                            .is_some_and(|cp| cp.points.is_empty())
+                        {
+                            line.connection_points = None;
+                        }
+                        line.child_order.retain(|s| {
+                            !matches!(
+                                s,
+                                KanteChildSlot::FadeOut
+                                    | KanteChildSlot::Narrowing
+                                    | KanteChildSlot::Widening
+                                    | KanteChildSlot::BindingOff
+                            ) && !(matches!(s, KanteChildSlot::ConnectionPoints)
+                                && line.connection_points.is_none())
+                        });
                     }
                     if use_mm {
                         line.width_mm = target_width_mm;
@@ -1395,9 +1624,8 @@ pub fn auto_sync_closing_line_for_side(
     changed
 }
 
-/// Ensure a closing horizontal row exists and closes `sum_x == 0` on `(elem_idx, side)`
-/// (updates existing closing row or appends a clean Stoll closing row with `LastLine = 0`,
-/// `DefaultZunehmen = 1`, `DefaultUsed = 0`, and zero sub-sections if missing and `has_height && sum_x != 0`).
+/// Ensure a closing horizontal row exists and closes the contour on `(elem_idx, side)`
+/// (`sum_x == 0` when mirrored/single-sided, or `left_end_x == right_end_x` when unmirrored with both sides).
 pub fn ensure_closing_line_for_side(
     doc: &mut FormDocument,
     elem_idx: usize,
@@ -1408,7 +1636,7 @@ pub fn ensure_closing_line_for_side(
     }
     let hdr = doc.header.clone();
     let use_mm = hdr.input_format == InputFormat::Mm;
-    let (existing_closing, has_height, sum_x, sum_mm, is_mirrored) = {
+    let (existing_closing, has_height, target_st, target_mm, is_mirrored) = {
         let Some(el) = doc.elements.get(elem_idx) else {
             return false;
         };
@@ -1417,12 +1645,16 @@ pub fn ensure_closing_line_for_side(
             return false;
         }
         let closing = closing_line_index(el, side);
-        let has_h = lines.iter().any(|l| l.rows != 0 || l.height_mm.abs() > 1e-3);
-        let sx: i32 = lines.iter().map(|l| l.stitches).sum();
-        let smm: f64 = lines.iter().map(|l| l.width_mm).sum();
-        (closing, has_h, sx, smm, el.mirrored)
+        let has_h = lines.iter().any(|l| l.rows != 0 || l.height_mm.abs() > 1e-3)
+            || (!el.mirrored
+                && !el.right_lines.is_empty()
+                && el.right_lines
+                    .iter()
+                    .any(|l| l.rows != 0 || l.height_mm.abs() > 1e-3));
+        let (ts, tm) = closing_targets_for_side(el, &hdr, side, lines.len());
+        (closing, has_h, ts, tm, el.mirrored)
     };
-    let is_open = if use_mm { sum_mm.abs() > 1e-3 } else { sum_x != 0 };
+    let is_open = if use_mm { target_mm.abs() > 0.05 } else { target_st != 0 };
     if existing_closing.is_some() || !has_height || !is_open {
         return false;
     }
@@ -1438,8 +1670,8 @@ pub fn ensure_closing_line_for_side(
     let mut closing = LineSegment {
         index: (pos + 1) as i32,
         tag_id,
-        stitches: -sum_x,
-        width_mm: crate::math::units::round2(-sum_mm),
+        stitches: target_st,
+        width_mm: target_mm,
         rows: 0,
         height_mm: 0.0,
         function: LineFunction::None,
@@ -1470,37 +1702,66 @@ pub fn ensure_closing_line_for_side(
     true
 }
 
+fn unmirrored_sync_order(doc: &FormDocument, elem_idx: usize) -> [LineSide; 2] {
+    let Some(el) = doc.elements.get(elem_idx) else {
+        return [LineSide::Left, LineSide::Right];
+    };
+    let hdr = &doc.header;
+    let c_left = closing_line_index(el, LineSide::Left);
+    let c_right = closing_line_index(el, LineSide::Right);
+    match (c_left, c_right) {
+        (None, Some(_)) => [LineSide::Right, LineSide::Left],
+        (Some(_), None) => [LineSide::Left, LineSide::Right],
+        (Some(_), Some(_)) => {
+            let (l_start_st, r_start_st, l_start_mm, r_start_mm) = unmirrored_side_starts(el, hdr);
+            if hdr.input_format == InputFormat::Mm {
+                let l_end = l_start_mm + el.left_lines.iter().map(|l| l.width_mm).sum::<f64>();
+                let r_end = r_start_mm + el.right_lines.iter().map(|l| l.width_mm).sum::<f64>();
+                if l_end.abs() <= 1e-3 && r_end.abs() > 1e-3 {
+                    [LineSide::Right, LineSide::Left]
+                } else {
+                    [LineSide::Left, LineSide::Right]
+                }
+            } else {
+                let l_end = l_start_st + el.left_lines.iter().map(|l| l.stitches).sum::<i32>();
+                let r_end = r_start_st + el.right_lines.iter().map(|l| l.stitches).sum::<i32>();
+                if l_end == 0 && r_end != 0 {
+                    [LineSide::Right, LineSide::Left]
+                } else {
+                    [LineSide::Left, LineSide::Right]
+                }
+            }
+        }
+        (None, None) => [LineSide::Left, LineSide::Right],
+    }
+}
+
 /// Ensure every closed-contour element and active side in `doc` has a closing row before saving.
 /// Open elements (Gore/Tiktak, Opening/Açıklık, Dart/Pens, *Marking) are NOT auto-closed on save,
 /// though users may still add a closing line manually via `ensure_closing_line_for_side`.
 pub fn ensure_all_closing_lines(doc: &mut FormDocument) -> bool {
     let mut any_changed = false;
     for elem_idx in 0..doc.elements.len() {
-        let is_closed_contour = doc
-            .elements
-            .get(elem_idx)
-            .map(|e| {
-                matches!(
-                    e.element_type(),
-                    ElementType::BasicShape
-                        | ElementType::Neckline
-                        | ElementType::Armhole
-                        | ElementType::Hole
-                )
-            })
-            .unwrap_or(false);
+        let Some(el) = doc.elements.get(elem_idx) else {
+            continue;
+        };
+        let is_closed_contour = matches!(
+            el.element_type(),
+            ElementType::BasicShape
+                | ElementType::Neckline
+                | ElementType::Armhole
+                | ElementType::Hole
+        );
         if !is_closed_contour {
             continue;
         }
-        if ensure_closing_line_for_side(doc, elem_idx, LineSide::Left) {
-            any_changed = true;
-        }
-        let sync_right = doc
-            .elements
-            .get(elem_idx)
-            .map(|el| !el.mirrored && !el.right_lines.is_empty())
-            .unwrap_or(false);
-        if sync_right && ensure_closing_line_for_side(doc, elem_idx, LineSide::Right) {
+        let is_unmirrored_dual = !el.mirrored && !el.right_lines.is_empty();
+        if is_unmirrored_dual {
+            let [first_side, _second_side] = unmirrored_sync_order(doc, elem_idx);
+            if ensure_closing_line_for_side(doc, elem_idx, first_side) {
+                any_changed = true;
+            }
+        } else if ensure_closing_line_for_side(doc, elem_idx, LineSide::Left) {
             any_changed = true;
         }
     }
@@ -1508,20 +1769,24 @@ pub fn ensure_all_closing_lines(doc: &mut FormDocument) -> bool {
 }
 
 /// Automatically synchronize the closing horizontal row (`En / İğne`) on every element and side
-/// whenever any line changes so every contour stays mathematically closed (`sum_x == 0`),
+/// whenever any line changes so every contour stays mathematically closed,
 /// keeping any user-chosen function on the closing line (default `LineFunction::None`).
 pub fn auto_sync_closing_lines(doc: &mut FormDocument) -> bool {
     let mut any_changed = false;
     for elem_idx in 0..doc.elements.len() {
-        if auto_sync_closing_line_for_side(doc, elem_idx, LineSide::Left) {
-            any_changed = true;
-        }
-        let sync_right = doc
+        let is_unmirrored_dual = doc
             .elements
             .get(elem_idx)
-            .map(|el| !el.mirrored && !el.right_lines.is_empty())
-            .unwrap_or(false);
-        if sync_right && auto_sync_closing_line_for_side(doc, elem_idx, LineSide::Right) {
+            .is_some_and(|el| !el.mirrored && !el.right_lines.is_empty());
+        if is_unmirrored_dual {
+            let [first_side, second_side] = unmirrored_sync_order(doc, elem_idx);
+            if auto_sync_closing_line_for_side(doc, elem_idx, first_side) {
+                any_changed = true;
+            }
+            if auto_sync_closing_line_for_side(doc, elem_idx, second_side) {
+                any_changed = true;
+            }
+        } else if auto_sync_closing_line_for_side(doc, elem_idx, LineSide::Left) {
             any_changed = true;
         }
     }
@@ -1709,6 +1974,136 @@ mod tests {
         assert_eq!(doc.elements[gore_idx].offset_y_rows, 200.0);
         set_element_distance_from_bottom(&mut doc, gore_idx, 100.0, true).unwrap();
         assert!((doc.elements[gore_idx].offset_y_mm - 100.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn test_asymmetric_closing_sync_paste_and_marker_tag_ids() {
+        // 1. Unmirrored off-center asymmetric contour stays closed (left_end_x == right_end_x != 0)
+        let mut doc = FormDocument::new_default_template();
+        let hdr = doc.header.clone();
+        doc.elements[0].mirrored = false;
+        doc.elements[0].offset_x_stitches = 5.0;
+        doc.elements[0].distance_halves = 2; // left starts at -(5+1)=-6, right at +(5+1)=+6
+        doc.elements[0].left_lines = vec![
+            LineSegment {
+                index: 1,
+                tag_id: 1,
+                stitches: -50,
+                rows: 0,
+                function: LineFunction::BaseLine,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 2,
+                tag_id: 2,
+                stitches: 10,
+                rows: 40,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 3,
+                tag_id: 3,
+                stitches: 56, // ends at -6 - 50 + 10 + 56 = +10
+                rows: 0,
+                default_widening: 1,
+                ..Default::default()
+            },
+        ];
+        doc.elements[0].right_lines = vec![
+            LineSegment {
+                index: 1,
+                tag_id: 4,
+                stitches: 50,
+                rows: 0,
+                function: LineFunction::BaseLine,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 2,
+                tag_id: 5,
+                stitches: -46, // ends at +6 + 50 - 46 = +10
+                rows: 40,
+                ..Default::default()
+            },
+        ];
+        doc.elements[0].has_right_lines_section = true;
+
+        // Already closed off-center at X=+10: ensure_all_closing_lines & auto_sync_closing_lines preserve it!
+        assert!(!auto_sync_closing_lines(&mut doc));
+        assert!(!ensure_all_closing_lines(&mut doc));
+        assert_eq!(doc.elements[0].left_lines[2].stitches, 56);
+
+        // Editing left row 2 shifts closure; auto_sync updates left closing line to match right_end_x=+10
+        doc.elements[0].left_lines[1].stitches = 16;
+        assert!(auto_sync_closing_lines(&mut doc));
+        assert_eq!(doc.elements[0].left_lines[2].stitches, 50); // -6 - 50 + 16 + 50 = +10
+        assert!(crate::math::geometry::validate_document(&doc).errors().next().is_none());
+
+        // 2. paste_line strips BaseLine when pasting onto row 0 of Neckline
+        let neck_idx = add_element(&mut doc, ElementType::Neckline, None);
+        let _ = append_line(&mut doc, neck_idx, LineSide::Left);
+        let base_src = doc.elements[0].left_lines[0].clone();
+        assert!(paste_line(&mut doc, neck_idx, LineSide::Left, 0, &base_src));
+        assert_eq!(doc.elements[neck_idx].left_lines[0].function, LineFunction::None);
+
+        // 3. multiply_marking_points & multiply_marking_points_in_doc never leave punkt_tag_id == 0
+        multiply_marking_points(&mut doc.elements[0].left_lines[1], 0, 0, 0, 2, 4, 3);
+        assert!(doc.elements[0].left_lines[1].points[0].punkt_tag_id > 0);
+        multiply_marking_points_in_doc(&mut doc, 0, LineSide::Left, 1, 1, 0, 0, 1, 2, 2);
+        assert!(doc.elements[0].left_lines[1].points[1].punkt_tag_id > 0);
+
+        // 4. Manual closing row cleans leftover template comment, module blocks, and empty connection_points
+        let mut clean_doc = FormDocument::new_default_template();
+        clean_doc.elements[0].left_lines = vec![
+            LineSegment {
+                index: 1,
+                tag_id: 1,
+                stitches: -80,
+                function: LineFunction::BaseLine,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 2,
+                tag_id: 2,
+                stitches: 0,
+                rows: 40,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 3,
+                tag_id: 3,
+                stitches: 80,
+                rows: 0,
+                default_widening: 0,
+                default_used: 2,
+                comment: "CMS  >6< / <1>".to_string(),
+                narrowing: Some(Default::default()),
+                connection_points: Some(Default::default()),
+                child_order: vec![KanteChildSlot::Narrowing, KanteChildSlot::ConnectionPoints],
+                ..Default::default()
+            },
+        ];
+        recalc_line_from_stitches_and_rows(&mut clean_doc.elements[0].left_lines[2], &hdr);
+        assert!(auto_sync_closing_lines(&mut clean_doc));
+        let cl = &clean_doc.elements[0].left_lines[2];
+        assert_eq!(cl.default_widening, 1);
+        assert_eq!(cl.default_used, 0);
+        assert!(cl.comment.is_empty());
+        assert!(cl.narrowing.is_none());
+        assert!(cl.connection_points.is_none());
+        assert!(cl.child_order.is_empty());
+
+        // 5. Configuring Kenar düzeltme ([Ausblenden]) on an already-closing row (without changing Genel Function)
+        // must NEVER be wiped by auto_sync_closing_lines!
+        clean_doc.elements[0].left_lines[2].fade_out = Some(crate::model::FadeOutProps {
+            use_module_color: true,
+            for_all_structures: 0,
+            ..Default::default()
+        });
+        clean_doc.elements[0].left_lines[2].ensure_child_slot(KanteChildSlot::FadeOut);
+        assert!(!auto_sync_closing_lines(&mut clean_doc));
+        let cl_after = &clean_doc.elements[0].left_lines[2];
+        assert!(cl_after.fade_out.as_ref().is_some_and(|f| f.use_module_color));
     }
 }
 

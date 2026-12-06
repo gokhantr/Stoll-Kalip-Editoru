@@ -1,4 +1,4 @@
-﻿use egui::{vec2, Align, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, StrokeKind, Ui};
+﻿use egui::{vec2, Align, Color32, CornerRadius, Margin, Rect, Sense, Stroke, StrokeKind, Ui};
 
 use stoll_kalip_editoru::math::{
     element_distance_from_top, mm_to_stitches, recalc_all_auto_line_functions, round2,
@@ -63,9 +63,9 @@ pub fn show_elements_strip(
 
             // ── Header Bar: `Elemanlar (1/3)` | Actions | `Aynalama` | `Yarım şekil mesafesi` ──
             let mut pending_header_dist_halves: Option<i32> = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.set_min_height(22.0);
-                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.spacing_mut().item_spacing = vec2(5.0, 0.0);
                 ui.label(
                     egui::RichText::new(format!("Elemanlar ({}/{})", elem_idx + 1, elem_count))
                         .font(bold_font(11.5))
@@ -405,24 +405,6 @@ pub fn show_elements_strip(
                                                 }
                                             }
                                         }
-                                        let mut tip = if doc.elements[i].name.trim().is_empty() {
-                                            format!(
-                                                "{}: {}",
-                                                i + 1,
-                                                element_art_label_tr(doc.elements[i].art_tag_id)
-                                            )
-                                        } else {
-                                            format!(
-                                                "{}: {} ({})",
-                                                i + 1,
-                                                element_art_label_tr(doc.elements[i].art_tag_id),
-                                                doc.elements[i].name.trim()
-                                            )
-                                        };
-                                        if elem_count > 1 {
-                                            tip.push_str("\n(Seçili iken tekrar tıklayarak tek/tüm eleman görünümü değiştir)");
-                                        }
-                                        resp.on_hover_text(tip);
                             }
                         });
                     });
@@ -470,19 +452,32 @@ pub fn show_elements_strip(
                             } else {
                                 let cur_lbl = element_art_label_tr(el.art_tag_id);
                                 let mut art_id = el.art_tag_id;
+                                let other_has_neck_group = doc
+                                    .elements
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(i, e)| i != elem_idx && matches!(e.art_tag_id, 2 | 7));
+                                let allowed_types: Vec<(i32, &'static str)> =
+                                    SECONDARY_ELEMENT_TYPES
+                                        .iter()
+                                        .copied()
+                                        .filter(|&(id, _)| {
+                                            !(matches!(id, 2 | 7) && other_has_neck_group)
+                                        })
+                                        .collect();
                                 let combo_resp = win32_combo_scope(ui, |ui| {
                                     egui::ComboBox::from_id_salt("studio_elem_tur_secondary")
                                         .width(tur_w)
                                         .selected_text(cur_lbl)
                                         .show_ui(ui, |ui| {
-                                            for &(id, lbl) in SECONDARY_ELEMENT_TYPES {
+                                            for &(id, lbl) in &allowed_types {
                                                 ui.selectable_value(&mut art_id, id, lbl);
                                             }
                                         })
                                         .response
                                 });
                                 let art_ids: Vec<i32> =
-                                    SECONDARY_ELEMENT_TYPES.iter().map(|&(id, _)| id).collect();
+                                    allowed_types.iter().map(|&(id, _)| id).collect();
                                 cycle_combo_on_wheel(ui, &combo_resp, &mut art_id, &art_ids);
                                 if art_id != el.art_tag_id {
                                     pending_art_tag = Some(art_id);
@@ -548,182 +543,167 @@ pub fn show_elements_strip(
                         let y_unit = if is_mm_mode { "mm" } else { "may" };
 
                         if is_secondary {
-                            let stack_xy = ui.available_width() < 430.0;
-                            let mut render_x_card = |ui: &mut Ui| {
-                                egui::Frame::NONE
-                                    .fill(colors::INPUT_DISABLED_BG)
-                                    .corner_radius(CornerRadius::same(4))
-                                    .stroke(Stroke::new(1.0_f32, colors::BORDER_LIGHT))
-                                    .inner_margin(Margin::symmetric(8, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 5.0;
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("x mesafesi")
-                                                    .font(bold_font(10.5))
-                                                    .color(colors::TEXT_BLACK),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    unit_badge(ui, x_unit);
-                                                },
-                                            );
-                                        });
-                                        egui::Grid::new(("studio_x_pos_grid", elem_idx))
-                                            .num_columns(2)
-                                            .spacing([8.0, 5.0])
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    egui::RichText::new("Orta eksen:")
-                                                        .font(regular_font(10.5))
-                                                        .color(colors::TEXT_SECONDARY),
-                                                );
-                                                if let Some(txt) = win32_numeric_text_edit(
-                                                    ui,
-                                                    ("studio_off_x", elem_idx),
-                                                    disp_x.clone(),
-                                                    54.0,
-                                                    true,
-                                                ) {
-                                                    if let Ok(v) =
-                                                        txt.trim().replace(',', ".").parse::<f64>()
-                                                    {
-                                                        if v.is_finite() {
-                                                            pending_offset_x = Some(v);
-                                                        }
-                                                    }
-                                                }
-                                                ui.end_row();
-
-                                                ui.label(
-                                                    egui::RichText::new("Ana kesimin orta ekseni:")
-                                                        .font(regular_font(10.5))
-                                                        .color(colors::TEXT_SECONDARY),
-                                                );
-                                                if let Some(txt) = win32_numeric_text_edit(
-                                                    ui,
-                                                    ("studio_off_x_base", elem_idx),
-                                                    disp_x_base.clone(),
-                                                    54.0,
-                                                    true,
-                                                ) {
-                                                    if let Ok(v) =
-                                                        txt.trim().replace(',', ".").parse::<f64>()
-                                                    {
-                                                        if v.is_finite() {
-                                                            pending_offset_x_base = Some(v);
-                                                        }
-                                                    }
-                                                }
-                                                ui.end_row();
-                                            });
-                                    });
-                            };
-                            let mut render_y_card = |ui: &mut Ui| {
-                                egui::Frame::NONE
-                                    .fill(colors::INPUT_DISABLED_BG)
-                                    .corner_radius(CornerRadius::same(4))
-                                    .stroke(Stroke::new(1.0_f32, colors::BORDER_LIGHT))
-                                    .inner_margin(Margin::symmetric(8, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 5.0;
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("y mesafesi")
-                                                    .font(bold_font(10.5))
-                                                    .color(colors::TEXT_BLACK),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    unit_badge(ui, y_unit);
-                                                },
-                                            );
-                                        });
-                                        let is_base = el.y_ref_line == YReferenceLine::BaseLine;
-                                        let mut y_ref = el.y_ref_line;
-                                        egui::Grid::new(("studio_y_pos_grid", elem_idx))
-                                            .num_columns(2)
-                                            .spacing([8.0, 5.0])
-                                            .show(ui, |ui| {
-                                                if win32_radio(
-                                                    ui,
-                                                    &mut y_ref,
-                                                    YReferenceLine::BaseLine,
-                                                    "Zemin çizgi",
-                                                )
-                                                .changed()
-                                                {
-                                                    pending_y_ref = Some(y_ref);
-                                                }
-                                                let disp_yb = if is_mm_mode {
-                                                    format!("{:.1}", el.offset_y_mm)
-                                                } else {
-                                                    format!("{:.0}", el.offset_y_rows)
-                                                };
-                                                if let Some(txt) = win32_numeric_text_edit(
-                                                    ui,
-                                                    ("studio_off_y_base", elem_idx),
-                                                    disp_yb,
-                                                    54.0,
-                                                    is_base,
-                                                ) {
-                                                    if let Ok(v) =
-                                                        txt.trim().replace(',', ".").parse::<f64>()
-                                                    {
-                                                        if v.is_finite() {
-                                                            pending_y_bottom = Some(v);
-                                                        }
-                                                    }
-                                                }
-                                                ui.end_row();
-
-                                                if win32_radio(
-                                                    ui,
-                                                    &mut y_ref,
-                                                    YReferenceLine::EndLine,
-                                                    "Bitiş çizgisi",
-                                                )
-                                                .changed()
-                                                {
-                                                    pending_y_ref = Some(y_ref);
-                                                }
-                                                let top_disp = if is_mm_mode {
-                                                    format!("{:.1}", dist_from_top_mm)
-                                                } else {
-                                                    format!("{:.0}", dist_from_top_rows)
-                                                };
-                                                if let Some(txt) = win32_numeric_text_edit(
-                                                    ui,
-                                                    ("studio_off_y_end", elem_idx),
-                                                    top_disp,
-                                                    54.0,
-                                                    !is_base,
-                                                ) {
-                                                    if let Ok(v) =
-                                                        txt.trim().replace(',', ".").parse::<f64>()
-                                                    {
-                                                        if v.is_finite() {
-                                                            pending_y_top = Some(v);
-                                                        }
-                                                    }
-                                                }
-                                                ui.end_row();
-                                            });
-                                    });
-                            };
-                            if stack_xy {
-                                render_x_card(ui);
-                                render_y_card(ui);
-                            } else {
-                                ui.columns(2, |cols| {
-                                    render_x_card(&mut cols[0]);
-                                    render_y_card(&mut cols[1]);
+                            let stack_xy = ui.available_width() < 250.0;
+                            let mut render_x_col = |ui: &mut Ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        egui::RichText::new("x mesafesi")
+                                            .font(bold_font(10.0))
+                                            .color(colors::TEXT_BLACK),
+                                    );
+                                    unit_badge(ui, x_unit);
                                 });
-                            }
+                                egui::Grid::new(("studio_x_pos_grid", elem_idx))
+                                    .num_columns(2)
+                                    .spacing([4.0, 4.0])
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new("Orta eksen:")
+                                                .font(regular_font(9.8))
+                                                .color(colors::TEXT_SECONDARY),
+                                        );
+                                        if let Some(txt) = win32_numeric_text_edit(
+                                            ui,
+                                            ("studio_off_x", elem_idx),
+                                            disp_x.clone(),
+                                            40.0,
+                                            true,
+                                        ) {
+                                            if let Ok(v) =
+                                                txt.trim().replace(',', ".").parse::<f64>()
+                                            {
+                                                if v.is_finite() {
+                                                    pending_offset_x = Some(v);
+                                                }
+                                            }
+                                        }
+                                        ui.end_row();
+
+                                        ui.label(
+                                            egui::RichText::new("Ana kesimin\norta ekseni:")
+                                                .font(regular_font(9.5))
+                                                .color(colors::TEXT_SECONDARY),
+                                        );
+                                        if let Some(txt) = win32_numeric_text_edit(
+                                            ui,
+                                            ("studio_off_x_base", elem_idx),
+                                            disp_x_base.clone(),
+                                            40.0,
+                                            true,
+                                        ) {
+                                            if let Ok(v) =
+                                                txt.trim().replace(',', ".").parse::<f64>()
+                                            {
+                                                if v.is_finite() {
+                                                    pending_offset_x_base = Some(v);
+                                                }
+                                            }
+                                        }
+                                        ui.end_row();
+                                    });
+                            };
+                            let mut render_y_col = |ui: &mut Ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        egui::RichText::new("y mesafesi")
+                                            .font(bold_font(10.0))
+                                            .color(colors::TEXT_BLACK),
+                                    );
+                                    unit_badge(ui, y_unit);
+                                });
+                                let is_base = el.y_ref_line == YReferenceLine::BaseLine;
+                                let mut y_ref = el.y_ref_line;
+                                egui::Grid::new(("studio_y_pos_grid", elem_idx))
+                                    .num_columns(2)
+                                    .spacing([4.0, 4.0])
+                                    .show(ui, |ui| {
+                                        if win32_radio(
+                                            ui,
+                                            &mut y_ref,
+                                            YReferenceLine::BaseLine,
+                                            "Zemin çizgi",
+                                        )
+                                        .changed()
+                                        {
+                                            pending_y_ref = Some(y_ref);
+                                        }
+                                        let disp_yb = if is_mm_mode {
+                                            format!("{:.1}", el.offset_y_mm)
+                                        } else {
+                                            format!("{:.0}", el.offset_y_rows)
+                                        };
+                                        if let Some(txt) = win32_numeric_text_edit(
+                                            ui,
+                                            ("studio_off_y_base", elem_idx),
+                                            disp_yb,
+                                            40.0,
+                                            is_base,
+                                        ) {
+                                            if let Ok(v) =
+                                                txt.trim().replace(',', ".").parse::<f64>()
+                                            {
+                                                if v.is_finite() {
+                                                    pending_y_bottom = Some(v);
+                                                }
+                                            }
+                                        }
+                                        ui.end_row();
+
+                                        if win32_radio(
+                                            ui,
+                                            &mut y_ref,
+                                            YReferenceLine::EndLine,
+                                            "Bitiş çizgisi",
+                                        )
+                                        .changed()
+                                        {
+                                            pending_y_ref = Some(y_ref);
+                                        }
+                                        let top_disp = if is_mm_mode {
+                                            format!("{:.1}", dist_from_top_mm)
+                                        } else {
+                                            format!("{:.0}", dist_from_top_rows)
+                                        };
+                                        if let Some(txt) = win32_numeric_text_edit(
+                                            ui,
+                                            ("studio_off_y_end", elem_idx),
+                                            top_disp,
+                                            40.0,
+                                            !is_base,
+                                        ) {
+                                            if let Ok(v) =
+                                                txt.trim().replace(',', ".").parse::<f64>()
+                                            {
+                                                if v.is_finite() {
+                                                    pending_y_top = Some(v);
+                                                }
+                                            }
+                                        }
+                                        ui.end_row();
+                                    });
+                            };
+                            egui::Frame::NONE
+                                .fill(colors::INPUT_DISABLED_BG)
+                                .corner_radius(CornerRadius::same(4))
+                                .stroke(Stroke::new(1.0_f32, colors::BORDER_LIGHT))
+                                .inner_margin(Margin::symmetric(6, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    if stack_xy {
+                                        render_x_col(ui);
+                                        ui.separator();
+                                        render_y_col(ui);
+                                    } else {
+                                        ui.columns(2, |cols| {
+                                            render_x_col(&mut cols[0]);
+                                            render_y_col(&mut cols[1]);
+                                        });
+                                    }
+                                });
                         } else {
                             // Primary Element Row B: clean aligned `x mesafesi` bar
                             egui::Frame::NONE

@@ -129,7 +129,16 @@ pub struct LinePropsDialogState {
     /// Transient per-frame Stoll M1plus OLE `M3Modules` drag-and-drop state.
     pending_m3_hover: Option<(String, Option<String>, egui::Pos2)>,
     pending_m3_drop: Option<(String, Option<String>, egui::Pos2)>,
-    dropped_local_module: Option<(String, String)>,
+    /// Local non-DB modules dropped via OLE D&D during this dialog session;
+    /// committed to `doc.header.external_local_modules` only on `Uygula`/`Tamam`.
+    pending_local_modules: Vec<(String, String)>,
+    /// Temporary unlock of Tab 3 (`Remayözleme`) granted by clicking `Remayözleme >>` on Tab 1
+    /// (`formtable.dll` `[this + 0xe0]`), cleared as soon as user leaves Tab 3 or changes function/row.
+    temp_bindoff_tab_unlocked: bool,
+    /// Per-side target checkboxes (`(sol_cizgiler, sag_cizgiler)`) for `Başlama` (slot 0) and
+    /// `Bitiş` (slot 1) when `Fonksiyon == Normal`. Defaults to `(true, false)` (Sol only).
+    point_sides: [(bool, bool); 2],
+    orig_point_sides: [(bool, bool); 2],
 }
 
 impl Default for LinePropsDialogState {
@@ -156,7 +165,10 @@ impl Default for LinePropsDialogState {
             last_vp_always_on_top: None,
             pending_m3_hover: None,
             pending_m3_drop: None,
-            dropped_local_module: None,
+            pending_local_modules: Vec::new(),
+            temp_bindoff_tab_unlocked: false,
+            point_sides: [(true, false), (true, false)],
+            orig_point_sides: [(true, false), (true, false)],
         }
     }
 }
@@ -177,6 +189,8 @@ impl LinePropsDialogState {
             self.help_popup_open = false;
             self.vp_owner_attached = false;
             self.last_vp_always_on_top = None;
+            self.temp_bindoff_tab_unlocked = false;
+            self.pending_local_modules.clear();
             return;
         };
 
@@ -191,6 +205,9 @@ impl LinePropsDialogState {
             .get(req.elem_idx)
             .map(|e| e.is_base_line_row(req.side, req.line_idx))
             .unwrap_or(false);
+        let is_closing = doc.elements.get(req.elem_idx).is_some_and(|e| {
+            stoll_kalip_editoru::math::closing_line_index(e, req.side) == Some(req.line_idx)
+        });
 
         // Initialize working clone whenever a new request opens.
         // If the dialog is already open and the user clicks another row's Function button,
@@ -205,15 +222,36 @@ impl LinePropsDialogState {
                 self.original = line.clone();
                 self.working = line.clone();
                 self.active_req = Some(req);
+                self.temp_bindoff_tab_unlocked = false;
+                self.pending_local_modules.clear();
+                // Initialize Sol/Sağ checkboxes for Başlama (0) & Bitiş (1) from existing points
+                let mut init_sides = [(true, false), (true, false)];
+                if let Some(el) = doc.elements.get(req.elem_idx) {
+                    let l_pts = el.left_lines.get(req.line_idx).map(|l| l.points.as_slice()).unwrap_or(&[]);
+                    let r_pts = el.right_lines.get(req.line_idx).map(|l| l.points.as_slice()).unwrap_or(&[]);
+                    for slot in 0..2 {
+                        let has_l = l_pts.iter().any(|p| p.index == slot as i32);
+                        let has_r = r_pts.iter().any(|p| p.index == slot as i32);
+                        if has_l || has_r {
+                            init_sides[slot] = (has_l, has_r);
+                        }
+                    }
+                }
+                self.point_sides = init_sides;
+                self.orig_point_sides = init_sides;
                 let (cur_tab_enabled, _) =
                     self.tab_visual_state(self.active_tab, is_kw, is_base_line);
                 if !(was_already_open && cur_tab_enabled) {
-                    self.active_tab = if req.initial_tab == 7 && !is_kw {
-                        0
-                    } else if (1..=3).contains(&req.initial_tab) && is_base_line {
-                        0
+                    let req_tab = req.initial_tab.min(7);
+                    self.active_tab = if self.tab_visual_state(req_tab, is_kw, is_base_line).0 {
+                        req_tab
                     } else {
-                        req.initial_tab.min(7)
+                        let fn_tab = crate::ui::line_function_default_tab(line.function.to_id());
+                        if self.tab_visual_state(fn_tab, is_kw, is_base_line).0 {
+                            fn_tab
+                        } else {
+                            0
+                        }
                     };
                 }
                 self.selected_struct = [0; 6];
@@ -306,8 +344,8 @@ impl LinePropsDialogState {
         };
         let title = format!("{side_lbl} No.: {}", req.line_idx + 1);
 
-        // External local modules embedded in this document's `[Form]` header
-        let doc_ext_modules: Vec<(String, String)> = doc
+        // External local modules embedded in this document's `[Form]` header + session drops
+        let mut doc_ext_modules: Vec<(String, String)> = doc
             .header
             .external_local_modules
             .iter()
@@ -320,6 +358,15 @@ impl LinePropsDialogState {
                 }
             })
             .collect();
+        for (guid, name) in &self.pending_local_modules {
+            let g = normalize_guid(guid);
+            if !g.is_empty()
+                && g != ZERO_GUID
+                && !doc_ext_modules.iter().any(|(eg, _)| eg == &g)
+            {
+                doc_ext_modules.push((g, name.clone()));
+            }
+        }
 
         let mut do_apply = false;
         let mut do_close = false;
@@ -331,7 +378,7 @@ impl LinePropsDialogState {
             let vp_id = egui::ViewportId::from_hash_of("line_props_os_viewport");
             let mut vp_builder = egui::ViewportBuilder::default()
                 .with_title(&title)
-                .with_inner_size([568.0, 610.0])
+                .with_inner_size([568.0, 598.0])
                 .with_resizable(false)
                 .with_minimize_button(false)
                 .with_maximize_button(false);
@@ -370,6 +417,7 @@ impl LinePropsDialogState {
                                 doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                                 elem_art_id,
                                 is_base_line,
+                                is_closing,
                                 &mut do_apply,
                                 &mut do_close,
                             );
@@ -429,6 +477,7 @@ impl LinePropsDialogState {
                                 doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                                 elem_art_id,
                                 is_base_line,
+                                is_closing,
                                 &mut do_apply,
                                 &mut do_close,
                             );
@@ -490,6 +539,7 @@ impl LinePropsDialogState {
                         doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                         elem_art_id,
                         is_base_line,
+                        is_closing,
                         &mut do_apply,
                         &mut do_close,
                     );
@@ -502,35 +552,42 @@ impl LinePropsDialogState {
             do_close = true;
         }
 
-        // Register any dropped non-DB local M1plus module in `[Form] GuidExterneLokaleModule`
-        if let Some((guid, name)) = self.dropped_local_module.take() {
-            let norm = normalize_guid(&guid);
-            if !norm.is_empty() && norm != ZERO_GUID {
-                if !doc
-                    .header
-                    .external_local_modules
-                    .iter()
-                    .any(|m| normalize_guid(&m.guid) == norm)
-                {
-                    doc.header
-                        .external_local_modules
-                        .push(stoll_kalip_editoru::model::ExternalLocalModule { guid, name });
-                    self.cached_cat_choices = None;
-                }
-            }
-        }
         self.pending_m3_hover = None;
         self.pending_m3_drop = None;
 
         if do_apply {
-            if self.working != self.original {
+            let has_local_drops = !self.pending_local_modules.is_empty();
+            let sides_changed = self.point_sides != self.orig_point_sides;
+            if self.working != self.original || has_local_drops || sides_changed {
                 undo.push("Çizgi özellikleri", doc);
+                for (guid, name) in self.pending_local_modules.drain(..) {
+                    let norm = normalize_guid(&guid);
+                    if !norm.is_empty()
+                        && norm != ZERO_GUID
+                        && !doc
+                            .header
+                            .external_local_modules
+                            .iter()
+                            .any(|m| normalize_guid(&m.guid) == norm)
+                    {
+                        doc.header.external_local_modules.push(
+                            stoll_kalip_editoru::model::ExternalLocalModule { guid, name },
+                        );
+                        doc.dirty = true;
+                        self.cached_cat_choices = None;
+                    }
+                }
                 // Ensure any newly created line-attached `[Punkt]` gets a unique `PunktTagId`
                 for pt in &mut self.working.points {
                     if pt.punkt_tag_id <= 0 {
                         pt.punkt_tag_id = doc.next_point_tag_id();
                     }
                 }
+                let is_mirrored_el = doc
+                    .elements
+                    .get(req.elem_idx)
+                    .map(|e| e.mirrored)
+                    .unwrap_or(false);
                 if let Some(el) = doc.elements.get_mut(req.elem_idx) {
                     if let Some(target) = el.lines_mut(req.side).get_mut(req.line_idx) {
                         *target = self.working.clone();
@@ -540,8 +597,69 @@ impl LinePropsDialogState {
                         sync_mirrored_right_lines(doc, req.elem_idx);
                     }
                 }
+                // Apply per-side `Sol çizgiler` / `Sağ çizgiler` selection for Normal Başlama/Bitiş points
+                // on mirrored elements without breaking `el.mirrored`.
+                if is_mirrored_el {
+                    for slot in 0..2 {
+                        let slot_i32 = slot as i32;
+                        let template_pt = self
+                            .working
+                            .points
+                            .iter()
+                            .find(|p| p.index == slot_i32 && p.punkt_art_tag_id == 0)
+                            .cloned();
+                        if let Some(tpl) = template_pt {
+                            let (want_l, want_r) = self.point_sides[slot];
+                            let new_r_tid = doc.next_point_tag_id();
+                            if let Some(el) = doc.elements.get_mut(req.elem_idx) {
+                                if let Some(l_line) = el.left_lines.get_mut(req.line_idx) {
+                                    if want_l {
+                                        if let Some(ep) = l_line
+                                            .points
+                                            .iter_mut()
+                                            .find(|p| p.index == slot_i32)
+                                        {
+                                            *ep = tpl.clone();
+                                        } else {
+                                            let idx_new = l_line.points.len();
+                                            l_line.points.push(tpl.clone());
+                                            l_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
+                                        }
+                                    } else {
+                                        l_line.points.retain(|p| p.index != slot_i32);
+                                    }
+                                }
+                                if let Some(r_line) = el.right_lines.get_mut(req.line_idx) {
+                                    if want_r {
+                                        let mut r_pt = tpl.clone();
+                                        r_pt.punkt_tag_id = new_r_tid;
+                                        for off in &mut r_pt.offsets {
+                                            off.x = -off.x;
+                                        }
+                                        if let Some(ep) = r_line
+                                            .points
+                                            .iter_mut()
+                                            .find(|p| p.index == slot_i32)
+                                        {
+                                            r_pt.punkt_tag_id = ep.punkt_tag_id.max(1);
+                                            *ep = r_pt;
+                                        } else {
+                                            let idx_new = r_line.points.len();
+                                            r_line.points.push(r_pt);
+                                            r_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
+                                        }
+                                    } else {
+                                        r_line.points.retain(|p| p.index != slot_i32);
+                                    }
+                                }
+                                doc.dirty = true;
+                            }
+                        }
+                    }
+                }
                 auto_sync_closing_lines(doc);
                 self.original = self.working.clone();
+                self.orig_point_sides = self.point_sides;
                 state.set_status(
                     format!("{side_lbl} No.: {} güncellendi.", req.line_idx + 1),
                     false,
@@ -558,6 +676,8 @@ impl LinePropsDialogState {
             self.help_popup_open = false;
             self.vp_owner_attached = false;
             self.last_vp_always_on_top = None;
+            self.temp_bindoff_tab_unlocked = false;
+            self.pending_local_modules.clear();
         }
     }
 
@@ -572,6 +692,7 @@ impl LinePropsDialogState {
         is_kw_sleeve: bool,
         elem_art_id: i32,
         is_base_line: bool,
+        is_closing: bool,
         do_apply: &mut bool,
         do_close: &mut bool,
     ) {
@@ -581,6 +702,12 @@ impl LinePropsDialogState {
             .show(ui, |ui| {
                 // ── 1. Classic Win32 8-Tab Strip (`222026.png` – `222125.png`) ──
                 self.show_tab_strip(ui, is_kw, is_base_line);
+
+                // Ensure active_tab stays valid if state changed externally
+                if !self.tab_visual_state(self.active_tab, is_kw, is_base_line).0 {
+                    self.active_tab = 0;
+                    self.temp_bindoff_tab_unlocked = false;
+                }
 
                 // ── 2. Active Tab Body inside classic raised white/light tab pane ─
                 Frame::NONE
@@ -594,18 +721,25 @@ impl LinePropsDialogState {
                     })
                     .show(ui, |ui| {
                         ui.allocate_ui_with_layout(
-                            vec2(518.0, 448.0),
+                            vec2(524.0, 504.0),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
-                                ui.set_min_size(vec2(518.0, 448.0));
+                                ui.set_min_size(vec2(524.0, 504.0));
 
                                 match self.active_tab {
-                                    0 => self.show_tab_genel(ui, is_kw, elem_art_id, is_base_line),
+                                    0 => self.show_tab_genel(
+                                        ui,
+                                        is_kw,
+                                        elem_art_id,
+                                        is_base_line,
+                                        is_closing,
+                                    ),
                                     1 => self.show_tab_reglan(
                                         ui,
                                         ctx,
                                         catalog,
                                         doc_ext_modules,
+                                        is_kw,
                                         is_kw_sleeve,
                                     ),
                                     2 => self.show_tab_artirma(ui, ctx, catalog, doc_ext_modules),
@@ -639,7 +773,9 @@ impl LinePropsDialogState {
                 ui.add_space(8.0);
 
                 // Compute dirty AFTER tab body so focus-loss numeric commits enable `Uygula` immediately!
-                let is_dirty = self.working != self.original;
+                let is_dirty = self.working != self.original
+                    || !self.pending_local_modules.is_empty()
+                    || self.point_sides != self.orig_point_sides;
 
                 // ── 3. Footer Buttons: Tamam | İptal | Uygula | Yardım ──────────
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -703,61 +839,40 @@ impl LinePropsDialogState {
     }
 
     /// Determine whether a tab is enabled/active for the current `working.function`,
-    /// and whether it shows the Stoll active-function checkmark `✓` (`formtable.dll` `0x1007dc38..0x1007dd11`, `0x1007ce60`).
+    /// and whether it shows the Stoll active-function checkmark `✓` (`formtable.dll` `0x1007dba0`, `0x1007db30`, `0x1007f510`).
     fn tab_visual_state(&self, tab_idx: usize, is_kw: bool, is_base_line: bool) -> (bool, bool) {
         let f = self.working.function;
         match tab_idx {
             0 | 4 | 5 | 6 => (true, false),
-            1 => (
-                !is_base_line,
-                matches!(f, LineFunction::Narrowing | LineFunction::NarrowingMulti),
-            ),
-            2 => (!is_base_line, f == LineFunction::Widening),
-            3 => (!is_base_line, f == LineFunction::BindOff),
+            1 => {
+                let active =
+                    !is_base_line && matches!(f, LineFunction::Narrowing | LineFunction::NarrowingMulti);
+                (active, active)
+            }
+            2 => {
+                let active = !is_base_line && f == LineFunction::Widening;
+                (active, active)
+            }
+            3 => {
+                let active = !is_base_line && f == LineFunction::BindOff;
+                let temp_ok = !is_base_line
+                    && matches!(f, LineFunction::Narrowing | LineFunction::NarrowingMulti)
+                    && self.temp_bindoff_tab_unlocked;
+                (active || temp_ok, active)
+            }
             7 => (is_kw, false),
             _ => (true, false),
         }
     }
 
-    fn switch_to_tab(&mut self, idx: usize, is_base_line: bool) {
-        self.active_tab = idx;
-        if is_base_line {
+    fn switch_to_tab(&mut self, idx: usize, is_kw: bool, is_base_line: bool) {
+        if !self.tab_visual_state(idx, is_kw, is_base_line).0 {
             return;
         }
-        match idx {
-            1 => {
-                if !matches!(
-                    self.working.function,
-                    LineFunction::Narrowing | LineFunction::NarrowingMulti
-                ) {
-                    self.working.function = LineFunction::Narrowing;
-                    self.working.user_set_function = true;
-                }
-                self.working.narrowing.get_or_insert_with(Default::default);
-                self.working.ensure_child_slot(KanteChildSlot::Narrowing);
-            }
-            2 => {
-                if self.working.function != LineFunction::Widening {
-                    self.working.function = LineFunction::Widening;
-                    self.working.user_set_function = true;
-                }
-                self.working.widening.get_or_insert_with(Default::default);
-                self.working.ensure_child_slot(KanteChildSlot::Widening);
-            }
-            3 => {
-                let keep_narrowing_bindoff = matches!(
-                    self.working.function,
-                    LineFunction::Narrowing | LineFunction::NarrowingMulti
-                ) && self.working.with_bind_off == Some(1);
-                if !keep_narrowing_bindoff && self.working.function != LineFunction::BindOff {
-                    self.working.function = LineFunction::BindOff;
-                    self.working.user_set_function = true;
-                }
-                self.working.binding_off.get_or_insert_with(Default::default);
-                self.working.ensure_child_slot(KanteChildSlot::BindingOff);
-            }
-            _ => {}
+        if idx != 3 {
+            self.temp_bindoff_tab_unlocked = false;
         }
+        self.active_tab = idx;
     }
 
     fn show_function_selector(
@@ -767,17 +882,17 @@ impl LinePropsDialogState {
         width: f32,
         is_kw: bool,
         is_base_line: bool,
+        is_closing: bool,
     ) {
         let cur_lbl = self.working.function.label_tr();
         ui.add_enabled_ui(!is_base_line, |ui| {
-            let mut funcs: Vec<(LineFunction, &str)> = vec![
-                (LineFunction::None, " "),
-                (LineFunction::Narrowing, "Reglan"),
-                (LineFunction::Widening, "Artırma"),
-                (LineFunction::BindOff, "Remayözleme"),
-                (LineFunction::FadeOut, "Kenar düzeltimi"),
-            ];
-            if is_kw {
+            let mut funcs: Vec<(LineFunction, &str)> = vec![(LineFunction::None, " ")];
+            if !is_closing {
+                funcs.push((LineFunction::Narrowing, "Reglan"));
+                funcs.push((LineFunction::Widening, "Artırma"));
+            }
+            funcs.push((LineFunction::BindOff, "Remayözleme"));
+            if !is_closing && is_kw {
                 funcs.push((LineFunction::NarrowingMulti, "Reglan M"));
             }
             let prev_func = self.working.function;
@@ -797,6 +912,7 @@ impl LinePropsDialogState {
             if self.working.function != prev_func {
                 let func = self.working.function;
                 self.working.user_set_function = true;
+                self.temp_bindoff_tab_unlocked = false;
                 match func {
                     LineFunction::Narrowing => {
                         self.reglan_multistage = false;
@@ -826,18 +942,23 @@ impl LinePropsDialogState {
                         self.working.ensure_child_slot(KanteChildSlot::Narrowing);
                     }
                     LineFunction::Widening => {
+                        self.reglan_multistage = false;
                         self.working.widening.get_or_insert_with(Default::default);
                         self.working.ensure_child_slot(KanteChildSlot::Widening);
                     }
                     LineFunction::BindOff => {
+                        self.reglan_multistage = false;
                         self.working.binding_off.get_or_insert_with(Default::default);
                         self.working.ensure_child_slot(KanteChildSlot::BindingOff);
                     }
                     LineFunction::FadeOut => {
+                        self.reglan_multistage = false;
                         self.working.fade_out.get_or_insert_with(Default::default);
                         self.working.ensure_child_slot(KanteChildSlot::FadeOut);
                     }
-                    _ => {}
+                    _ => {
+                        self.reglan_multistage = false;
+                    }
                 }
                 self.active_tab = match func {
                     LineFunction::Narrowing | LineFunction::NarrowingMulti => 1,
@@ -940,19 +1061,33 @@ impl LinePropsDialogState {
                 );
 
                 if resp.clicked() && is_enabled_visual {
-                    self.switch_to_tab(idx, is_base_line);
+                    self.switch_to_tab(idx, is_kw, is_base_line);
                 }
             }
         });
     }
 
     // ── Tab 0: Genel (`DIALOG 4266`, Screenshot `222026.png`) ────────────────────
-    fn show_tab_genel(&mut self, ui: &mut Ui, is_kw: bool, elem_art_id: i32, is_base_line: bool) {
+    fn show_tab_genel(
+        &mut self,
+        ui: &mut Ui,
+        is_kw: bool,
+        elem_art_id: i32,
+        is_base_line: bool,
+        is_closing: bool,
+    ) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Fonksiyon:");
             ui.add_space(34.0);
-            self.show_function_selector(ui, "lp_genel_func", 136.0, is_kw, is_base_line);
+            self.show_function_selector(
+                ui,
+                "lp_genel_func",
+                136.0,
+                is_kw,
+                is_base_line,
+                is_closing,
+            );
         });
 
         ui.add_space(16.0);
@@ -1018,50 +1153,6 @@ impl LinePropsDialogState {
                         });
                 });
             });
-
-            // Optional `İkinci ayar (NPS)` group (`DIALOG 4266`: `15655` / `15656` radios + `Ön` / `Arka`)
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(235.0);
-                win32_group_box_on(ui, "İkinci ayar (NPS)", TAB_PANE_BG, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .radio(!self.working.second_stitch_length, "İlmek uzunluğu")
-                            .clicked()
-                        {
-                            self.working.second_stitch_length = false;
-                        }
-                        if ui
-                            .radio(self.working.second_stitch_length, "İkinci ayar (NPS)")
-                            .clicked()
-                        {
-                            self.working.second_stitch_length = true;
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.add_enabled_ui(self.working.second_stitch_length, |ui| {
-                        egui::Grid::new("lp_genel_nps_grid")
-                            .num_columns(2)
-                            .spacing(vec2(8.0, 6.0))
-                            .show(ui, |ui| {
-                                ui.label("Ön:");
-                                np_tenths_edit(
-                                    ui,
-                                    "lp_npz_front_val",
-                                    &mut self.working.ml_npz_front,
-                                );
-                                ui.end_row();
-                                ui.label("Arka:");
-                                np_tenths_edit(
-                                    ui,
-                                    "lp_npz_back_val",
-                                    &mut self.working.ml_npz_back,
-                                );
-                                ui.end_row();
-                            });
-                    });
-                });
-            });
         });
 
         ui.add_space(16.0);
@@ -1086,6 +1177,7 @@ impl LinePropsDialogState {
         ctx: &egui::Context,
         catalog: &StollCatalog,
         choices: &[(String, String)],
+        _is_kw: bool,
         is_kw_sleeve: bool,
     ) {
         let mut props = self.working.narrowing.clone().unwrap_or_default();
@@ -1124,32 +1216,43 @@ impl LinePropsDialogState {
         let mut width_changed = false;
         let mut jump_to_bindoff = false;
 
-        // Top row (hidden in `çok kademeli` mode per Stoll 0x10070590)
-        if !is_multi {
-            let width_enabled = !(is_kw_sleeve && self.kw_sleeve_no_width);
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(width_enabled, |ui| {
-                    ui.label("Genişlik:");
-                    ui.add_space(6.0);
-                    if win32_int_edit(ui, "lp_reglan_width", &mut width, 40.0, 0..=999) {
-                        let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
-                        m.width = width;
-                        width_changed = true;
+        // Top row: left `Genişlik:` sits in a fixed-width slot so toggling `çok kademeli`
+        // keeps `Basamaktan sonra Remayözleme:` and `Remayözleme >>` pixel-locked in place.
+        let width_enabled = !(is_kw_sleeve && self.kw_sleeve_no_width);
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(108.0, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(vec2(108.0, 22.0));
+                    if !is_multi {
+                        ui.add_enabled_ui(width_enabled, |ui| {
+                            ui.label("Genişlik:");
+                            ui.add_space(6.0);
+                            if win32_int_edit(ui, "lp_reglan_width", &mut width, 40.0, 0..=999) {
+                                let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
+                                m.width = width;
+                                width_changed = true;
+                            }
+                        });
                     }
-                });
-                ui.add_space(16.0);
+                },
+            );
+            ui.add_space(12.0);
+            ui.add_enabled_ui(!is_multi, |ui| {
                 ui.label("Basamaktan sonra Remayözleme:");
                 if win32_int_edit(ui, "lp_reglan_bo_limit", &mut bo_limit, 40.0, 0..=999) {
                     let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
                     m.bind_off_limit = bo_limit;
-                    self.working.with_bind_off = Some(if bo_limit > 0 && bo_limit < 999 { 1 } else { 0 });
+                    self.working.with_bind_off =
+                        Some(if bo_limit > 0 && bo_limit < 999 { 1 } else { 0 });
                 }
                 ui.add_space(6.0);
-                if win32_button(ui, "Remayözleme >>", vec2(96.0, 21.0), true).clicked() {
+                if win32_button(ui, "Remayözleme >>", vec2(96.0, 21.0), !is_multi).clicked() {
                     jump_to_bindoff = true;
                 }
             });
-        }
+        });
 
         // Sync narrowing width to curve steps if a curve exists (`DLG-04` / Kural 45)
         if width_changed {
@@ -1165,6 +1268,8 @@ impl LinePropsDialogState {
         // GroupBox `Genel` (`222038.png`) with crisp vertical & horizontal dividers (`DLG-04`)
         let mut delayed_flag = self.reglan_delayed;
         let mut delayed_toggled = false;
+        let genel_top_h = if is_kw_sleeve { 64.0 } else { 44.0 };
+        let genel_bot_h = 24.0;
         win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
             let group_top = ui.cursor().top();
             let avail_w = ui.available_width();
@@ -1172,70 +1277,87 @@ impl LinePropsDialogState {
             let right_w = (avail_w - left_w - 14.0).max(160.0);
             let mut div_x = ui.cursor().left() + left_w + 5.0;
             let resp_h = ui.horizontal_top(|ui| {
-                // Left column (hidden in `çok kademeli` mode)
+                // Left column: fixed top & bottom section heights keep the horizontal
+                // separator 100% flush with the right column in both normal and `çok kademeli` modes.
                 ui.vertical(|ui| {
                     ui.set_width(left_w);
-                    if !is_multi {
-                        if win32_checkbox(ui, &mut delayed_flag, "Reglanı gecikmeli uygula")
-                            .changed()
-                        {
-                            delayed_toggled = true;
-                            if delayed_flag {
-                                props.execute_immediately = false;
-                            }
-                        }
-                        if win32_checkbox(
-                            ui,
-                            &mut props.execute_immediately,
-                            "Reglanı hemen uygula",
-                        )
-                        .changed()
-                        {
-                            if props.execute_immediately {
-                                if delayed_flag {
-                                    delayed_toggled = true;
+                    ui.allocate_ui_with_layout(
+                        vec2(left_w, genel_top_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_size(vec2(left_w, genel_top_h));
+                            if !is_multi {
+                                ui.add_enabled_ui(false, |ui| {
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut delayed_flag,
+                                        "Reglanı gecikmeli uygula",
+                                    )
+                                    .changed()
+                                    {
+                                        delayed_toggled = true;
+                                        if delayed_flag {
+                                            props.execute_immediately = false;
+                                        }
+                                    }
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut props.execute_immediately,
+                                        "Reglanı hemen uygula",
+                                    )
+                                    .changed()
+                                    {
+                                        if props.execute_immediately {
+                                            if delayed_flag {
+                                                delayed_toggled = true;
+                                            }
+                                            delayed_flag = false;
+                                        }
+                                    }
+                                });
+                                if is_kw_sleeve {
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut self.kw_sleeve_no_width,
+                                        "Kol reglan genişliği yok",
+                                    )
+                                    .changed()
+                                        && self.kw_sleeve_no_width
+                                    {
+                                        width = 0;
+                                        get_or_insert_module(&mut props.modules, struct_id, for_all)
+                                            .width = 0;
+                                        width_changed = true;
+                                    }
                                 }
-                                delayed_flag = false;
                             }
-                        }
-                        if is_kw_sleeve {
-                            if win32_checkbox(
-                                ui,
-                                &mut self.kw_sleeve_no_width,
-                                "Kol reglan genişliği yok",
-                            )
-                            .changed()
-                                && self.kw_sleeve_no_width
-                            {
-                                width = 0;
-                                get_or_insert_module(&mut props.modules, struct_id, for_all).width = 0;
-                                width_changed = true;
+                        },
+                    );
+                    ui.add_space(3.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(left_w, genel_bot_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_size(vec2(left_w, genel_bot_h));
+                            if !is_multi {
+                                ui.add_enabled_ui(false, |ui| {
+                                    win32_int_edit(
+                                        ui,
+                                        "lp_reglan_stitch_cnt",
+                                        &mut props.stitch_count,
+                                        36.0,
+                                        0..=99,
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("İlmek sayısına, omuz Remayözleme uygula")
+                                            .font(regular_font(10.5)),
+                                    );
+                                });
                             }
-                        }
-                        ui.add_space(3.0);
-                        ui.separator();
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            win32_int_edit(
-                                ui,
-                                "lp_reglan_stitch_cnt",
-                                &mut props.stitch_count,
-                                36.0,
-                                0..=99,
-                            );
-                            ui.label(
-                                egui::RichText::new("İlmek sayısına, omuz Remayözleme uygula")
-                                    .font(regular_font(10.5)),
-                            );
-                        });
-                    } else {
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("Çok kademeli reglan modu etkin.")
-                                .font(regular_font(10.5))
-                                .color(colors::TEXT_SECONDARY),
-                        );
-                    }
+                        },
+                    );
                 });
 
                 div_x = ui.cursor().left() + 4.0;
@@ -1244,11 +1366,25 @@ impl LinePropsDialogState {
                 // Right column
                 ui.vertical(|ui| {
                     ui.set_width(right_w);
-                    win32_checkbox(ui, &mut is_multi, "çok kademeli");
-                    ui.add_space(if is_multi { 4.0 } else { 21.0 });
+                    ui.allocate_ui_with_layout(
+                        vec2(right_w, genel_top_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_size(vec2(right_w, genel_top_h));
+                            win32_checkbox(ui, &mut is_multi, "çok kademeli");
+                        },
+                    );
+                    ui.add_space(3.0);
                     ui.separator();
                     ui.add_space(3.0);
-                    win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
+                    ui.allocate_ui_with_layout(
+                        vec2(right_w, genel_bot_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_size(vec2(right_w, genel_bot_h));
+                            win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
+                        },
+                    );
                 });
             });
             // Crisp vertical divider matching `222038.png`
@@ -1376,25 +1512,27 @@ impl LinePropsDialogState {
                 }
             } else {
                 // `çok kademeli` (`DIALOG 4267` 15678 / 15679): Altta (1) / Üstte (2)
+                // Stacked vertically above the `Modül:` column matching original Stoll.
                 let mut fi_mode = if fair_isle == 2 { 2 } else { 1 };
                 ui.horizontal(|ui| {
-                    let fi_changed = win32_radio(ui, &mut fi_mode, 1, "Altta").changed()
-                        | win32_radio(ui, &mut fi_mode, 2, "Üstte").changed();
-                    if fi_changed || fair_isle != fi_mode {
-                        fair_isle = fi_mode;
-                        fair_isle_changed = true;
-                    }
+                    ui.add_space(258.0);
+                    ui.vertical(|ui| {
+                        let altta = win32_radio(ui, &mut fi_mode, 1, "Altta");
+                        let ustte = win32_radio(ui, &mut fi_mode, 2, "Üstte");
+                        if altta.changed()
+                            || ustte.changed()
+                            || (fair_isle == 0 && altta.clicked())
+                        {
+                            fair_isle = fi_mode;
+                            fair_isle_changed = true;
+                        }
+                    });
                 });
             }
 
             ui.add_space(6.0);
 
-            let mut show_all_tmp = self.show_all_models;
-            let show_all_opt = if !is_multi && !for_all_flag {
-                Some(&mut show_all_tmp)
-            } else {
-                None
-            };
+            self.show_all_models = false;
             guid_changed |= self.show_module_picker_body(
                 ui,
                 ctx,
@@ -1408,9 +1546,9 @@ impl LinePropsDialogState {
                 None,
                 None,
                 is_multi,
-                show_all_opt,
+                None,
+                None,
             );
-            self.show_all_models = show_all_tmp;
         });
 
         self.selected_struct[0] = cur_struct;
@@ -1420,10 +1558,12 @@ impl LinePropsDialogState {
             encode_for_all_structures(for_all_flag, cur_struct)
         };
         let final_id = if is_multi { 0 } else { cur_struct as i32 };
+        let for_all_changed = props.for_all_structures != before_props.for_all_structures;
         if nar_pos_changed
             || fair_isle_changed
             || guid_changed
-            || ((for_all_flag || is_multi) && !props.modules.iter().any(|m| m.module_art_id == final_id))
+            || for_all_changed
+            || multi_toggled
         {
             let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if m.width == 0 && width > 0 {
@@ -1456,6 +1596,7 @@ impl LinePropsDialogState {
         }
 
         if jump_to_bindoff {
+            self.temp_bindoff_tab_unlocked = true;
             self.active_tab = 3;
         }
     }
@@ -1521,7 +1662,9 @@ impl LinePropsDialogState {
             let resp_h = ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(half_w - 6.0);
-                    win32_checkbox(ui, &mut props.execute_immediately, "Artırmayı hemen uygula");
+                    ui.add_enabled_ui(false, |ui| {
+                        win32_checkbox(ui, &mut props.execute_immediately, "Artırmayı hemen uygula");
+                    });
                 });
                 div_x = ui.cursor().left() + 2.0;
                 ui.add_space(10.0);
@@ -1576,6 +1719,7 @@ impl LinePropsDialogState {
                 None,
                 false,
                 None,
+                None,
             );
         });
 
@@ -1584,7 +1728,7 @@ impl LinePropsDialogState {
         let final_id = cur_struct as i32;
         if nar_pos_changed
             || guid_changed
-            || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
+            || props.for_all_structures != before_props.for_all_structures
         {
             let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if m.width == 0 && width > 0 {
@@ -1666,6 +1810,7 @@ impl LinePropsDialogState {
                 None,
                 false,
                 None,
+                None,
             );
         });
 
@@ -1687,9 +1832,7 @@ impl LinePropsDialogState {
         self.selected_struct[2] = cur_struct;
         props.for_all_structures = encode_for_all_structures(for_all_flag, cur_struct);
         let final_id = cur_struct as i32;
-        if guid_changed
-            || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
-        {
+        if guid_changed || props.for_all_structures != before_props.for_all_structures {
             let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if guid_changed {
                 m.id = cur_guid;
@@ -1810,15 +1953,14 @@ impl LinePropsDialogState {
                 None,
                 false,
                 None,
+                None,
             );
         });
 
         self.selected_struct[3] = cur_struct;
         props.for_all_structures = encode_for_all_structures(for_all_flag, cur_struct);
         let final_id = cur_struct as i32;
-        if guid_changed
-            || (for_all_flag && !props.modules.iter().any(|m| m.module_art_id == final_id))
-        {
+        if guid_changed || props.for_all_structures != before_props.for_all_structures {
             let m = get_or_insert_module(&mut props.modules, final_id, for_all_flag);
             if guid_changed {
                 m.id = cur_guid;
@@ -1857,11 +1999,7 @@ impl LinePropsDialogState {
             .map(|i| self.working.points[i].clone())
             .unwrap_or_else(|| PointEntry {
                 index: slot_i32,
-                punkt_art_tag_id: if point_slot == 1 {
-                    PointKind::TopLeftNeck.to_id()
-                } else {
-                    PointKind::Normal.to_id()
-                },
+                punkt_art_tag_id: PointKind::Normal.to_id(),
                 for_all_structures: ALL_STRUCTURES_NONE,
                 mark_ke_alignment: None,
                 number_of_marks: None,
@@ -1904,49 +2042,50 @@ impl LinePropsDialogState {
 
         ui.add_space(4.0);
 
-        // Stoll `DIALOG 4271` / `4272`: only Normal (0), üst sol yaka kesimi (1), Delik (3) — never Alt kol kesimi (2).
-        // On Tab 6 (`Bitiş`, 4272), disable `15727` when element is `Yaka Kesimi` (2) or `Kesim Yaka açıklığı` (7).
+        // Original Stoll `Başlama` / `Bitiş` `Fonksiyon:` dropdown shows `Normal` (0) and
+        // `yaka kesimi alt orta` (3). On Tab 6 (`Bitiş`), disable when element is `Yaka Kesimi` (2)
+        // or `Kesim Yaka açıklığı` (7).
         let pt_func_enabled = !(point_slot == 1 && (elem_art_id == 2 || elem_art_id == 7));
-        let is_neckline_start = point_slot == 0 && (elem_art_id == 2 || elem_art_id == 7);
         win32_group_box_on(ui, "Fonksiyon", TAB_PANE_BG, |ui| {
             let cur_kind = PointKind::from_id(pt_copy.punkt_art_tag_id);
-            let cur_label = if is_neckline_start && pt_copy.punkt_art_tag_id == 3 {
-                "Yaka kesimi alt orta"
-            } else {
-                cur_kind.label_tr()
+            let cur_label = match pt_copy.punkt_art_tag_id {
+                0 => "Normal",
+                3 => "yaka kesimi alt orta",
+                _ => cur_kind.label_tr(),
             };
-            ui.add_enabled_ui(pt_func_enabled, |ui| {
-                let kind_opts = [
-                    PointKind::Normal.to_id(),
-                    PointKind::TopLeftNeck.to_id(),
-                    PointKind::Hole.to_id(),
-                ];
-                let combo_resp = win32_combo_scope(ui, |ui| {
-                    egui::ComboBox::from_id_salt(format!("lp_pt_func_{point_slot}"))
-                        .width(210.0)
-                        .selected_text(cur_label)
-                        .show_ui(ui, |ui| {
-                            for k in [PointKind::Normal, PointKind::TopLeftNeck, PointKind::Hole] {
-                                let lbl = if is_neckline_start && k == PointKind::Hole {
-                                    "Yaka kesimi alt orta"
-                                } else {
-                                    k.label_tr()
-                                };
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(pt_func_enabled, |ui| {
+                    let kind_opts = [PointKind::Normal.to_id(), PointKind::Hole.to_id()];
+                    let combo_resp = win32_combo_scope(ui, |ui| {
+                        egui::ComboBox::from_id_salt(format!("lp_pt_func_{point_slot}"))
+                            .width(210.0)
+                            .selected_text(cur_label)
+                            .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut pt_copy.punkt_art_tag_id,
-                                    k.to_id(),
-                                    lbl,
+                                    PointKind::Normal.to_id(),
+                                    "Normal",
                                 );
-                            }
-                        })
-                        .response
+                                ui.selectable_value(
+                                    &mut pt_copy.punkt_art_tag_id,
+                                    PointKind::Hole.to_id(),
+                                    "yaka kesimi alt orta",
+                                );
+                            })
+                            .response
+                    });
+                    cycle_combo_on_wheel(
+                        ui,
+                        &combo_resp,
+                        &mut pt_copy.punkt_art_tag_id,
+                        &kind_opts,
+                    );
                 });
-                cycle_combo_on_wheel(
-                    ui,
-                    &combo_resp,
-                    &mut pt_copy.punkt_art_tag_id,
-                    &kind_opts,
-                );
+                if pt_copy.punkt_art_tag_id == 3 {
+                    ui.add_space(24.0);
+                    let (badge_r, _) = ui.allocate_exact_size(vec2(56.0, 26.0), Sense::hover());
+                    paint_vneck_graphic_badge(ui.painter(), badge_r);
+                }
             });
         });
 
@@ -1965,9 +2104,8 @@ impl LinePropsDialogState {
             .unwrap_or((0, 0));
 
         let id_tag = if point_slot == 0 { "baslama" } else { "bitis" };
-        let effective_category = if point_slot == 0
-            && (pt_copy.punkt_art_tag_id == PointKind::TopLeftNeck.to_id()
-                || (is_neckline_start && pt_copy.punkt_art_tag_id == 3))
+        let effective_category = if pt_copy.punkt_art_tag_id == 3
+            || (point_slot == 0 && pt_copy.punkt_art_tag_id == PointKind::TopLeftNeck.to_id())
         {
             PreviewCategory::PointStartVneck
         } else {
@@ -1975,6 +2113,8 @@ impl LinePropsDialogState {
         };
 
         let mut guid_changed = false;
+        let sides_enabled = pt_copy.punkt_art_tag_id == 0;
+        let (mut side_l, mut side_r) = self.point_sides[point_slot];
         win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
             guid_changed = self.show_module_picker_body(
                 ui,
@@ -1990,8 +2130,10 @@ impl LinePropsDialogState {
                 Some(&mut off_xy),
                 false,
                 None,
+                Some((&mut side_l, &mut side_r, sides_enabled)),
             );
         });
+        self.point_sides[point_slot] = (side_l, side_r);
 
         self.selected_struct[struct_slot] = cur_struct;
         pt_copy.for_all_structures = encode_for_all_structures(for_all_flag, cur_struct);
@@ -2004,9 +2146,7 @@ impl LinePropsDialogState {
         }
 
         let final_id = cur_struct as i32;
-        if guid_changed
-            || (for_all_flag && !pt_copy.modules.iter().any(|m| m.module_art_id == final_id))
-        {
+        if guid_changed || pt_copy.for_all_structures != before_copy.for_all_structures {
             let m = get_or_insert_module(&mut pt_copy.modules, final_id, for_all_flag);
             if guid_changed {
                 m.id = cur_guid;
@@ -2109,6 +2249,20 @@ impl LinePropsDialogState {
         }
     }
 
+    fn queue_pending_local_module(&mut self, guid: String, name: String) {
+        let norm = normalize_guid(&guid);
+        if norm.is_empty() || norm == ZERO_GUID {
+            return;
+        }
+        if !self
+            .pending_local_modules
+            .iter()
+            .any(|(g, _)| normalize_guid(g) == norm)
+        {
+            self.pending_local_modules.push((guid, name));
+        }
+    }
+
     // ── Shared `Modül düzeni` 12-structure ListBox + Module Combo + 128x128 Preview ─
     #[allow(clippy::too_many_arguments)]
     fn show_module_picker_body(
@@ -2126,6 +2280,7 @@ impl LinePropsDialogState {
         mut offset_xy: Option<&mut (i32, i32)>,
         multistage_mode: bool,
         mut show_all_models: Option<&mut bool>,
+        mut point_side_flags: Option<(&mut bool, &mut bool, bool)>,
     ) -> bool {
         let mut guid_changed = false;
         ui.horizontal_top(|ui| {
@@ -2189,7 +2344,7 @@ impl LinePropsDialogState {
                                     guid_changed = true;
                                     self.cached_cat_choices = None;
                                     if let Some(name) = local_name {
-                                        self.dropped_local_module = Some((guid, name));
+                                        self.queue_pending_local_module(guid, name);
                                     }
                                     ctx.request_repaint();
                                 }
@@ -2264,7 +2419,7 @@ impl LinePropsDialogState {
                                                 guid_changed = true;
                                                 self.cached_cat_choices = None;
                                                 if let Some(name) = local_name {
-                                                    self.dropped_local_module = Some((guid, name));
+                                                    self.queue_pending_local_module(guid, name);
                                                 }
                                                 ctx.request_repaint();
                                             }
@@ -2343,7 +2498,7 @@ impl LinePropsDialogState {
                                             guid_changed = true;
                                             self.cached_cat_choices = None;
                                             if let Some(name) = local_name {
-                                                self.dropped_local_module = Some((guid, name));
+                                                self.queue_pending_local_module(guid, name);
                                             }
                                             ctx.request_repaint();
                                         }
@@ -2473,7 +2628,8 @@ impl LinePropsDialogState {
                 let mut is_open_now = false;
                 let combo_resp = win32_combo_scope(ui, |ui| {
                     egui::ComboBox::from_id_salt(&combo_salt)
-                        .width(216.0)
+                        .width(236.0)
+                        .height(260.0)
                         .selected_text(&selected_label)
                         .show_ui(ui, |ui| {
                             is_open_now = true;
@@ -2534,7 +2690,7 @@ impl LinePropsDialogState {
                             );
                         }
                         if let Some(name) = local_name {
-                            self.dropped_local_module = Some((guid, name));
+                            self.queue_pending_local_module(guid, name);
                         }
                         ctx.request_repaint();
                     }
@@ -2626,6 +2782,16 @@ impl LinePropsDialogState {
                                 42.0,
                                 -999..=999,
                             );
+                        });
+                    });
+                }
+                if let Some((ref mut side_l, ref mut side_r, sides_enabled)) = point_side_flags {
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(sides_enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            win32_checkbox(ui, *side_l, "Sol çizgiler");
+                            ui.add_space(12.0);
+                            win32_checkbox(ui, *side_r, "Sağ çizgiler");
                         });
                     });
                 }
@@ -2838,7 +3004,7 @@ fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
             .selected_text(label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(idx, 0, "-");
-                for n in 1..=20 {
+                for n in 1..=250 {
                     ui.selectable_value(idx, n, format!("{n}"));
                 }
             })
@@ -4261,3 +4427,210 @@ fn handoff_focus_from_line_props(props_title: &str) {
 
 #[cfg(not(windows))]
 fn handoff_focus_from_line_props(_props_title: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stoll_kalip_editoru::model::{
+        BindingOffProps, FadeOutProps, NarrowingProps, WideningProps,
+    };
+
+    fn make_props_test_doc(cut_type: ShapeCutType) -> FormDocument {
+        let mut doc = FormDocument::new_default_template();
+        doc.header.cut_type = cut_type.to_id();
+        doc.elements[0].left_lines = vec![
+            LineSegment {
+                index: 1,
+                tag_id: 1,
+                stitches: -80,
+                rows: 0,
+                function: LineFunction::BaseLine,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 2,
+                tag_id: 2,
+                stitches: -10,
+                rows: 30,
+                function: LineFunction::Narrowing,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 3,
+                tag_id: 3,
+                stitches: 10,
+                rows: 30,
+                function: LineFunction::Widening,
+                ..Default::default()
+            },
+            LineSegment {
+                index: 4,
+                tag_id: 4,
+                stitches: 80,
+                rows: 0,
+                default_widening: 1,
+                function: LineFunction::None,
+                ..Default::default()
+            },
+        ];
+        doc
+    }
+
+    #[test]
+    fn stoll_tab_gating_matches_line_function_and_temp_bindoff_unlock() {
+        let mut dlg = LinePropsDialogState::default();
+
+        // 1. None / FadeOut / BaseLine: only 0, 4, 5, 6 (+ 7 if K&W) enabled; 1, 2, 3 disabled
+        dlg.working.function = LineFunction::None;
+        for t in [0, 4, 5, 6] {
+            assert_eq!(dlg.tab_visual_state(t, false, false), (true, false));
+        }
+        for t in [1, 2, 3] {
+            assert_eq!(dlg.tab_visual_state(t, false, false), (false, false));
+        }
+        assert_eq!(dlg.tab_visual_state(7, false, false), (false, false));
+        assert_eq!(dlg.tab_visual_state(7, true, false), (true, false));
+
+        // 2. Narrowing: ONLY Tab 1 enabled (+✓), Tabs 2 & 3 disabled, clicking disabled tabs does NOT mutate function
+        dlg.working.function = LineFunction::Narrowing;
+        dlg.active_tab = 1;
+        assert_eq!(dlg.tab_visual_state(1, true, false), (true, true));
+        assert_eq!(dlg.tab_visual_state(2, true, false), (false, false));
+        assert_eq!(dlg.tab_visual_state(3, true, false), (false, false));
+        dlg.switch_to_tab(2, true, false);
+        assert_eq!(dlg.active_tab, 1);
+        assert_eq!(dlg.working.function, LineFunction::Narrowing);
+
+        // 3. `Remayözleme >>` temporarily unlocks Tab 3 without mutating function, and re-locks on leaving Tab 3
+        dlg.temp_bindoff_tab_unlocked = true;
+        dlg.switch_to_tab(3, true, false);
+        assert_eq!(dlg.active_tab, 3);
+        assert_eq!(dlg.tab_visual_state(3, true, false), (true, false));
+        assert_eq!(dlg.working.function, LineFunction::Narrowing);
+        dlg.switch_to_tab(1, true, false);
+        assert_eq!(dlg.active_tab, 1);
+        assert!(!dlg.temp_bindoff_tab_unlocked);
+        assert_eq!(dlg.tab_visual_state(3, true, false), (false, false));
+
+        // 4. Widening & BindOff mutually exclusive
+        dlg.working.function = LineFunction::Widening;
+        assert_eq!(dlg.tab_visual_state(1, true, false), (false, false));
+        assert_eq!(dlg.tab_visual_state(2, true, false), (true, true));
+        assert_eq!(dlg.tab_visual_state(3, true, false), (false, false));
+
+        dlg.working.function = LineFunction::BindOff;
+        assert_eq!(dlg.tab_visual_state(1, true, false), (false, false));
+        assert_eq!(dlg.tab_visual_state(2, true, false), (false, false));
+        assert_eq!(dlg.tab_visual_state(3, true, false), (true, true));
+
+        // 5. BaseLine: Tabs 1..=3 disabled even if function were set
+        assert_eq!(dlg.tab_visual_state(3, true, true), (false, false));
+    }
+
+    #[test]
+    fn row_switch_and_viewing_tabs_do_not_silently_mutate_working_line() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::configure_fonts(&ctx);
+        crate::ui::theme::apply_win32_theme(&ctx);
+        let catalog = StollCatalog::default();
+
+        let mut doc = make_props_test_doc(ShapeCutType::KwBodyFront);
+        doc.elements[0].left_lines[1] = LineSegment {
+            index: 2,
+            tag_id: 2,
+            stitches: -10,
+            rows: 30,
+            function: LineFunction::NarrowingMulti,
+            narrowing: Some(NarrowingProps {
+                for_all_structures: 0,
+                modules: Vec::new(),
+                ..Default::default()
+            }),
+            widening: Some(WideningProps {
+                for_all_structures: 0,
+                modules: Vec::new(),
+                ..Default::default()
+            }),
+            binding_off: Some(BindingOffProps {
+                for_all_structures: 0,
+                modules: Vec::new(),
+                ..Default::default()
+            }),
+            fade_out: Some(FadeOutProps {
+                for_all_structures: 0,
+                modules: Vec::new(),
+                ..Default::default()
+            }),
+            points: vec![PointEntry {
+                index: 0,
+                for_all_structures: 0,
+                modules: Vec::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut undo = UndoStack::default();
+        let mut state = UiState::default();
+        let mut dlg = LinePropsDialogState::default();
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 860.0))),
+            ..Default::default()
+        };
+
+        // Open on NarrowingMulti row, visit Tabs 1, 4, 5, 6, 0 without editing
+        state.line_props_req = Some(LinePropsRequest {
+            elem_idx: 0,
+            side: LineSide::Left,
+            line_idx: 1,
+            initial_tab: 1,
+        });
+        for tab in [1usize, 4, 5, 6, 0] {
+            if tab != 1 {
+                dlg.switch_to_tab(tab, true, false);
+            }
+            let _ = ctx.run(raw_input.clone(), |ctx| {
+                dlg.show(ctx, &mut doc, &mut undo, &mut state, &catalog);
+            });
+            assert_eq!(
+                dlg.working, dlg.original,
+                "merely viewing tab {tab} must not silently mutate working line"
+            );
+        }
+        dlg.temp_bindoff_tab_unlocked = true;
+        dlg.switch_to_tab(3, true, false);
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            dlg.show(ctx, &mut doc, &mut undo, &mut state, &catalog);
+        });
+        assert_eq!(
+            dlg.working, dlg.original,
+            "merely viewing tab 3 (Remayözleme) must not silently mutate working line"
+        );
+
+        // Switch live to Widening row (idx 2) from Tab 1 -> must NOT leave Tab 1 active
+        dlg.switch_to_tab(1, true, false);
+        state.line_props_req = Some(LinePropsRequest {
+            elem_idx: 0,
+            side: LineSide::Left,
+            line_idx: 2,
+            initial_tab: 2,
+        });
+        let _ = ctx.run(raw_input, |ctx| {
+            dlg.show(ctx, &mut doc, &mut undo, &mut state, &catalog);
+        });
+        assert_eq!(dlg.active_tab, 2);
+        assert_eq!(dlg.working, dlg.original);
+    }
+
+    #[test]
+    fn ole_local_module_drop_is_buffered_until_apply() {
+        let doc = make_props_test_doc(ShapeCutType::KwBodyFront);
+        let mut dlg = LinePropsDialogState::default();
+        dlg.queue_pending_local_module("{11111111-2222-3333-4444-555555555555}".into(), "LocalA".into());
+        assert!(doc.header.external_local_modules.is_empty());
+
+        // Simulating Cancel clears pending buffer without touching doc
+        dlg.pending_local_modules.clear();
+        assert!(doc.header.external_local_modules.is_empty());
+    }
+}

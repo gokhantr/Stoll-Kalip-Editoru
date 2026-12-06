@@ -291,6 +291,10 @@ impl LineSegment {
     }
 }
 
+fn default_row_multiple() -> i32 {
+    1
+}
+
 /// Persisted Curve Editor formula/axis/parity metadata stored in the separate
 /// `/StollKalipEditorMeta` OLE2 stream (outside `Form`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,6 +305,8 @@ pub struct CurveEditorMeta {
     pub step_x_mag: i32,
     pub step_y_mag: i32,
     pub even_courses: bool,
+    #[serde(default = "default_row_multiple")]
+    pub row_multiple: i32,
     pub single_system: bool,
     pub min_step_height: i32,
     #[serde(default)]
@@ -628,19 +634,27 @@ impl FormDocument {
     pub fn ensure_monotonic_line_tag_ids(&mut self) -> bool {
         let mut seen = std::collections::HashSet::new();
         let mut valid = true;
+        let mut max_tag = 0i32;
+        let mut prev = 0i32;
         'outer: for el in &self.elements {
             for lines in [&el.left_lines, &el.right_lines] {
-                let mut prev = 0;
                 for l in lines {
                     if l.tag_id <= prev || !seen.insert(l.tag_id) {
                         valid = false;
                         break 'outer;
                     }
                     prev = l.tag_id;
+                    if l.tag_id > max_tag {
+                        max_tag = l.tag_id;
+                    }
                 }
             }
         }
         if valid {
+            let cur_last = self.header.last_line_tag_id.unwrap_or(0);
+            if max_tag > cur_last || self.header.last_line_tag_id.is_some() {
+                self.header.last_line_tag_id = Some(cur_last.max(max_tag));
+            }
             return false;
         }
         let mut next_id = 1i32;

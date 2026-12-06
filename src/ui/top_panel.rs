@@ -11,8 +11,8 @@ use crate::ui::theme::{
     win32_numeric_text_edit, win32_radio,
 };
 use crate::ui::{
-    shape_cut_type_label_tr, show_modal_backdrop, show_studio_modal_window, AppAction, SignMode,
-    UiState, SHAPE_CUT_TYPES,
+    shape_cut_type_label_tr, show_modal_backdrop, show_studio_modal_window, AppAction, UiState,
+    SHAPE_CUT_TYPES,
 };
 
 /// Compact `Boy (May)` (LEFT) and `En (İğne)` (RIGHT) summary strip at the top of the Right Pane.
@@ -34,11 +34,17 @@ pub fn show_summary_strip(
     } else {
         state.active_table_side
     };
-    let x_sign = if matches!((state.sign_mode, side), (SignMode::Knitting, LineSide::Left)) {
-        -1
-    } else {
-        1
-    };
+    let x_sign = doc
+        .elements
+        .get(state.selected_elem)
+        .map(|el| crate::ui::grid_table::knitting_x_sign_for_element(state.sign_mode, side, el))
+        .unwrap_or_else(|| {
+            crate::ui::grid_table::knitting_x_sign(
+                state.sign_mode,
+                side,
+                stoll_kalip_editoru::model::ElementType::BasicShape,
+            )
+        });
 
     enum SummaryData {
         Empty,
@@ -222,6 +228,15 @@ pub fn show_summary_strip(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let inner_w = ui.available_width();
+            let show_cm = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
+            let fmt_signed = |s: &str| -> String {
+                let t = s.trim();
+                if t.starts_with('-') || t.starts_with('+') || t == "0" || t == "0.0" {
+                    t.to_string()
+                } else {
+                    format!("+{t}")
+                }
+            };
             let single_row = inner_w >= 760.0;
             let show_left_metrics = |ui: &mut Ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0 * scale, 4.0);
@@ -237,20 +252,20 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::VerticalArrow,
-                            "Boy (May)",
-                            "0 → 0",
-                            "Δ 0 may",
-                            "0.0 → 0.0 cm (Δ 0.0)",
+                            "Boy:",
+                            "0 → 0 may",
+                            "(0 may)",
+                            if show_cm { "0.0 → 0.0 cm (0.0 cm)" } else { "" },
                             scale,
                         );
                         summary_divider(ui, scale);
                         summary_metric_group(
                             ui,
                             IconKind::HorizontalArrow,
-                            "En (İğne)",
-                            "0 → 0",
-                            "Δ 0 iğne",
-                            "0.0 → 0.0 cm (Δ 0.0)",
+                            "En:",
+                            "0 → 0 iğne",
+                            "(0 iğne)",
+                            if show_cm { "0.0 → 0.0 cm (0.0 cm)" } else { "" },
                             scale,
                         );
                     }
@@ -283,25 +298,35 @@ pub fn show_summary_strip(
                             );
                         });
                         summary_divider(ui, scale);
-                        // Boy (May) on the LEFT
+                        let boy_cm_sub = if show_cm {
+                            format!("{sy_cm} → {ey_cm} cm ({} cm)", fmt_signed(dy_cm))
+                        } else {
+                            String::new()
+                        };
+                        let en_cm_sub = if show_cm {
+                            format!("{sx_cm} → {ex_cm} cm ({} cm)", fmt_signed(dx_cm))
+                        } else {
+                            String::new()
+                        };
+                        // Boy (May & cm) on the LEFT
                         summary_metric_group(
                             ui,
                             IconKind::VerticalArrow,
-                            "Boy (May)",
-                            &format!("{sy_s} → {ey_s}"),
-                            &format!("Δ {dy_s} may"),
-                            &format!("{sy_cm} → {ey_cm} cm (Δ {dy_cm})"),
+                            "Boy:",
+                            &format!("{sy_s} → {ey_s} may"),
+                            &format!("({} may)", fmt_signed(dy_s)),
+                            &boy_cm_sub,
                             scale,
                         );
                         summary_divider(ui, scale);
-                        // En (İğne) on the RIGHT
+                        // En (İğne & cm) on the RIGHT
                         summary_metric_group(
                             ui,
                             IconKind::HorizontalArrow,
-                            "En (İğne)",
-                            &format!("{sx_s} → {ex_s}"),
-                            &format!("Δ {dx_s} iğne"),
-                            &format!("{sx_cm} → {ex_cm} cm (Δ {dx_cm})"),
+                            "En:",
+                            &format!("{sx_s} → {ex_s} iğne"),
+                            &format!("({} iğne)", fmt_signed(dx_s)),
+                            &en_cm_sub,
                             scale,
                         );
                     }
@@ -326,25 +351,35 @@ pub fn show_summary_strip(
                             );
                         });
                         summary_divider(ui, scale);
-                        // Boy (May) on the LEFT
+                        let boy_multi_cm = if show_cm {
+                            format!("{} cm", fmt_signed(dy_cm))
+                        } else {
+                            String::new()
+                        };
+                        let en_multi_cm = if show_cm {
+                            format!("{} cm", fmt_signed(dx_cm))
+                        } else {
+                            String::new()
+                        };
+                        // Boy (May & cm) on the LEFT
                         summary_metric_group(
                             ui,
                             IconKind::VerticalArrow,
-                            "Boy (May)",
+                            "Boy:",
                             "Toplam:",
-                            &format!("Δ {dy_s} may"),
-                            &format!("Δ {dy_cm} cm"),
+                            &format!("{} may", fmt_signed(dy_s)),
+                            &boy_multi_cm,
                             scale,
                         );
                         summary_divider(ui, scale);
-                        // En (İğne) on the RIGHT
+                        // En (İğne & cm) on the RIGHT
                         summary_metric_group(
                             ui,
                             IconKind::HorizontalArrow,
-                            "En (İğne)",
+                            "En:",
                             "Toplam:",
-                            &format!("Δ {dx_s} iğne"),
-                            &format!("Δ {dx_cm} cm"),
+                            &format!("{} iğne", fmt_signed(dx_s)),
+                            &en_multi_cm,
                             scale,
                         );
                     }
@@ -634,7 +669,11 @@ pub fn show_settings_popover(
                                         });
                                     });
                                     ui.vertical(|ui| {
-                                        ui.label(egui::RichText::new("Görüntü formatı:").font(regular_font(10.5)));
+                                        ui.label(
+                                            egui::RichText::new("Görüntü formatı (.shv için):")
+                                                .font(regular_font(10.5)),
+                                        )
+                                        .on_hover_text("Yalnızca vektörel .shv kalıplarında ekrandaki uzunluk gösterim birimini belirler.");
                                         let mut next_unit = doc.header.display_unit;
                                         let combo_resp = win32_combo_scope(ui, |ui| {
                                             egui::ComboBox::from_id_salt("settings_goruntu_formati")
@@ -760,8 +799,8 @@ pub fn show_settings_popover(
                                     true,
                                 ) {
                                     if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                                        if v.is_finite() && v > 0.0 {
-                                            let clamped = v.clamp(0.1, 50.0);
+                                        if v.is_finite() && v >= 0.0 {
+                                            let clamped = v.clamp(0.0, 50.0);
                                             if (clamped - state.user_settings.default_density_x_per_cm).abs() > 1e-6 {
                                                 state.user_settings.default_density_x_per_cm = clamped;
                                                 actions.push(AppAction::SaveUserSettings);
@@ -778,8 +817,8 @@ pub fn show_settings_popover(
                                     true,
                                 ) {
                                     if let Ok(v) = txt.trim().replace(',', ".").parse::<f64>() {
-                                        if v.is_finite() && v > 0.0 {
-                                            let clamped = v.clamp(0.1, 50.0);
+                                        if v.is_finite() && v >= 0.0 {
+                                            let clamped = v.clamp(0.0, 50.0);
                                             if (clamped - state.user_settings.default_density_y_per_cm).abs() > 1e-6 {
                                                 state.user_settings.default_density_y_per_cm = clamped;
                                                 actions.push(AppAction::SaveUserSettings);

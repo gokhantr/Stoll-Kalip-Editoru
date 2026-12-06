@@ -36,7 +36,7 @@ fn file_fnv1a(path: &Path) -> Option<(u64, u64)> {
     Some((bytes.len() as u64, h))
 }
 
-fn binary_contains_our_marker(path: &Path) -> bool {
+pub fn binary_contains_our_marker(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
@@ -204,29 +204,193 @@ pub fn execute_m1_restore_direct(bin_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Handle `--m1-install <bin_dir> <source_exe>` or `--m1-restore <bin_dir>` when spawned
-/// elevated via UAC. Returns `Some(exit_code)` if handled, `None` for normal GUI startup.
+/// Strictly update `vecformeditor.exe` inside `bin_dir` ONLY if our editor is ALREADY
+/// installed there (`vecformeditor_orj.exe` exists or `vecformeditor.exe` carries our marker).
+/// NEVER touches an original Stoll `vecformeditor.exe`.
+pub fn execute_m1_update_only_if_ours(bin_dir: &Path, source_exe: &Path) -> Result<(), String> {
+    let target_exe = bin_dir.join("vecformeditor.exe");
+    let backup_exe = bin_dir.join("vecformeditor_orj.exe");
+    let tmp_old = bin_dir.join("vecformeditor_old_tmp.exe");
+    let _ = std::fs::remove_file(&tmp_old);
+    if !source_exe.is_file() {
+        return Err(format!("Kaynak dosya bulunamadı: {}", source_exe.display()));
+    }
+    if target_exe == source_exe {
+        return Ok(());
+    }
+    let is_ours = backup_exe.is_file() || binary_contains_our_marker(&target_exe);
+    if !is_ours {
+        return Err("Orijinal Stoll editörüne güncelleme sırasında dokunulmaz.".to_string());
+    }
+    if std::fs::copy(source_exe, &target_exe).is_err() {
+        let renamed = std::fs::rename(&target_exe, &tmp_old).is_ok();
+        if let Err(e) = std::fs::copy(source_exe, &target_exe) {
+            if renamed {
+                let _ = std::fs::rename(&tmp_old, &target_exe);
+            }
+            return Err(format!("Kopyalama başarısız ({}): {e}", target_exe.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    use core::ffi::c_void;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+    if pid == 0 {
+        return;
+    }
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            let _ = WaitForSingleObject(h, timeout_ms);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_pid_exit(_pid: u32, _timeout_ms: u32) {}
+
+/// Helper executed from the downloaded temporary `.exe` (elevated via UAC when the target
+/// lives in a protected folder like `Program Files\...\M1plus\...\bin\vecformeditor.exe`).
+/// Waits for `old_pid` to close, verifies `target_exe` is our editor, replaces it, and relaunches.
+pub fn execute_self_update_replace(
+    target_exe: &Path,
+    old_pid: u32,
+    reopen_file: Option<&Path>,
+) -> Result<(), String> {
+    wait_for_pid_exit(old_pid, 10_000);
+    let self_exe =
+        std::env::current_exe().map_err(|e| format!("Geçici güncelleme yolu alınamadı: {e}"))?;
+
+    // Safety guard: NEVER overwrite an original Stoll binary!
+    let parent_backup = target_exe
+        .parent()
+        .map(|p| p.join("vecformeditor_orj.exe"))
+        .is_some_and(|b| b.is_file());
+    if target_exe.is_file() && !parent_backup && !binary_contains_our_marker(target_exe) {
+        return Err("Hedef dosya Stoll Kalıp Editörü değil; güvenlik nedeniyle iptal edildi.".to_string());
+    }
+
+    let tmp_old = target_exe.with_extension("exe.old");
+    let mut replaced = false;
+    for _ in 0..25 {
+        let _ = std::fs::remove_file(&tmp_old);
+        if std::fs::copy(&self_exe, target_exe).is_ok() {
+            replaced = true;
+            break;
+        }
+        if std::fs::rename(target_exe, &tmp_old).is_ok() {
+            if std::fs::copy(&self_exe, target_exe).is_ok() {
+                replaced = true;
+                break;
+            }
+            let _ = std::fs::rename(&tmp_old, target_exe);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(160));
+    }
+    if !replaced {
+        return Err(format!(
+            "Hedef dosya güncellenemedi (kilitli olabilir): {}",
+            target_exe.display()
+        ));
+    }
+
+    let mut cmd = std::process::Command::new(target_exe);
+    cmd.arg("--cleanup-old").arg(&self_exe);
+    if let Some(f) = reopen_file {
+        if f.is_file() {
+            cmd.arg(f);
+        }
+    }
+    let _ = cmd.spawn();
+    Ok(())
+}
+
+/// Handle `--m1-install`, `--m1-restore`, `--m1-update-ours`, or `--self-update-replace`.
+/// Returns `Some(exit_code)` if handled, `None` for normal GUI startup.
 pub fn try_handle_cli_action() -> Option<i32> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if args.get(1).and_then(|s| s.to_str()) == Some("--m1-install") {
-        let (Some(bin_dir), Some(src_exe)) = (args.get(2), args.get(3)) else {
-            return Some(2);
-        };
-        return Some(match execute_m1_install_direct(Path::new(bin_dir), Path::new(src_exe)) {
-            Ok(()) => 0,
-            Err(_) => 1,
-        });
+    let flag = args.get(1).and_then(|s| s.to_str());
+    match flag {
+        Some("--m1-install") => {
+            let (Some(bin_dir), Some(src_exe)) = (args.get(2), args.get(3)) else {
+                return Some(2);
+            };
+            Some(match execute_m1_install_direct(Path::new(bin_dir), Path::new(src_exe)) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            })
+        }
+        Some("--m1-update-ours") => {
+            let (Some(bin_dir), Some(src_exe)) = (args.get(2), args.get(3)) else {
+                return Some(2);
+            };
+            Some(
+                match execute_m1_update_only_if_ours(Path::new(bin_dir), Path::new(src_exe)) {
+                    Ok(()) => 0,
+                    Err(_) => 1,
+                },
+            )
+        }
+        Some("--m1-restore") => {
+            let Some(bin_dir) = args.get(2) else {
+                return Some(2);
+            };
+            Some(match execute_m1_restore_direct(Path::new(bin_dir)) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            })
+        }
+        Some("--self-update-replace") => {
+            let (Some(target), Some(pid_os)) = (args.get(2), args.get(3)) else {
+                return Some(2);
+            };
+            let old_pid = pid_os.to_str().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            let reopen = args.get(4).map(Path::new);
+            Some(match execute_self_update_replace(Path::new(target), old_pid, reopen) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            })
+        }
+        _ => None,
     }
-    if args.get(1).and_then(|s| s.to_str()) == Some("--m1-restore") {
-        let Some(bin_dir) = args.get(2) else {
-            return Some(2);
-        };
-        return Some(match execute_m1_restore_direct(Path::new(bin_dir)) {
-            Ok(()) => 0,
-            Err(_) => 1,
-        });
+}
+
+/// Filter out internal `--cleanup-old <path>` arguments on normal GUI startup, spawning a
+/// tiny background cleanup for the old `.exe.old` or temporary update binary.
+pub fn extract_gui_initial_paths_and_cleanup() -> Vec<PathBuf> {
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i].to_str() == Some("--cleanup-old") {
+            if let Some(old_path) = raw.get(i + 1) {
+                let p = PathBuf::from(old_path);
+                std::thread::spawn(move || {
+                    for _ in 0..15 {
+                        if !p.exists() || std::fs::remove_file(&p).is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                });
+                i += 2;
+                continue;
+            }
+        }
+        paths.push(PathBuf::from(&raw[i]));
+        i += 1;
     }
-    None
+    paths
 }
 
 #[cfg(windows)]
@@ -346,6 +510,99 @@ pub fn restore_original_m1_editor(bin_dir: &Path) -> Result<String, String> {
             let args = format!("--m1-restore \"{}\"", bin_str.trim_end_matches('\\'));
             run_self_elevated(&args)?;
             Ok("Orijinal Stoll M1plus editörü (vecformeditor.exe) geri yüklendi.".to_string())
+        }
+    }
+}
+
+/// Launch `exe_path` elevated (`runas`) without waiting for it to exit — used when the
+/// running process must exit immediately so the elevated helper can replace its `.exe`.
+#[cfg(windows)]
+pub fn launch_elevated_detached(exe_path: &Path, args_str: &str) -> Result<(), String> {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut c_void,
+        lp_id_list: *mut c_void,
+        lp_class: *const u16,
+        hkey_class: *mut c_void,
+        dw_hot_key: u32,
+        h_icon_or_monitor: *mut c_void,
+        h_process: *mut c_void,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
+    }
+
+    const SW_HIDE: i32 = 0;
+    let to_w = |s: &str| -> Vec<u16> { s.encode_utf16().chain(core::iter::once(0)).collect() };
+    let verb_w = to_w("runas");
+    let file_w = to_w(&exe_path.to_string_lossy());
+    let params_w = to_w(args_str);
+
+    let mut sei = ShellExecuteInfoW {
+        cb_size: core::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0,
+        hwnd: core::ptr::null_mut(),
+        lp_verb: verb_w.as_ptr(),
+        lp_file: file_w.as_ptr(),
+        lp_parameters: params_w.as_ptr(),
+        lp_directory: core::ptr::null(),
+        n_show: SW_HIDE,
+        h_inst_app: core::ptr::null_mut(),
+        lp_id_list: core::ptr::null_mut(),
+        lp_class: core::ptr::null(),
+        hkey_class: core::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: core::ptr::null_mut(),
+        h_process: core::ptr::null_mut(),
+    };
+
+    if unsafe { ShellExecuteExW(&mut sei) } == 0 {
+        return Err("Yönetici izni (UAC) onaylanmadı veya başlatılamadı.".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn launch_elevated_detached(_exe_path: &Path, _args_str: &str) -> Result<(), String> {
+    Err("Yönetici yükseltmesi yalnızca Windows'ta desteklenir.".to_string())
+}
+
+/// Update any M1plus `bin\vecformeditor.exe` copies that ALREADY have our editor installed.
+/// NEVER modifies any installation with `M1EditorStatus::OriginalStoll`.
+pub fn update_existing_m1_copies_if_ours(
+    source_exe: &Path,
+    custom_defaultform: Option<&Path>,
+    skip_target: Option<&Path>,
+) {
+    let installs = discover_m1_installations(custom_defaultform);
+    for inst in installs {
+        if inst.status != M1EditorStatus::OurEditorDifferentVersion {
+            continue;
+        }
+        if skip_target.is_some_and(|s| s == inst.target_exe) {
+            continue;
+        }
+        if execute_m1_update_only_if_ours(&inst.bin_dir, source_exe).is_err() {
+            let bin_str = inst.bin_dir.to_string_lossy();
+            let src_str = source_exe.to_string_lossy();
+            let args = format!(
+                "--m1-update-ours \"{}\" \"{}\"",
+                bin_str.trim_end_matches('\\'),
+                src_str.trim_end_matches('\\')
+            );
+            let _ = run_self_elevated(&args);
         }
     }
 }

@@ -27,12 +27,22 @@ fn sign_match(val: i32, target: i32) -> i32 {
     }
 }
 
+/// Effective density for internal geometry math when the user left density unset (`0.0`).
+#[inline]
+pub fn effective_density(d: f64) -> f64 {
+    if d.abs() < 1e-9 {
+        30.0
+    } else {
+        d
+    }
+}
+
 /// Convert millimeters to stitches using `MaschenDichteX` and `MaschenDichteAuf`.
 pub fn mm_to_stitches(mm: f64, header: &FormHeader) -> i32 {
     if header.density_base_mm.abs() < 1e-9 {
         return 0;
     }
-    stoll_round(mm * header.density_x / header.density_base_mm)
+    stoll_round(mm * effective_density(header.density_x) / header.density_base_mm)
 }
 
 /// Convert millimeters to rows using `MaschenDichteY` and `MaschenDichteAuf`.
@@ -40,23 +50,17 @@ pub fn mm_to_rows(mm: f64, header: &FormHeader) -> i32 {
     if header.density_base_mm.abs() < 1e-9 {
         return 0;
     }
-    stoll_round(mm * header.density_y / header.density_base_mm)
+    stoll_round(mm * effective_density(header.density_y) / header.density_base_mm)
 }
 
 /// Convert stitches to millimeters using `MaschenDichteX` and `MaschenDichteAuf`.
 pub fn stitches_to_mm(stitches: i32, header: &FormHeader) -> f64 {
-    if header.density_x.abs() < 1e-9 {
-        return 0.0;
-    }
-    (stitches as f64) * header.density_base_mm / header.density_x
+    (stitches as f64) * header.density_base_mm / effective_density(header.density_x)
 }
 
 /// Convert rows to millimeters using `MaschenDichteY` and `MaschenDichteAuf`.
 pub fn rows_to_mm(rows: i32, header: &FormHeader) -> f64 {
-    if header.density_y.abs() < 1e-9 {
-        return 0.0;
-    }
-    (rows as f64) * header.density_base_mm / header.density_y
+    (rows as f64) * header.density_base_mm / effective_density(header.density_y)
 }
 
 /// Exact disassembled `M3_FormLinie::CalculateAndSetStufung(in_sx, in_sy)` (`formaccess.dll @ RVA 0x575A0`).
@@ -264,6 +268,7 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                     step_x_mag: m.step_x_mag,
                     step_y_mag: m.step_y_mag,
                     even_courses: m.even_courses,
+                    row_multiple: m.row_multiple.max(if m.even_courses { 2 } else { 1 }),
                     single_system: m.single_system,
                     min_step_height: m.min_step_height,
                 });
@@ -287,7 +292,7 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                 } else {
                     crate::math::curves::CourseParityMode::Any
                 };
-                let generated = crate::math::curves::generate_curve_steps(
+                let (generated, _) = crate::math::curves::generate_curve_steps_with_row_multiple(
                     &crate::math::curves::CurveGenParams {
                         curve_form: det.form,
                         total_dx: line.stitches,
@@ -316,6 +321,7 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                             .map(|m| m.control_points.clone())
                             .unwrap_or_default(),
                     },
+                    det.row_multiple,
                 );
                 let j_depth = line.curve_meta.as_ref().map(|m| m.j_depth).unwrap_or(0);
                 let has_ctrl = line
@@ -325,6 +331,7 @@ pub fn recalc_line_from_stitches_and_rows_for_side(
                     .unwrap_or(false);
                 let is_custom = det.reverse_j
                     || det.even_courses
+                    || det.row_multiple >= 2
                     || det.single_system
                     || det.min_step_height > 0
                     || j_depth != 0
@@ -523,7 +530,12 @@ pub fn recalc_line_from_step_edit_for_element(
 
 /// Recalculate all lines & element offsets across a document when stitch density (`MaschenDichteX/Y/Auf`) changes.
 pub fn recalc_document_for_density_change(doc: &mut FormDocument) {
-    let endline_dists = crate::math::geometry::snapshot_endline_distances(doc);
+    let is_mm = doc.header.input_format == InputFormat::Mm;
+    let endline_dists_mm = if is_mm {
+        crate::math::geometry::snapshot_endline_distances_mm(doc)
+    } else {
+        Vec::new()
+    };
     let hdr = doc.header.clone();
     for el in &mut doc.elements {
         match hdr.input_format {
@@ -550,8 +562,8 @@ pub fn recalc_document_for_density_change(doc: &mut FormDocument) {
             }
         }
     }
-    if hdr.input_format == InputFormat::Mm {
-        crate::math::geometry::sync_all_endline_elements(doc, &endline_dists);
+    if is_mm {
+        crate::math::geometry::sync_all_endline_elements_mm(doc, &endline_dists_mm);
     }
     doc.dirty = true;
 }
@@ -561,8 +573,17 @@ pub fn convert_input_format(doc: &mut FormDocument, target: InputFormat) {
     if doc.header.input_format == target {
         return;
     }
-    let endline_dists = crate::math::geometry::snapshot_endline_distances(doc);
     let old = doc.header.input_format;
+    let endline_dists_mm = if old == InputFormat::Mm {
+        crate::math::geometry::snapshot_endline_distances_mm(doc)
+    } else {
+        Vec::new()
+    };
+    let endline_dists_rows = if old != InputFormat::Mm {
+        crate::math::geometry::snapshot_endline_distances(doc)
+    } else {
+        Vec::new()
+    };
     doc.header.input_format = target;
     let hdr = doc.header.clone();
 
@@ -613,7 +634,25 @@ pub fn convert_input_format(doc: &mut FormDocument, target: InputFormat) {
             }
         }
     }
-    crate::math::geometry::sync_all_endline_elements(doc, &endline_dists);
+    if target == InputFormat::Mm {
+        let dists_mm: Vec<(usize, f64)> = if old == InputFormat::Mm {
+            endline_dists_mm
+        } else {
+            endline_dists_rows
+                .into_iter()
+                .map(|(ei, dr)| (ei, round2(rows_to_mm(dr.round() as i32, &hdr))))
+                .collect()
+        };
+        crate::math::geometry::sync_all_endline_elements_mm(doc, &dists_mm);
+    } else if old == InputFormat::Mm {
+        let dists_rows: Vec<(usize, f64)> = endline_dists_mm
+            .into_iter()
+            .map(|(ei, dm)| (ei, mm_to_rows(dm, &hdr) as f64))
+            .collect();
+        crate::math::geometry::sync_all_endline_elements(doc, &dists_rows);
+    } else {
+        crate::math::geometry::sync_all_endline_elements(doc, &endline_dists_rows);
+    }
     doc.dirty = true;
 }
 
