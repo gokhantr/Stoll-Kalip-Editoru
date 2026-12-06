@@ -40,8 +40,12 @@ pub fn binary_contains_our_marker(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
-    const MARKER: &[u8] = b"stoll_kalip_editoru";
-    bytes.windows(MARKER.len()).any(|w| w == MARKER)
+    const MARKERS: &[&[u8]] = &[
+        b"StollKalipEditorMeta",
+        b"Stoll_Kalip_Editoru",
+        b"stoll_kalip_editoru",
+    ];
+    MARKERS.iter().any(|m| bytes.windows(m.len()).any(|w| w == *m))
 }
 
 fn classify_m1_bin(bin_dir: &Path, current_sig: Option<(u64, u64)>) -> Option<M1Installation> {

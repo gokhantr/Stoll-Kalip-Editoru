@@ -1150,8 +1150,12 @@ pub fn validate_update_exe_bytes(exe: &[u8]) -> Result<(), String> {
     if exe.len() < 500_000 {
         return Err("İndirilen dosya eksik veya bozuk görünüyor (boyut çok küçük).".to_string());
     }
-    const MARKER: &[u8] = b"stoll_kalip_editoru";
-    if !exe.windows(MARKER.len()).any(|w| w == MARKER) {
+    const MARKERS: &[&[u8]] = &[
+        b"StollKalipEditorMeta",
+        b"Stoll_Kalip_Editoru",
+        b"stoll_kalip_editoru",
+    ];
+    if !MARKERS.iter().any(|m| exe.windows(m.len()).any(|w| w == *m)) {
         return Err("İndirilen dosya Stoll Kalıp Editörü imzasını taşımıyor.".to_string());
     }
     Ok(())
