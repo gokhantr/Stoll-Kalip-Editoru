@@ -251,6 +251,7 @@ pub struct KalipEditorApp {
     last_normal_window_rect: Option<(i32, i32, i32, i32)>,
     window_save_deadline: Option<Instant>,
     pending_file_dialog_action: Option<AppAction>,
+    pending_after_focus_flush: Option<AppAction>,
     last_ipc_poll: Instant,
 }
 
@@ -457,6 +458,7 @@ impl KalipEditorApp {
             last_normal_window_rect,
             window_save_deadline: None,
             pending_file_dialog_action: None,
+            pending_after_focus_flush: None,
             last_ipc_poll: Instant::now(),
         }
     }
@@ -1196,6 +1198,28 @@ impl KalipEditorApp {
     fn execute_actions(&mut self, ctx: &egui::Context, actions: Vec<AppAction>) {
         let mut immediate = Vec::with_capacity(actions.len());
         for action in actions {
+            let needs_focus_flush = matches!(
+                action,
+                AppAction::Save
+                    | AppAction::SaveAs
+                    | AppAction::SaveAll
+                    | AppAction::Exit
+                    | AppAction::CloseActiveDoc
+                    | AppAction::SwitchToDoc(_)
+            );
+            if needs_focus_flush && self.pending_after_focus_flush.is_none() {
+                crate::ui::grid_table::flush_active_grid_edit(
+                    &mut self.doc,
+                    &mut self.undo,
+                    &mut self.state,
+                );
+                if let Some(fid) = ctx.memory(|m| m.focused()) {
+                    ctx.memory_mut(|m| m.surrender_focus(fid));
+                    self.pending_after_focus_flush = Some(action);
+                    ctx.request_repaint();
+                    continue;
+                }
+            }
             let needs_native_dialog = matches!(
                 action,
                 AppAction::SaveAs
@@ -4601,7 +4625,12 @@ impl eframe::App for KalipEditorApp {
             self.track_window_geometry(ctx);
         }
 
-        // Intercept OS window close when document has unsaved edits (flush active grid edit first!)
+        // Run any deferred Save/Close/Exit action now that focused TextEdit widgets have flushed on `lost_focus()`.
+        if let Some(deferred) = self.pending_after_focus_flush.take() {
+            self.execute_actions_now(ctx, vec![deferred]);
+        }
+
+        // Intercept OS window close when document has unsaved edits (flush active grid & focused inputs first!)
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested && !self.allow_close {
             crate::ui::grid_table::flush_active_grid_edit(
@@ -4609,10 +4638,17 @@ impl eframe::App for KalipEditorApp {
                 &mut self.undo,
                 &mut self.state,
             );
-        }
-        if close_requested && !self.dirty_doc_indices().is_empty() && !self.allow_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.initiate_exit(ctx);
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_after_focus_flush = Some(AppAction::Exit);
+                ctx.request_repaint();
+            } else if !self.dirty_doc_indices().is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.initiate_exit(ctx);
+            } else {
+                self.persist_window_settings_now();
+            }
         } else if close_requested {
             self.persist_window_settings_now();
         }
