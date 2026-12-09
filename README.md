@@ -6,6 +6,8 @@
 
 [Türkçe](#türkçe) | [English](#english)
 
+> **The English language support you've been waiting for is here!** (v1.1.7+)
+
 ---
 
 ## Türkçe
