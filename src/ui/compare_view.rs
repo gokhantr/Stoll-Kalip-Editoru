@@ -5,6 +5,7 @@ use egui::{
     ScrollArea, Sense, Stroke, StrokeKind,
 };
 
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::io::load_file;
 use stoll_kalip_editoru::math::{
     auto_sync_closing_lines, evaluate_document_geometry, mm_to_rows, mm_to_stitches,
@@ -280,7 +281,7 @@ impl CompareState {
             .map(|s| s.to_string())
             .unwrap_or_else(|| {
                 if doc.header.name.is_empty() {
-                    "Açık Kalıp".to_string()
+                    tr_en("Açık Kalıp", "Open Pattern").to_string()
                 } else {
                     doc.header.name.clone()
                 }
@@ -569,22 +570,22 @@ fn element_display_name(layers: &[CompareLayer], elem_idx: usize) -> String {
             return element_title_tr(el.element_type(), elem_idx);
         }
     }
-    format!("Eleman {}", elem_idx + 1)
+    format!("{} {}", tr_en("Eleman", "Element"), elem_idx + 1)
 }
 
 fn element_title_tr(el_type: ElementType, elem_idx: usize) -> String {
     match el_type {
-        ElementType::BasicShape => "Temel Şekil".to_string(),
-        ElementType::Neckline => "Yaka Kesimi".to_string(),
-        ElementType::NecklineMarking => "Yaka İşaretleme".to_string(),
-        ElementType::Armhole => "Kol Oyuntusu".to_string(),
-        ElementType::Hole => "Delik".to_string(),
-        ElementType::HoleMarking => "Delik İşaretleme".to_string(),
-        ElementType::Opening => "Açıklık".to_string(),
-        ElementType::OpeningMarking => "Açıklık İşaretleme".to_string(),
-        ElementType::Gore => "Tiktak".to_string(),
-        ElementType::Dart => "Pens".to_string(),
-        _ => format!("Eleman {}", elem_idx + 1),
+        ElementType::BasicShape => tr_en("Temel Şekil", "Basic Shape").to_string(),
+        ElementType::Neckline => tr_en("Yaka Kesimi", "Neckline").to_string(),
+        ElementType::NecklineMarking => tr_en("Yaka İşaretleme", "Neckline Marking").to_string(),
+        ElementType::Armhole => tr_en("Kol Oyuntusu", "Armhole").to_string(),
+        ElementType::Hole => tr_en("Delik", "Hole").to_string(),
+        ElementType::HoleMarking => tr_en("Delik İşaretleme", "Hole Marking").to_string(),
+        ElementType::Opening => tr_en("Açıklık", "Opening").to_string(),
+        ElementType::OpeningMarking => tr_en("Açıklık İşaretleme", "Opening Marking").to_string(),
+        ElementType::Gore => tr_en("Tiktak", "Gore").to_string(),
+        ElementType::Dart => tr_en("Pens", "Dart").to_string(),
+        _ => format!("{} {}", tr_en("Eleman", "Element"), elem_idx + 1),
     }
 }
 
@@ -719,12 +720,12 @@ pub fn show_compare_view(
             // Header row
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Kalıp Karşılaştırma")
+                    egui::RichText::new(tr_en("Kalıp Karşılaştırma", "Pattern Compare"))
                         .font(bold_font(13.5))
                         .color(colors::TEXT_BLACK),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if win32_button(ui, "Editöre Dön", vec2(96.0, 24.0), true).clicked() {
+                    if win32_button(ui, tr_en("Editöre Dön", "Exit Compare"), vec2(96.0, 24.0), true).clicked() {
                         out_actions.push(CompareViewAction::ExitCompare);
                     }
                 });
@@ -732,18 +733,21 @@ pub fn show_compare_view(
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if win32_button(ui, "+ Kalıp Ekle...", vec2(104.0, 24.0), true).clicked() {
+                if win32_button(ui, tr_en("+ Kalıp Ekle...", "+ Add Pattern..."), vec2(110.0, 24.0), true).clicked() {
                     out_actions.push(CompareViewAction::AddFilesDialog);
                 }
                 if ui
                     .add_enabled(
                         compare.layers.len() >= 2,
                         egui::Button::new(
-                            egui::RichText::new("Sırala ↑").font(regular_font(11.0)),
+                            egui::RichText::new(tr_en("Sırala ↑", "Sort ↑")).font(regular_font(11.0)),
                         )
                         .min_size(vec2(64.0, 24.0)),
                     )
-                    .on_hover_text("Kalıpları küçükten büyüğe (En/Boy) sırala")
+                    .on_hover_text(tr_en(
+                        "Kalıpları küçükten büyüğe (En/Boy) sırala",
+                        "Sort patterns smallest to largest (Width/Height)",
+                    ))
                     .clicked()
                 {
                     compare.sort_small_to_large();
@@ -752,7 +756,7 @@ pub fn show_compare_view(
                     .add_enabled(
                         !compare.layers.is_empty(),
                         egui::Button::new(
-                            egui::RichText::new("Temizle").font(regular_font(11.0)),
+                            egui::RichText::new(tr_en("Temizle", "Clear")).font(regular_font(11.0)),
                         )
                         .min_size(vec2(60.0, 24.0)),
                     )
@@ -760,7 +764,7 @@ pub fn show_compare_view(
                 {
                     compare.clear();
                 }
-                if win32_button(ui, "Sığdır", vec2(54.0, 24.0), true).clicked() {
+                if win32_button(ui, tr_en("Sığdır", "Fit"), vec2(54.0, 24.0), true).clicked() {
                     compare.need_autofit = true;
                 }
             });
@@ -775,14 +779,17 @@ pub fn show_compare_view(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new("Üst yoğunluk tüm kalıplara uygulandı")
-                                    .font(regular_font(10.5))
-                                    .color(Color32::from_rgb(0x1D, 0x4E, 0xD8)),
+                                egui::RichText::new(tr_en(
+                                    "Üst yoğunluk tüm kalıplara uygulandı",
+                                    "Top density applied to all patterns",
+                                ))
+                                .font(regular_font(10.5))
+                                .color(Color32::from_rgb(0x1D, 0x4E, 0xD8)),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.small_button("Orijinale Dön").clicked() {
+                                    if ui.small_button(tr_en("Orijinale Dön", "Reset")).clicked() {
                                         compare.reset_original_densities();
                                     }
                                 },
@@ -798,14 +805,14 @@ pub fn show_compare_view(
             // Alignment row
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Hizalama:")
+                    egui::RichText::new(tr_en("Hizalama:", "Align:"))
                         .font(bold_font(11.0))
                         .color(colors::TEXT_SECONDARY),
                 );
                 if ui
                     .selectable_label(
                         compare.align == CompareAlign::BottomCenter,
-                        egui::RichText::new("Alt").font(regular_font(11.0)),
+                        egui::RichText::new(tr_en("Alt", "Bottom")).font(regular_font(11.0)),
                     )
                     .clicked()
                 {
@@ -815,7 +822,7 @@ pub fn show_compare_view(
                 if ui
                     .selectable_label(
                         compare.align == CompareAlign::TopCenter,
-                        egui::RichText::new("Üst").font(regular_font(11.0)),
+                        egui::RichText::new(tr_en("Üst", "Top")).font(regular_font(11.0)),
                     )
                     .clicked()
                 {
@@ -828,16 +835,19 @@ pub fn show_compare_view(
             // Diff Mode row (VsBase vs VsPrevious grading steps)
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Fark Modu:")
+                    egui::RichText::new(tr_en("Fark Modu:", "Diff Mode:"))
                         .font(bold_font(11.0))
                         .color(colors::TEXT_SECONDARY),
                 );
                 if ui
                     .selectable_label(
                         compare.diff_mode == CompareDiffMode::VsBase,
-                        egui::RichText::new("Baz'a Göre").font(regular_font(11.0)),
+                        egui::RichText::new(tr_en("Baz'a Göre", "vs. Base")).font(regular_font(11.0)),
                     )
-                    .on_hover_text("Tüm bedenleri seçili Baz kalıba göre kıyasla")
+                    .on_hover_text(tr_en(
+                        "Tüm bedenleri seçili Baz kalıba göre kıyasla",
+                        "Compare all sizes against the selected Base pattern",
+                    ))
                     .clicked()
                 {
                     compare.diff_mode = CompareDiffMode::VsBase;
@@ -845,9 +855,12 @@ pub fn show_compare_view(
                 if ui
                     .selectable_label(
                         compare.diff_mode == CompareDiffMode::VsPrevious,
-                        egui::RichText::new("Önceki Bedene Göre").font(regular_font(11.0)),
+                        egui::RichText::new(tr_en("Önceki Bedene Göre", "vs. Previous")).font(regular_font(11.0)),
                     )
-                    .on_hover_text("Ardışık beden sıçramasını göster (S→M, M→L, L→XL)")
+                    .on_hover_text(tr_en(
+                        "Ardışık beden sıçramasını göster (S→M, M→L, L→XL)",
+                        "Show consecutive grading steps (S→M, M→L, L→XL)",
+                    ))
                     .clicked()
                 {
                     compare.diff_mode = CompareDiffMode::VsPrevious;
@@ -870,14 +883,14 @@ pub fn show_compare_view(
             if max_elems_all > 1 {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new("Eleman:")
+                        egui::RichText::new(tr_en("Eleman:", "Element:"))
                             .font(bold_font(11.0))
                             .color(colors::TEXT_SECONDARY),
                     );
                     if ui
                         .selectable_label(
                             compare.elem_filter.is_none(),
-                            egui::RichText::new("Tümü").font(regular_font(11.0)),
+                            egui::RichText::new(tr_en("Tümü", "All")).font(regular_font(11.0)),
                         )
                         .clicked()
                     {
@@ -907,7 +920,7 @@ pub fn show_compare_view(
                 if ui
                     .selectable_label(
                         compare.sidebar_tab == CompareSidebarTab::Summary,
-                        egui::RichText::new(format!("Özet ({})", compare.layers.len()))
+                        egui::RichText::new(format!("{} ({})", tr_en("Özet", "Summary"), compare.layers.len()))
                             .font(bold_font(11.5)),
                     )
                     .clicked()
@@ -918,9 +931,12 @@ pub fn show_compare_view(
                 if ui
                     .selectable_label(
                         compare.sidebar_tab == CompareSidebarTab::RowDiffs,
-                        egui::RichText::new("Satır Farkları").font(bold_font(11.5)),
+                        egui::RichText::new(tr_en("Satır Farkları", "Row Diffs")).font(bold_font(11.5)),
                     )
-                    .on_hover_text("Omuz, kol evi, yaka gibi her satırın bedenler arası farkı")
+                    .on_hover_text(tr_en(
+                        "Omuz, kol evi, yaka gibi her satırın bedenler arası farkı",
+                        "Per-row differences across sizes (shoulder, armhole, neckline, etc.)",
+                    ))
                     .clicked()
                 {
                     compare.sidebar_tab = CompareSidebarTab::RowDiffs;
@@ -928,7 +944,7 @@ pub fn show_compare_view(
                 if compare.pinned_row.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .small_button("Seçimi Kaldır")
+                            .small_button(tr_en("Seçimi Kaldır", "Unpin"))
                             .clicked()
                         {
                             compare.pinned_row = None;
@@ -943,9 +959,10 @@ pub fn show_compare_view(
             if compare.layers.is_empty() {
                 ui.add_space(16.0);
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(tr_en(
                         "Karşılaştırmak için birden fazla .shp / .shv dosyasını bu pencereye sürükleyip bırakın veya '+ Kalıp Ekle...' butonunu kullanın.",
-                    )
+                        "Drag and drop multiple .shp / .shv files here or click '+ Add Pattern...' to compare.",
+                    ))
                     .font(regular_font(11.5))
                     .color(colors::TEXT_SECONDARY),
                 );
@@ -1021,7 +1038,7 @@ pub fn show_compare_view(
                                             );
                                             if is_base {
                                                 ui.label(
-                                                    egui::RichText::new("BAZ")
+                                                    egui::RichText::new(tr_en("BAZ", "BASE"))
                                                         .font(bold_font(9.5))
                                                         .color(layer.color),
                                                 );
@@ -1049,7 +1066,7 @@ pub fn show_compare_view(
                                         if ui
                                             .checkbox(
                                                 &mut layer.visible,
-                                                egui::RichText::new("Göster")
+                                                egui::RichText::new(tr_en("Göster", "Show"))
                                                     .font(regular_font(10.5)),
                                             )
                                             .clicked()
@@ -1059,7 +1076,7 @@ pub fn show_compare_view(
                                         if ui
                                             .radio(
                                                 is_base,
-                                                egui::RichText::new("Baz").font(regular_font(10.5)),
+                                                egui::RichText::new(tr_en("Baz", "Base")).font(regular_font(10.5)),
                                             )
                                             .clicked()
                                         {
@@ -1069,7 +1086,7 @@ pub fn show_compare_view(
                                         if ui
                                             .checkbox(
                                                 &mut layer.ghost,
-                                                egui::RichText::new("Hayalet")
+                                                egui::RichText::new(tr_en("Hayalet", "Ghost"))
                                                     .font(regular_font(10.5)),
                                             )
                                             .clicked()
@@ -1085,15 +1102,16 @@ pub fn show_compare_view(
                                         .show(ui, |ui| {
                                             // EN row
                                             ui.label(
-                                                egui::RichText::new("En:")
+                                                egui::RichText::new(tr_en("En:", "Width:"))
                                                     .font(bold_font(10.5))
                                                     .color(colors::TEXT_SECONDARY),
                                             );
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "{:.1} cm ({} iğne)",
+                                                    "{:.1} cm ({} {})",
                                                     metrics.width_mm / 10.0,
-                                                    metrics.width_st
+                                                    metrics.width_st,
+                                                    tr_en("iğne", "st"),
                                                 ))
                                                 .font(regular_font(10.5))
                                                 .color(colors::TEXT_BLACK),
@@ -1107,7 +1125,7 @@ pub fn show_compare_view(
                                                         ),
                                                         format_delta_int(
                                                             metrics.width_st - rm.width_st,
-                                                            "iğne"
+                                                            tr_en("iğne", "st")
                                                         )
                                                     ))
                                                     .font(bold_font(10.5))
@@ -1115,7 +1133,7 @@ pub fn show_compare_view(
                                                 );
                                             } else {
                                                 ui.label(
-                                                    egui::RichText::new("Referans")
+                                                    egui::RichText::new(tr_en("Referans", "Base"))
                                                         .font(regular_font(10.0))
                                                         .color(colors::TEXT_SECONDARY),
                                                 );
@@ -1124,15 +1142,16 @@ pub fn show_compare_view(
 
                                             // BOY row
                                             ui.label(
-                                                egui::RichText::new("Boy:")
+                                                egui::RichText::new(tr_en("Boy:", "Height:"))
                                                     .font(bold_font(10.5))
                                                     .color(colors::TEXT_SECONDARY),
                                             );
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "{:.1} cm ({} may)",
+                                                    "{:.1} cm ({} {})",
                                                     metrics.height_mm / 10.0,
-                                                    metrics.height_rows
+                                                    metrics.height_rows,
+                                                    tr_en("may", "rows"),
                                                 ))
                                                 .font(regular_font(10.5))
                                                 .color(colors::TEXT_BLACK),
@@ -1146,7 +1165,7 @@ pub fn show_compare_view(
                                                         ),
                                                         format_delta_int(
                                                             metrics.height_rows - rm.height_rows,
-                                                            "may"
+                                                            tr_en("may", "rows")
                                                         )
                                                     ))
                                                     .font(bold_font(10.5))
@@ -1154,7 +1173,7 @@ pub fn show_compare_view(
                                                 );
                                             } else {
                                                 ui.label(
-                                                    egui::RichText::new("Referans")
+                                                    egui::RichText::new(tr_en("Referans", "Base"))
                                                         .font(regular_font(10.0))
                                                         .color(colors::TEXT_SECONDARY),
                                                 );
@@ -1166,7 +1185,7 @@ pub fn show_compare_view(
                                                 (metrics.neck_width_mm, metrics.neck_depth_mm)
                                             {
                                                 ui.label(
-                                                    egui::RichText::new("Yaka:")
+                                                    egui::RichText::new(tr_en("Yaka:", "Neck:"))
                                                         .font(bold_font(10.5))
                                                         .color(colors::TEXT_SECONDARY),
                                                 );
@@ -1318,9 +1337,12 @@ pub fn show_compare_view(
 
                 if max_rows == 0 {
                     ui.label(
-                        egui::RichText::new("Bu elemanda karşılaştırılacak satır yok.")
-                            .font(regular_font(11.0))
-                            .color(colors::TEXT_SECONDARY),
+                        egui::RichText::new(tr_en(
+                            "Bu elemanda karşılaştırılacak satır yok.",
+                            "No rows to compare in this element.",
+                        ))
+                        .font(regular_font(11.0))
+                        .color(colors::TEXT_SECONDARY),
                     );
                 } else {
                     ScrollArea::vertical()
@@ -1392,9 +1414,14 @@ pub fn show_compare_view(
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             let hdr = if func_label.is_empty() {
-                                                format!("Satır {}", ri + 1)
+                                                format!("{} {}", tr_en("Satır", "Row"), ri + 1)
                                             } else {
-                                                format!("Satır {}  •  {}", ri + 1, func_label)
+                                                format!(
+                                                    "{} {}  •  {}",
+                                                    tr_en("Satır", "Row"),
+                                                    ri + 1,
+                                                    func_label
+                                                )
                                             };
                                             ui.label(
                                                 egui::RichText::new(hdr)
@@ -1406,13 +1433,13 @@ pub fn show_compare_view(
                                                 |ui| {
                                                     if !has_any_diff {
                                                         ui.label(
-                                                            egui::RichText::new("Fark yok")
+                                                            egui::RichText::new(tr_en("Fark yok", "No diff"))
                                                                 .font(regular_font(9.5))
                                                                 .color(colors::TEXT_SECONDARY),
                                                         );
                                                     } else {
                                                         ui.label(
-                                                            egui::RichText::new("Farklı")
+                                                            egui::RichText::new(tr_en("Farklı", "Differs"))
                                                                 .font(bold_font(9.5))
                                                                 .color(Color32::from_rgb(
                                                                     0xB4, 0x53, 0x09,
@@ -1454,14 +1481,25 @@ pub fn show_compare_view(
                                                     3.5,
                                                     layer.color,
                                                 );
-                                                let base_txt = format!(
-                                                    "{}: En {:.1} cm ({} i) | Boy {:.1} cm ({} m)",
-                                                    layer.label,
-                                                    w_mm / 10.0,
-                                                    w_st,
-                                                    h_mm / 10.0,
-                                                    h_r,
-                                                );
+                                                let base_txt = if is_en() {
+                                                    format!(
+                                                        "{}: W {:.1} cm ({} st) | H {:.1} cm ({} r)",
+                                                        layer.label,
+                                                        w_mm / 10.0,
+                                                        w_st,
+                                                        h_mm / 10.0,
+                                                        h_r,
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{}: En {:.1} cm ({} i) | Boy {:.1} cm ({} m)",
+                                                        layer.label,
+                                                        w_mm / 10.0,
+                                                        w_st,
+                                                        h_mm / 10.0,
+                                                        h_r,
+                                                    )
+                                                };
                                                 ui.label(
                                                     egui::RichText::new(base_txt)
                                                         .font(regular_font(10.0))
@@ -1479,13 +1517,23 @@ pub fn show_compare_view(
                                                     || dh_mm.abs() > 0.4
                                                 {
                                                     ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "   Δ En: {} ({})   |   Δ Boy: {} ({})",
-                                                            format_delta_cm(dw_mm),
-                                                            format_delta_int(dw_st, "iğne"),
-                                                            format_delta_cm(dh_mm),
-                                                            format_delta_int(dh_r, "may"),
-                                                        ))
+                                                        egui::RichText::new(if is_en() {
+                                                            format!(
+                                                                "   Δ W: {} ({})   |   Δ H: {} ({})",
+                                                                format_delta_cm(dw_mm),
+                                                                format_delta_int(dw_st, "st"),
+                                                                format_delta_cm(dh_mm),
+                                                                format_delta_int(dh_r, "rows"),
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "   Δ En: {} ({})   |   Δ Boy: {} ({})",
+                                                                format_delta_cm(dw_mm),
+                                                                format_delta_int(dw_st, "iğne"),
+                                                                format_delta_cm(dh_mm),
+                                                                format_delta_int(dh_r, "may"),
+                                                            )
+                                                        })
                                                         .font(bold_font(10.0))
                                                         .color(layer.color),
                                                     );
@@ -1842,9 +1890,11 @@ pub fn show_compare_view(
                             pos2(hud_rect.left() + hud_pad_x, hud_rect.top() + hud_pad_y),
                             Align2::LEFT_TOP,
                             format!(
-                                "Yükseklik: {:.1} cm ({} may)",
+                                "{}: {:.1} cm ({} {})",
+                                tr_en("Yükseklik", "Height"),
                                 wy / 10.0,
-                                wy_rows
+                                wy_rows,
+                                tr_en("may", "rows"),
                             ),
                             bold_font(11.5 * hud_scale),
                             colors::TEXT_BLACK,
@@ -1871,16 +1921,17 @@ pub fn show_compare_view(
                                 format!(
                                     "  {} / {}",
                                     format_delta_cm(w_mm - rw_mm),
-                                    format_delta_int(w_st - rw_st, "iğne")
+                                    format_delta_int(w_st - rw_st, tr_en("iğne", "st"))
                                 )
                             } else {
-                                "  Baz".to_string()
+                                tr_en("  Baz", "  Base").to_string()
                             };
                             let val_txt = format!(
-                                "{}: {:.1} cm ({} iğne){}",
+                                "{}: {:.1} cm ({} {}){}",
                                 layer.label,
                                 w_mm / 10.0,
                                 w_st,
+                                tr_en("iğne", "st"),
                                 diff_txt
                             );
                             painter.with_clip_rect(hud_rect.shrink(4.0)).text(
@@ -1936,14 +1987,16 @@ pub fn show_compare_view(
                     );
                     let title = if func_lbl.is_empty() {
                         format!(
-                            "{}  •  Satır {}",
+                            "{}  •  {} {}",
                             element_title_tr(el_type, focus_ei),
+                            tr_en("Satır", "Row"),
                             focus_ri + 1
                         )
                     } else {
                         format!(
-                            "{}  •  Satır {} ({})",
+                            "{}  •  {} {} ({})",
                             element_title_tr(el_type, focus_ei),
+                            tr_en("Satır", "Row"),
                             focus_ri + 1,
                             func_lbl
                         )
@@ -1976,31 +2029,42 @@ pub fn show_compare_view(
                             let dw = w_mm - rw_mm;
                             let dh = h_mm - rh_mm;
                             let diff_part = if dw.abs() < 0.5 && dh.abs() < 0.5 {
-                                "  Aynı".to_string()
+                                tr_en("  Aynı", "  Same").to_string()
                             } else if dw.abs() < 0.5 {
-                                format!("  Boy {}", format_delta_cm(dh))
+                                format!("  {} {}", tr_en("Boy", "H"), format_delta_cm(dh))
                             } else if dh.abs() < 0.5 {
-                                format!("  En {}", format_delta_cm(dw))
+                                format!("  {} {}", tr_en("En", "W"), format_delta_cm(dw))
                             } else {
-                                format!("  En {}, Boy {}", format_delta_cm(dw), format_delta_cm(dh))
+                                format!(
+                                    "  {} {}, {} {}",
+                                    tr_en("En", "W"),
+                                    format_delta_cm(dw),
+                                    tr_en("Boy", "H"),
+                                    format_delta_cm(dh),
+                                )
                             };
                             format!(
-                                "{}: En {:.1} ({}) | Boy {:.1} ({}){}",
+                                "{}: {} {:.1} ({}) | {} {:.1} ({}){}",
                                 layer.label,
+                                tr_en("En", "W"),
                                 w_mm / 10.0,
                                 w_st,
+                                tr_en("Boy", "H"),
                                 h_mm / 10.0,
                                 h_r,
                                 diff_part,
                             )
                         } else {
                             format!(
-                                "{}: En {:.1} ({}) | Boy {:.1} ({})  Baz",
+                                "{}: {} {:.1} ({}) | {} {:.1} ({})  {}",
                                 layer.label,
+                                tr_en("En", "W"),
                                 w_mm / 10.0,
                                 w_st,
+                                tr_en("Boy", "H"),
                                 h_mm / 10.0,
                                 h_r,
+                                tr_en("Baz", "Base"),
                             )
                         };
                         painter.with_clip_rect(card_rect.shrink(4.0)).text(
@@ -2029,7 +2093,7 @@ pub fn show_compare_view(
             painter.text(
                 badge_rect.center(),
                 Align2::CENTER_CENTER,
-                format!("Yakınlaştırma: {:.0}%", compare.zoom * 100.0),
+                format!("{}: {:.0}%", tr_en("Yakınlaştırma", "Zoom"), compare.zoom * 100.0),
                 regular_font(10.5),
                 colors::TEXT_SECONDARY,
             );

@@ -1,6 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::LangPreference;
 use crate::io::parser::{decode_form_utf16le, parse_form_text};
 use crate::io::save_file;
 use crate::model::OlePreservedStreams;
@@ -48,6 +49,7 @@ pub struct UserSettings {
     pub show_detail_columns: bool,
     pub sign_mode_knitting: bool,
     pub ui_theme: UiTheme,
+    pub language: LangPreference,
     pub custom_stoll_defaultform_path: Option<PathBuf>,
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
@@ -82,6 +84,7 @@ impl Default for UserSettings {
             show_detail_columns: false,
             sign_mode_knitting: false,
             ui_theme: UiTheme::Modern,
+            language: LangPreference::Auto,
             custom_stoll_defaultform_path: None,
             window_x: None,
             window_y: None,
@@ -130,6 +133,10 @@ impl UserSettings {
         match std::fs::read_to_string(&path) {
             Ok(content) => {
                 let mut s = Self::from_ini_str(&content);
+                // Preserve Turkish for existing users who already have a settings.ini without `Language=`
+                if !content.contains("Language=") && !content.contains("language=") {
+                    s.language = LangPreference::Tr;
+                }
                 if !content.contains("DensityDefaultV114Migrated=true") {
                     if (s.default_density_x_per_cm - 3.0).abs() < 1e-6
                         && (s.default_density_y_per_cm - 3.0).abs() < 1e-6
@@ -243,6 +250,7 @@ impl UserSettings {
         out.push_str(&format!("WindowMaximized={}\r\n", self.window_maximized));
         out.push_str(&format!("AlwaysOnTop={}\r\n", self.always_on_top));
         out.push_str(&format!("UiTheme={}\r\n", self.ui_theme.to_ini()));
+        out.push_str(&format!("Language={}\r\n", self.language.to_ini()));
         out.push_str("DensityDefaultV114Migrated=true\r\n");
         if let Some(ver) = &self.ignored_update_version {
             let trimmed = ver.trim();
@@ -389,6 +397,9 @@ impl UserSettings {
                 }
                 "UiTheme" | "ui_theme" => {
                     s.ui_theme = UiTheme::from_ini(v);
+                }
+                "Language" | "language" => {
+                    s.language = LangPreference::from_ini(v);
                 }
                 "custom_stoll_defaultform_path" => {
                     if v.is_empty() {
@@ -1026,7 +1037,17 @@ mod tests {
         let parsed = UserSettings::from_ini_str(&ini);
         assert_eq!(parsed.ui_theme, UiTheme::StollClassic);
 
-        let modern_ini = "UiTheme=modern\n";
-        assert_eq!(UserSettings::from_ini_str(modern_ini).ui_theme, UiTheme::Modern);
+        let modern_ini = "UiTheme=modern\nLanguage=en\n";
+        let parsed_en = UserSettings::from_ini_str(modern_ini);
+        assert_eq!(parsed_en.ui_theme, UiTheme::Modern);
+        assert_eq!(parsed_en.language, LangPreference::En);
+        assert_eq!(
+            UserSettings::from_ini_str("Language=tr\n").language,
+            LangPreference::Tr
+        );
+        assert_eq!(
+            UserSettings::from_ini_str("Language=auto\n").language,
+            LangPreference::Auto
+        );
     }
 }

@@ -3,6 +3,7 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui,
 };
 
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::io::{load_form_curve, save_form_curve};
 use stoll_kalip_editoru::math::{
     apply_curve_to_line, auto_detect_line_function_in_context, auto_sync_closing_line_for_side,
@@ -204,11 +205,17 @@ impl CurveEditorDialogState {
 
     fn active_curve_label(&self) -> &'static str {
         if !self.has_chosen_formula {
-            "Seçilmedi"
+            tr_en("Seçilmedi", "Not selected")
         } else if self.reverse_j_active {
-            "Ters J-eğrisi"
+            tr_en("Ters J-eğrisi", "Reverse J-curve")
         } else {
-            self.curve_form.label_tr()
+            match self.curve_form {
+                CurveForm::Line => tr_en("Düz çizgi", "Straight line"),
+                CurveForm::Step => tr_en("Basamak", "Step"),
+                CurveForm::JCurve => tr_en("J-eğrisi", "J-curve"),
+                CurveForm::SCurve => tr_en("S-eğrisi", "S-curve"),
+                CurveForm::UserCurve => tr_en("Kullanıcı eğrisi", "User curve"),
+            }
         }
     }
 
@@ -652,11 +659,12 @@ impl CurveEditorDialogState {
         self.prev_line_props_open = line_props_open_now;
 
         let side_lbl = match req.side {
-            LineSide::Left => "Sol",
-            LineSide::Right => "Sağ",
+            LineSide::Left => tr_en("Sol", "Left"),
+            LineSide::Right => tr_en("Sağ", "Right"),
         };
         let title = format!(
-            "Çizgi editörü - {} No.: {} ({} - dX: {}, dY: {})",
+            "{} - {} No.: {} ({} - dX: {}, dY: {})",
+            tr_en("Çizgi editörü", "Line editor"),
             side_lbl,
             req.line_idx + 1,
             self.active_curve_label(),
@@ -979,13 +987,13 @@ impl CurveEditorDialogState {
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if win32_button(ui, "Uygula", vec2(74.0, 23.0), true).clicked() {
+                        if win32_button(ui, tr_en("Uygula", "Apply"), vec2(74.0, 23.0), true).clicked() {
                             *do_apply = true;
                         }
-                        if win32_button(ui, "İptal et", vec2(74.0, 23.0), true).clicked() {
+                        if win32_button(ui, tr_en("İptal et", "Cancel"), vec2(74.0, 23.0), true).clicked() {
                             *do_close = true;
                         }
-                        let ok_btn = egui::Button::new("Tamam")
+                        let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
                             .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                             .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
                             .corner_radius(CornerRadius::ZERO);
@@ -1012,7 +1020,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::LoadCurve,
-                        "Eğriyi/Bükümü yükle",
+                        tr_en("Eğriyi/Bükümü yükle", "Load curve/bend"),
                         true,
                         false,
                     ) {
@@ -1020,8 +1028,11 @@ impl CurveEditorDialogState {
                         let _topmost_guard =
                             stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                         if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Stoll Eğri Dosyası (*.FormCurve)", &["FormCurve", "formcurve"])
-                            .add_filter("Tüm Dosyalar (*.*)", &["*"])
+                            .add_filter(
+                                tr_en("Stoll Eğri Dosyası (*.FormCurve)", "Stoll Curve File (*.FormCurve)"),
+                                &["FormCurve", "formcurve"],
+                            )
+                            .add_filter(tr_en("Tüm Dosyalar (*.*)", "All Files (*.*)"), &["*"])
                             .pick_file()
                         {
                             match load_form_curve(&path) {
@@ -1067,10 +1078,19 @@ impl CurveEditorDialogState {
                                     }
                                     self.notice = Some((
                                         if sign_flipped {
-                                            format!(
-                                                "Eğri yüklendi ({} basamak, yön otomatik uyarlandı).",
-                                                self.steps.len()
-                                            )
+                                            if is_en() {
+                                                format!(
+                                                    "Curve loaded ({} steps, direction auto-adapted).",
+                                                    self.steps.len()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Eğri yüklendi ({} basamak, yön otomatik uyarlandı).",
+                                                    self.steps.len()
+                                                )
+                                            }
+                                        } else if is_en() {
+                                            format!("Curve loaded ({} steps).", self.steps.len())
                                         } else {
                                             format!("Eğri yüklendi ({} basamak).", self.steps.len())
                                         },
@@ -1078,7 +1098,14 @@ impl CurveEditorDialogState {
                                     ));
                                 }
                                 Err(e) => {
-                                    self.notice = Some((format!("Yükleme hatası: {e}"), true));
+                                    self.notice = Some((
+                                        if is_en() {
+                                            format!("Load error: {e}")
+                                        } else {
+                                            format!("Yükleme hatası: {e}")
+                                        },
+                                        true,
+                                    ));
                                 }
                             }
                         }
@@ -1089,7 +1116,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::SaveCurve,
-                        "Eğriyi/Bükümü farklı kaydet",
+                        tr_en("Eğriyi/Bükümü farklı kaydet", "Save curve/bend as"),
                         !self.steps.is_empty(),
                         false,
                     ) {
@@ -1097,8 +1124,11 @@ impl CurveEditorDialogState {
                         let _topmost_guard =
                             stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                         if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("egri.FormCurve")
-                            .add_filter("Stoll Eğri Dosyası (*.FormCurve)", &["FormCurve", "formcurve"])
+                            .set_file_name(tr_en("egri.FormCurve", "curve.FormCurve"))
+                            .add_filter(
+                                tr_en("Stoll Eğri Dosyası (*.FormCurve)", "Stoll Curve File (*.FormCurve)"),
+                                &["FormCurve", "formcurve"],
+                            )
                             .save_file()
                         {
                             let mut steps_out = self.steps.clone();
@@ -1110,11 +1140,24 @@ impl CurveEditorDialogState {
                             };
                             match save_form_curve(&path, &data) {
                                 Ok(()) => {
-                                    self.notice =
-                                        Some((format!("Kaydedildi: {}", path.display()), false));
+                                    self.notice = Some((
+                                        if is_en() {
+                                            format!("Saved: {}", path.display())
+                                        } else {
+                                            format!("Kaydedildi: {}", path.display())
+                                        },
+                                        false,
+                                    ));
                                 }
                                 Err(e) => {
-                                    self.notice = Some((format!("Kaydetme hatası: {e}"), true));
+                                    self.notice = Some((
+                                        if is_en() {
+                                            format!("Save error: {e}")
+                                        } else {
+                                            format!("Kaydetme hatası: {e}")
+                                        },
+                                        true,
+                                    ));
                                 }
                             }
                         }
@@ -1128,7 +1171,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::Line,
-                        "Doğru oluştur",
+                        tr_en("Doğru oluştur", "Create straight line"),
                         true,
                         self.has_chosen_formula
                             && !self.reverse_j_active
@@ -1146,7 +1189,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::JCurve,
-                        "J-eğrisi oluştur",
+                        tr_en("J-eğrisi oluştur", "Create J-curve"),
                         true,
                         self.has_chosen_formula
                             && !self.reverse_j_active
@@ -1164,7 +1207,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::SCurve,
-                        "S-eğrisi oluştur",
+                        tr_en("S-eğrisi oluştur", "Create S-curve"),
                         true,
                         self.has_chosen_formula
                             && !self.reverse_j_active
@@ -1182,7 +1225,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::ReverseJCurve,
-                        "Ters J eğrisi oluştur",
+                        tr_en("Ters J eğrisi oluştur", "Create reverse J-curve"),
                         true,
                         self.has_chosen_formula
                             && self.reverse_j_active
@@ -1200,7 +1243,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::UserCurve,
-                        "Kullanıcı eğrisi / Serbest mod",
+                        tr_en("Kullanıcı eğrisi / Serbest mod", "User curve / Free mode"),
                         true,
                         self.has_chosen_formula && self.active_formula.is_none(),
                     ) {
@@ -1217,7 +1260,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::FlipVertical,
-                        "Dikey kavis yönünü çevir (J ↔ Ters J)",
+                        tr_en("Dikey kavis yönünü çevir (J ↔ Ters J)", "Flip vertical curve direction (J ↔ Reverse J)"),
                         !self.steps.is_empty(),
                         false,
                     ) {
@@ -1250,7 +1293,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::FlipHorizontal,
-                        "Yatay yönü çevir (+En ↔ -En)",
+                        tr_en("Yatay yönü çevir (+En ↔ -En)", "Flip horizontal direction (+Width ↔ -Width)"),
                         !self.steps.is_empty(),
                         false,
                     ) {
@@ -1284,7 +1327,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::InsertBefore,
-                        "Seçilmişin önüne yeni satır ekle (Insert)",
+                        tr_en("Seçilmişin önüne yeni satır ekle (Insert)", "Insert new row before selection (Insert)"),
                         true,
                         false,
                     ) {
@@ -1293,7 +1336,7 @@ impl CurveEditorDialogState {
                     }
 
                     // Append step
-                    if tb_icon_btn(ui, CurveTbIcon::Append, "Sona yeni satır ekle", true, false) {
+                    if tb_icon_btn(ui, CurveTbIcon::Append, tr_en("Sona yeni satır ekle", "Append new row at end"), true, false) {
                         self.flush_active_edit();
                         let st = self.new_default_step();
                         self.steps.push(st);
@@ -1313,7 +1356,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::DeleteSelected,
-                        "Seçilmiş satırları sil (Delete)",
+                        tr_en("Seçilmiş satırları sil (Delete)", "Delete selected rows (Delete)"),
                         has_sel,
                         false,
                     ) {
@@ -1324,7 +1367,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::ClearAll,
-                        "Tüm satırları sil",
+                        tr_en("Tüm satırları sil", "Clear all rows"),
                         !self.steps.is_empty(),
                         false,
                     ) {
@@ -1347,7 +1390,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::Copy,
-                        "Seçili basamakları kopyala (Ctrl+C)",
+                        tr_en("Seçili basamakları kopyala (Ctrl+C)", "Copy selected steps (Ctrl+C)"),
                         has_sel,
                         false,
                     ) {
@@ -1359,7 +1402,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::Paste,
-                        "Kopyalanan basamakları yapıştır (Ctrl+V)",
+                        tr_en("Kopyalanan basamakları yapıştır (Ctrl+V)", "Paste copied steps (Ctrl+V)"),
                         !self.copied_steps.is_empty(),
                         false,
                     ) {
@@ -1371,7 +1414,10 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::Group,
-                        "Seçilmiş satırları gruplandır veya gruplandırmayı kaldır (Shift/Ctrl/Sürükleme ile çoklu seçim)",
+                        tr_en(
+                            "Seçilmiş satırları gruplandır veya gruplandırmayı kaldır (Shift/Ctrl/Sürükleme ile çoklu seçim)",
+                            "Group or ungroup selected rows (Shift/Ctrl/Drag for multi-select)",
+                        ),
                         has_sel,
                         false,
                     ) {
@@ -1383,7 +1429,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::Props,
-                        "Çizgi özelliklerini aç",
+                        tr_en("Çizgi özelliklerini aç", "Open line properties"),
                         true,
                         false,
                     ) {
@@ -1392,7 +1438,7 @@ impl CurveEditorDialogState {
                     if tb_icon_btn(
                         ui,
                         CurveTbIcon::ZoomFit,
-                        "Grafiği sığdır (Yakınlaştırmayı sıfırla)",
+                        tr_en("Grafiği sığdır (Yakınlaştırmayı sıfırla)", "Fit plot (Reset zoom)"),
                         true,
                         false,
                     ) {
@@ -1408,7 +1454,7 @@ impl CurveEditorDialogState {
                 // Row 2: Mutually exclusive `En basamak (İğne)` & `Boy basamak (May)` spinners + `Çift May`, `Sol/Sağ Kayık`, `Min May`, `Kavis`.
                 // Split cleanly into two rows below 860px so `Min May` and `Kavis` never clip on resize.
                 let formula_params_enabled = self.active_formula.is_some() || !self.has_chosen_formula;
-                let split_row2 = ui.available_width() < 740.0;
+                let split_row2 = ui.available_width() < if is_en() { 790.0 } else { 740.0 };
                 let row2_resp = ui.add_enabled_ui(formula_params_enabled, |ui| {
                     let mut regen = false;
                     let draw_spinners = |ui: &mut Ui, this: &mut Self, regen: &mut bool| {
@@ -1416,7 +1462,7 @@ impl CurveEditorDialogState {
                             ui,
                             &mut this.step_axis_mode,
                             StepAxisMode::Width,
-                            "En basamak\n(İğne):",
+                            tr_en("En basamak\n(İğne):", "Width step\n(Stitches):"),
                             ("curve_tb_step_x", this.open_gen),
                             &mut this.step_x_mag,
                         ) {
@@ -1427,7 +1473,7 @@ impl CurveEditorDialogState {
                             ui,
                             &mut this.step_axis_mode,
                             StepAxisMode::Height,
-                            "Boy basamak\n(May):",
+                            tr_en("Boy basamak\n(May):", "Height step\n(Rows):"),
                             ("curve_tb_step_y", this.open_gen),
                             &mut this.step_y_mag,
                         ) {
@@ -1436,11 +1482,14 @@ impl CurveEditorDialogState {
                     };
                     let draw_options = |ui: &mut Ui, this: &mut Self, regen: &mut bool| {
                         // `May Katı:` dropdown-only (`-`, `2 (Çift May)`, `3..=20`, `24`, `30`)
-                        let mult_tip = "Her kavis basamağının boyunu (may) seçilen sayının katı olarak hesaplar.\nÖrn: 2 = Çift May, 3 = Çelik.\nToplam boy seçilen sayının katı olmalıdır.";
+                        let mult_tip = tr_en(
+                            "Her kavis basamağının boyunu (may) seçilen sayının katı olarak hesaplar.\nÖrn: 2 = Çift May, 3 = Çelik.\nToplam boy seçilen sayının katı olmalıdır.",
+                            "Calculates each curve step height (rows) as a multiple of the selected number.\nE.g.: 2 = Even Rows, 3 = 3-row repeat.\nTotal height must be a multiple of the selected number.",
+                        );
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
-                                egui::RichText::new("May\nKatı:")
+                                egui::RichText::new(tr_en("May\nKatı:", "Row\nMult.:"))
                                     .font(regular_font(10.2))
                                     .color(colors::TEXT_BLACK),
                             )
@@ -1449,7 +1498,7 @@ impl CurveEditorDialogState {
                             let cur_mult = this.row_multiple.max(1);
                             let sel_mult_txt = match cur_mult {
                                 1 => "-".to_string(),
-                                2 => "2 (Çift)".to_string(),
+                                2 => tr_en("2 (Çift)", "2 (Even)").to_string(),
                                 m => m.to_string(),
                             };
                             let prev_m = this.row_multiple;
@@ -1459,13 +1508,13 @@ impl CurveEditorDialogState {
                             ];
                             let combo_resp = win32_combo_scope(ui, |ui| {
                                 egui::ComboBox::from_id_salt(("curve_row_mult_dd", this.open_gen))
-                                    .width(66.0)
+                                    .width(if is_en() { 72.0 } else { 66.0 })
                                     .selected_text(sel_mult_txt)
                                     .show_ui(ui, |ui| {
                                         for &m in &mult_opts {
                                             let lbl = match m {
                                                 1 => "-".to_string(),
-                                                2 => "2 (Çift May)".to_string(),
+                                                2 => tr_en("2 (Çift May)", "2 (Even Rows)").to_string(),
                                                 v => v.to_string(),
                                             };
                                             ui.selectable_value(&mut this.row_multiple, m, lbl);
@@ -1490,8 +1539,11 @@ impl CurveEditorDialogState {
                         });
 
                         ui.add_enabled_ui(this.row_multiple <= 1, |ui| {
-                            if win32_checkbox(ui, &mut this.single_system, "Sol/Sağ\nKayık")
-                                .on_hover_text("Aynalamayı bozmadan sol çizgiler ile sağ çizgiler arasında 1 may kayık çizdirir,\nMekik tarafında reglan attırmak için ya da arttırmayı girişte kaptırmak için kullanabilirsiniz.")
+                            if win32_checkbox(ui, &mut this.single_system, tr_en("Sol/Sağ\nKayık", "L/R\nOffset"))
+                                .on_hover_text(tr_en(
+                                    "Aynalamayı bozmadan sol çizgiler ile sağ çizgiler arasında 1 may kayık çizdirir,\nMekik tarafında reglan attırmak için ya da arttırmayı girişte kaptırmak için kullanabilirsiniz.",
+                                    "Offsets left and right lines by 1 row without breaking mirroring,\nuseful for single-system narrowing or widening on the yarn carrier side.",
+                                ))
                                 .changed()
                             {
                                 if this.single_system {
@@ -1507,11 +1559,14 @@ impl CurveEditorDialogState {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
-                                egui::RichText::new("Min\nMay:")
+                                egui::RichText::new(tr_en("Min\nMay:", "Min\nRows:"))
                                     .font(regular_font(10.2))
                                     .color(colors::TEXT_BLACK),
                             )
-                            .on_hover_text("Formüldeki en küçük boy (may) basamağını sınırla ('-' = serbest, 1..9 = en az o kadar may)\nÖrn: hesaplamaya göre 0 may istemiyorsan 1 yapabilirsin.");
+                            .on_hover_text(tr_en(
+                                "Formüldeki en küçük boy (may) basamağını sınırla ('-' = serbest, 1..9 = en az o kadar may)\nÖrn: hesaplamaya göre 0 may istemiyorsan 1 yapabilirsin.",
+                                "Clamp minimum row step height in formula ('-' = free, 1..9 = minimum rows).\nE.g.: set 1 to avoid 0-row steps.",
+                            ));
                             let prev_min = this.min_step_height;
                             let sel_txt = if this.min_step_height <= 0 {
                                 "-".to_string()
@@ -1551,13 +1606,13 @@ impl CurveEditorDialogState {
                                 ui.add_space(6.0);
                                 ui.separator();
                                 ui.add_space(4.0);
-                                ui.label(egui::RichText::new("Kavis:").font(regular_font(11.0)));
+                                ui.label(egui::RichText::new(tr_en("Kavis:", "Curve:")).font(regular_font(11.0)));
                                 let prev_depth = this.j_depth;
                                 let j_depth_label = |d: i32| -> &'static str {
                                     match d {
-                                        -1 => "Yumuşak",
-                                        1 => "Derin",
-                                        2 => "Çok Derin",
+                                        -1 => tr_en("Yumuşak", "Gentle"),
+                                        1 => tr_en("Derin", "Deep"),
+                                        2 => tr_en("Çok Derin", "Very Deep"),
                                         _ => "Normal",
                                     }
                                 };
@@ -1567,7 +1622,7 @@ impl CurveEditorDialogState {
                                         "curve_j_depth",
                                         this.open_gen,
                                     ))
-                                    .width(74.0)
+                                    .width(78.0)
                                     .selected_text(j_depth_label(this.j_depth))
                                     .show_ui(ui, |ui| {
                                         for &d in &j_opts {
@@ -1620,9 +1675,10 @@ impl CurveEditorDialogState {
                     }
                 });
                 if !formula_params_enabled {
-                    row2_resp.response.on_disabled_hover_text(
+                    row2_resp.response.on_disabled_hover_text(tr_en(
                         "Özel/elle düzenlenmiş eğride formül parametreleri pasiftir. Yeniden hesaplamak için üstten /, J, Ters J veya S seçin.",
-                    );
+                        "Formula parameters are disabled on a custom/manually edited curve. Select /, J, Reverse J, or S above to recalculate.",
+                    ));
                 }
             });
     }
@@ -1632,16 +1688,20 @@ impl CurveEditorDialogState {
         let open_gen = self.open_gen;
         let table_gen = self.table_gen;
 
-        let w_hdr = if is_widening { "En\n+++" } else { "En\n---" };
+        let w_hdr = if is_widening {
+            tr_en("En\n+++", "W\n+++")
+        } else {
+            tr_en("En\n---", "W\n---")
+        };
         let col_specs: [(&str, f32); 8] = [
             ("", 30.0),
-            ("Faktör", 62.0),
-            ("Grup", 48.0),
-            ("Boy", 62.0),
-            ("En", 62.0),
-            ("Faktör", 58.0),
+            (tr_en("Faktör", "Factor"), 62.0),
+            (tr_en("Grup", "Group"), 48.0),
+            (tr_en("Boy", "Height"), 62.0),
+            (tr_en("En", "Width"), 62.0),
+            (tr_en("Faktör", "Factor"), 58.0),
             (w_hdr, 52.0),
-            ("En\n\\\\\\", 52.0),
+            (tr_en("En\n\\\\\\", "W\n\\\\\\"), 52.0),
         ];
         let base_total_w: f32 = col_specs.iter().map(|(_, w)| *w).sum();
 
@@ -2198,7 +2258,7 @@ impl CurveEditorDialogState {
                                                     .collect();
                                                 let can_del = !valid_sel.is_empty();
                                                 if ui
-                                                    .add_enabled(can_del, egui::Button::new("Satır Sil"))
+                                                    .add_enabled(can_del, egui::Button::new(tr_en("Satır Sil", "Delete Row")))
                                                     .clicked()
                                                 {
                                                     pending_ctx_delete = true;
@@ -2212,9 +2272,9 @@ impl CurveEditorDialogState {
                                                     || (valid_sel.len() >= 2
                                                         && valid_sel.windows(2).all(|w| w[1] == w[0] + 1));
                                                 let grp_lbl = if all_grouped {
-                                                    "Gruplandırmayı Kaldır"
+                                                    tr_en("Gruplandırmayı Kaldır", "Ungroup")
                                                 } else {
-                                                    "Grupla"
+                                                    tr_en("Grupla", "Group")
                                                 };
                                                 if ui
                                                     .add_enabled(can_group, egui::Button::new(grp_lbl))
@@ -2332,8 +2392,10 @@ impl CurveEditorDialogState {
                 let none = egui::Modifiers::NONE;
                 let shift = egui::Modifiers::SHIFT;
                 let ctrl_a = i.consume_key(egui::Modifiers::CTRL, Key::A);
-                let ctrl_c = i.consume_key(egui::Modifiers::CTRL, Key::C);
-                let ctrl_v = i.consume_key(egui::Modifiers::CTRL, Key::V);
+                let copy_ev = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                let paste_ev = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+                let ctrl_c = copy_ev || i.consume_key(egui::Modifiers::CTRL, Key::C);
+                let ctrl_v = paste_ev || i.consume_key(egui::Modifiers::CTRL, Key::V);
                 let del_key = i.consume_key(none, Key::Delete);
                 let ins_key = i.consume_key(none, Key::Insert);
                 let down = i.consume_key(none, Key::ArrowDown);
@@ -2375,6 +2437,15 @@ impl CurveEditorDialogState {
             self.selected_steps = (0..row_count).collect();
         } else if ctrl_c {
             self.copy_selected_steps_to_clipboard();
+            if !self.copied_steps.is_empty() {
+                let txt: String = self
+                    .copied_steps
+                    .iter()
+                    .map(|s| format!("{}\t{}", s.step_height, s.step_width))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ui.ctx().copy_text(txt);
+            }
         } else if ctrl_v && !self.copied_steps.is_empty() {
             self.paste_steps_from_clipboard();
         } else if del_key {
@@ -2515,11 +2586,19 @@ impl CurveEditorDialogState {
                                 }
                             };
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "Değişim: Boy {}   |   En {}",
-                                    fmt_diff(diff_dy),
-                                    fmt_diff(diff_dx)
-                                ))
+                                egui::RichText::new(if is_en() {
+                                    format!(
+                                        "Change: Height {}   |   Width {}",
+                                        fmt_diff(diff_dy),
+                                        fmt_diff(diff_dx)
+                                    )
+                                } else {
+                                    format!(
+                                        "Değişim: Boy {}   |   En {}",
+                                        fmt_diff(diff_dy),
+                                        fmt_diff(diff_dx)
+                                    )
+                                })
                                 .font(bold_font(10.5))
                                 .color(fg),
                             );
@@ -2935,7 +3014,12 @@ impl CurveEditorDialogState {
         }
 
         // Top-left caption badge
-        let title_txt = format!("{} ({} basamak)", self.active_curve_label(), self.steps.len());
+        let title_txt = format!(
+            "{} ({} {})",
+            self.active_curve_label(),
+            self.steps.len(),
+            tr_en("basamak", "steps")
+        );
         painter.text(
             pos2(rect.left() + 6.0, rect.top() + 5.0),
             Align2::LEFT_TOP,
@@ -2963,7 +3047,7 @@ impl CurveEditorDialogState {
             painter.text(
                 clr_rect.center(),
                 Align2::CENTER_CENTER,
-                "Noktaları temizle",
+                tr_en("Noktaları temizle", "Clear points"),
                 regular_font(9.5),
                 colors::TEXT_BLACK,
             );
@@ -2986,12 +3070,18 @@ impl CurveEditorDialogState {
         painter.text(
             pos2(rect.right() - 6.0, rect.bottom() - 5.0),
             Align2::RIGHT_BOTTOM,
-            "Sağ tık: nokta ekle/sil • Sürükle: kavis",
+            tr_en(
+                "Sağ tık: nokta ekle/sil • Sürükle: kavis",
+                "Right-click: add/remove point • Drag: curve",
+            ),
             regular_font(9.5),
             colors::TEXT_SECONDARY,
         );
         if hovered_ctrl.is_some() {
-            resp.on_hover_text("Sürükle: kavis ayarla • Sağ tık: bu noktayı sil");
+            resp.on_hover_text(tr_en(
+                "Sürükle: kavis ayarla • Sağ tık: bu noktayı sil",
+                "Drag: adjust curve • Right-click: remove point",
+            ));
         }
     }
 
@@ -3091,17 +3181,39 @@ impl CurveEditorDialogState {
         if eff_mult >= 3 {
             let abs_dy = self.target_dy.abs();
             let (steps, rem_dy) = generate_curve_steps_with_row_multiple(&params, eff_mult);
+            let mut msgs: Vec<String> = Vec::new();
+            if params.min_step_height > 0 {
+                let eff_min_h = ((params.min_step_height + eff_mult - 1) / eff_mult) * eff_mult;
+                let feas_params = CurveGenParams {
+                    parity_mode: CourseParityMode::Any,
+                    min_step_height: eff_min_h,
+                    control_points: Vec::new(),
+                    ..params
+                };
+                let feas = check_curve_feasibility(&feas_params);
+                if !feas.feasible {
+                    if let Some(w) = feas.warning_tr {
+                        msgs.push(w);
+                    }
+                }
+            }
             if rem_dy != 0 {
                 let rem_abs = rem_dy.abs();
-                self.notice = Some((
+                msgs.push(if is_en() {
+                    format!(
+                        "Total height must be a multiple of {eff_mult} for Row Mult. {eff_mult} (current: {abs_dy}). Remainder {rem_abs} rows added to last step."
+                    )
+                } else {
                     format!(
                         "May Katı {eff_mult} için toplam boy {eff_mult}'ün katı olmalıdır (mevcut: {abs_dy}). Artan {rem_abs} may son basamağa eklendi."
-                    ),
-                    true,
-                ));
-            } else {
-                self.notice = None;
+                    )
+                });
             }
+            self.notice = if msgs.is_empty() {
+                None
+            } else {
+                Some((msgs.join("\n"), true))
+            };
             self.steps = steps;
         } else {
             let feas = check_curve_feasibility(&params);
@@ -3111,6 +3223,25 @@ impl CurveEditorDialogState {
                 self.notice = None;
             }
             self.steps = generate_curve_steps(&params);
+        }
+        let (gen_dx, gen_dy) = curve_steps_sum_slice(&self.steps);
+        if (self.target_dx != 0 || self.target_dy != 0)
+            && (gen_dx != self.target_dx || gen_dy != self.target_dy)
+        {
+            self.notice = Some((
+                if is_en() {
+                    format!(
+                        "Warning: Formula total ({gen_dy}×{gen_dx}) does not match target ({}×{})! Please check the table before clicking OK.",
+                        self.target_dy, self.target_dx
+                    )
+                } else {
+                    format!(
+                        "Uyarı: Formül toplamı ({gen_dy}×{gen_dx}) hedef ölçüyle ({}×{}) uyuşmuyor! Tamam'a basmadan önce tabloyu kontrol edin.",
+                        self.target_dy, self.target_dx
+                    )
+                },
+                true,
+            ));
         }
         self.table_gen = self.table_gen.wrapping_add(1);
         self.selected_steps.clear();
@@ -3173,9 +3304,23 @@ impl CurveEditorDialogState {
             self.reverse_j_active = false;
             self.notice = None;
         } else if valid.len() < 2 {
-            self.notice = Some(("Gruplamak için en az 2 bitişik satır seçin.".into(), true));
+            self.notice = Some((
+                tr_en(
+                    "Gruplamak için en az 2 bitişik satır seçin.",
+                    "Select at least 2 adjacent rows to group.",
+                )
+                .into(),
+                true,
+            ));
         } else if !valid.windows(2).all(|w| w[1] == w[0] + 1) {
-            self.notice = Some(("Gruplamak için bitişik satırları seçin.".into(), true));
+            self.notice = Some((
+                tr_en(
+                    "Gruplamak için bitişik satırları seçin.",
+                    "Select adjacent rows to group.",
+                )
+                .into(),
+                true,
+            ));
         } else {
             let next_g = self
                 .steps
@@ -3310,7 +3455,7 @@ impl CurveEditorDialogState {
         if !self.has_pending_changes() {
             return;
         }
-        undo.push("Çizgi editörü", doc);
+        undo.push(tr_en("Çizgi editörü", "Line editor"), doc);
         let hdr = doc.header.clone();
         let is_mm_doc = hdr.input_format == stoll_kalip_editoru::model::InputFormat::Mm;
         let endline_dists_mm = if is_mm_doc {
@@ -3407,6 +3552,59 @@ impl CurveEditorDialogState {
                             }
                         }
                         self.steps = cv.steps.clone();
+                        // If all curve steps share a uniform narrowing/widening/fade-out width,
+                        // keep the line's active module width (respecting `FuerAlleStrickarten`)
+                        // synchronized so the main grid and M1plus stay 1:1 consistent.
+                        if let Some(first_st) = cv.steps.first() {
+                            let uniform_nw = cv
+                                .steps
+                                .iter()
+                                .all(|s| s.narrowing_width == first_st.narrowing_width)
+                                .then_some(first_st.narrowing_width);
+                            let uniform_ww = cv
+                                .steps
+                                .iter()
+                                .all(|s| s.widening_width == first_st.widening_width)
+                                .then_some(first_st.widening_width);
+                            let uniform_fw = cv
+                                .steps
+                                .iter()
+                                .all(|s| s.fade_out_width == first_st.fade_out_width)
+                                .then_some(first_st.fade_out_width);
+                            match line.function {
+                                LineFunction::Narrowing | LineFunction::NarrowingMulti => {
+                                    if let (Some(w), Some(ref mut n)) =
+                                        (uniform_nw, line.narrowing.as_mut())
+                                    {
+                                        stoll_kalip_editoru::math::operations::set_active_module_width_on_list(
+                                            &mut n.modules,
+                                            n.for_all_structures,
+                                            w,
+                                        );
+                                    }
+                                }
+                                LineFunction::Widening => {
+                                    if let (Some(w), Some(ref mut wd)) =
+                                        (uniform_ww, line.widening.as_mut())
+                                    {
+                                        stoll_kalip_editoru::math::operations::set_active_module_width_on_list(
+                                            &mut wd.modules,
+                                            wd.for_all_structures,
+                                            w,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if let (Some(w), Some(ref mut f)) = (uniform_fw, line.fade_out.as_mut())
+                            {
+                                stoll_kalip_editoru::math::operations::set_active_module_width_on_list(
+                                    &mut f.modules,
+                                    f.for_all_structures,
+                                    w,
+                                );
+                            }
+                        }
                         line.curve_meta = Some(CurveEditorMeta {
                             form: self.curve_form,
                             reverse_j: self.reverse_j_active,
@@ -3454,12 +3652,21 @@ impl CurveEditorDialogState {
         self.initial_dy = committed_dy;
         self.had_initial_curve = !self.steps.is_empty();
         state.set_status(
-            format!(
-                "Eğri güncellendi (Satır {}, {} - {} basamak).",
-                req.line_idx + 1,
-                self.active_curve_label(),
-                self.steps.len()
-            ),
+            if is_en() {
+                format!(
+                    "Curve updated (Row {}, {} - {} steps).",
+                    req.line_idx + 1,
+                    self.active_curve_label(),
+                    self.steps.len()
+                )
+            } else {
+                format!(
+                    "Eğri güncellendi (Satır {}, {} - {} basamak).",
+                    req.line_idx + 1,
+                    self.active_curve_label(),
+                    self.steps.len()
+                )
+            },
             false,
         );
     }
@@ -3998,9 +4205,13 @@ fn attach_curve_window_owner(always_on_top: bool) -> bool {
             }
             let title = String::from_utf16_lossy(&buf[..len as usize]);
             let found = &mut *(lparam as *mut Found);
-            if title.starts_with("Çizgi editörü") {
+            if title.starts_with("Çizgi editörü") || title.starts_with("Line editor") {
                 found.curve_hwnd = hwnd;
-            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+            } else if title.contains("Kalıp Editörü")
+                || title.contains("Shape Editor")
+                || title.contains("Pattern Editor")
+                || found.main_hwnd == 0
+            {
                 found.main_hwnd = hwnd;
             }
         }
@@ -4081,11 +4292,19 @@ fn handoff_focus_from_curve_editor() {
             }
             let title = String::from_utf16_lossy(&buf[..len as usize]);
             let found = &mut *(lparam as *mut Found);
-            if title.starts_with("Çizgi editörü") {
+            if title.starts_with("Çizgi editörü") || title.starts_with("Line editor") {
                 found.curve_hwnd = hwnd;
-            } else if title.starts_with("Sol çizgiler") || title.starts_with("Sağ çizgiler") {
+            } else if title.starts_with("Sol çizgiler")
+                || title.starts_with("Sağ çizgiler")
+                || title.starts_with("Left lines")
+                || title.starts_with("Right lines")
+            {
                 found.props_hwnd = hwnd;
-            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+            } else if title.contains("Kalıp Editörü")
+                || title.contains("Shape Editor")
+                || title.contains("Pattern Editor")
+                || found.main_hwnd == 0
+            {
                 found.main_hwnd = hwnd;
             }
         }
@@ -4151,7 +4370,7 @@ fn focus_curve_editor_window() {
                 return 1;
             }
             let title = String::from_utf16_lossy(&buf[..len as usize]);
-            if title.starts_with("Çizgi editörü") {
+            if title.starts_with("Çizgi editörü") || title.starts_with("Line editor") {
                 *(lparam as *mut Hwnd) = hwnd;
             }
         }

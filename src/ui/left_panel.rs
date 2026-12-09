@@ -1,5 +1,6 @@
 ﻿use egui::{vec2, Align, Color32, CornerRadius, Margin, Rect, Sense, Stroke, StrokeKind, Ui};
 
+use stoll_kalip_editoru::i18n::tr_en;
 use stoll_kalip_editoru::math::{
     element_distance_from_top, mm_to_stitches, recalc_all_auto_line_functions, round2,
     set_element_distance_from_bottom, set_element_distance_from_top, stitches_to_mm,
@@ -20,17 +21,17 @@ use crate::ui::{
 
 fn element_short_tag_tr(art_tag_id: i32) -> &'static str {
     match art_tag_id {
-        1 => "Ana",
-        2 => "Yaka",
-        3 => "Kol",
-        4 => "Delik",
-        5 => "Tik",
-        6 => "Açık",
-        7 => "Yaka-İ",
-        8 => "Del-İ",
-        9 => "Açık-İ",
-        10 => "Pens",
-        _ => "Ana",
+        1 => tr_en("Ana", "Basic"),
+        2 => tr_en("Yaka", "Neck"),
+        3 => tr_en("Kol", "Slv"),
+        4 => tr_en("Delik", "Hole"),
+        5 => tr_en("Tik", "Gore"),
+        6 => tr_en("Açık", "Open"),
+        7 => tr_en("Yaka-İ", "Neck-M"),
+        8 => tr_en("Del-İ", "Hole-M"),
+        9 => tr_en("Açık-İ", "Open-M"),
+        10 => tr_en("Pens", "Dart"),
+        _ => tr_en("Ana", "Basic"),
     }
 }
 
@@ -67,9 +68,14 @@ pub fn show_elements_strip(
                 ui.set_height(24.0);
                 ui.spacing_mut().item_spacing = vec2(5.0, 0.0);
                 ui.label(
-                    egui::RichText::new(format!("Elemanlar ({}/{})", elem_idx + 1, elem_count))
-                        .font(bold_font(11.5))
-                        .color(colors::TEXT_BLACK),
+                    egui::RichText::new(format!(
+                        "{} ({}/{})",
+                        tr_en("Elemanlar", "Elements"),
+                        elem_idx + 1,
+                        elem_count
+                    ))
+                    .font(bold_font(11.5))
+                    .color(colors::TEXT_BLACK),
                 );
                 if elem_count > 1 {
                     let all_active = state.all_elements_selected;
@@ -119,23 +125,29 @@ pub fn show_elements_strip(
                         .add(egui::Shape::line(eye_pts_bot.to_vec(), Stroke::new(1.3_f32, icon_col)));
                     ui.painter().circle_filled(c, 2.0, icon_col);
                     if btn_resp
-                        .on_hover_text("Tüm elemanları çizimde göster")
+                        .on_hover_text(tr_en(
+                            "Tüm elemanları çizimde göster",
+                            "Show all elements in drawing",
+                        ))
                         .clicked()
                     {
                         state.all_elements_selected = true;
                     }
                 }
-                if win32_button(ui, "+ Ekle", vec2(52.0, 20.0), true).clicked() {
+                if win32_button(ui, tr_en("+ Ekle", "+ Add"), vec2(52.0, 20.0), true).clicked() {
                     actions.push(AppAction::AddElement);
                 }
-                if win32_button(ui, "Sil", vec2(36.0, 20.0), is_secondary).clicked() {
+                if win32_button(ui, tr_en("Sil", "Del"), vec2(36.0, 20.0), is_secondary).clicked() {
                     actions.push(AppAction::DeleteElement);
                 }
-                if is_neckline && win32_button(ui, "Yaka Öz.", vec2(58.0, 20.0), true).clicked() {
+                if is_neckline
+                    && win32_button(ui, tr_en("Yaka Öz.", "Neck Prp"), vec2(60.0, 20.0), true)
+                        .clicked()
+                {
                     actions.push(AppAction::OpenNecklineProps);
                 }
                 let mut m = cur_mirrored;
-                if win32_checkbox(ui, &mut m, "Aynalama").changed() {
+                if win32_checkbox(ui, &mut m, tr_en("Aynalama", "Mirroring")).changed() {
                     actions.push(AppAction::MirrorToggled(m));
                 }
                 if !is_secondary {
@@ -162,7 +174,10 @@ pub fn show_elements_strip(
                                     .frame(false)
                                     .desired_width(28.0)
                                     .show(ui);
-                                let te_resp = te_out.response.on_hover_text("Yarım şekil mesafesi");
+                                let te_resp = te_out.response.on_hover_text(tr_en(
+                                    "Yarım şekil mesafesi",
+                                    "Distance between halves",
+                                ));
                                 if te_resp.gained_focus() {
                                     let mut st = te_out.state;
                                     let len = buf.chars().count();
@@ -205,13 +220,19 @@ pub fn show_elements_strip(
                                         .corner_radius(CornerRadius::ZERO)
                                         .min_size(vec2(16.0, 16.0)),
                                     )
-                                    .on_hover_text("Yarım şekil mesafesi");
+                                    .on_hover_text(tr_en(
+                                        "Yarım şekil mesafesi",
+                                        "Distance between halves",
+                                    ));
                                 if arrow_btn.clicked() {
                                     ui.memory_mut(|m| m.toggle_popup(popup_id));
                                 }
                             });
                         });
-                        let resp_hover = frame_resp.response.on_hover_text("Yarım şekil mesafesi");
+                        let resp_hover = frame_resp.response.on_hover_text(tr_en(
+                            "Yarım şekil mesafesi",
+                            "Distance between halves",
+                        ));
                         cycle_combo_on_wheel(ui, &resp_hover, &mut dh, &dh_opts);
                         egui::popup_below_widget(
                             ui,
@@ -235,7 +256,10 @@ pub fn show_elements_strip(
                 }
             });
             if let Some(dh) = pending_header_dist_halves {
-                undo.push("Yarım şekillerin mesafesi", doc);
+                undo.push(
+                    tr_en("Yarım şekillerin mesafesi", "Distance between halves"),
+                    doc,
+                );
                 if let Some(el) = doc.elements.get_mut(elem_idx) {
                     el.distance_halves = dh;
                     doc.dirty = true;
@@ -436,7 +460,7 @@ pub fn show_elements_strip(
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                             ui.label(
-                                egui::RichText::new("Tür:")
+                                egui::RichText::new(tr_en("Tür:", "Type:"))
                                     .font(regular_font(10.5))
                                     .color(colors::TEXT_SECONDARY),
                             );
@@ -445,7 +469,7 @@ pub fn show_elements_strip(
                                     win32_combo_scope(ui, |ui| {
                                         egui::ComboBox::from_id_salt("studio_elem_tur_primary")
                                             .width(tur_w)
-                                            .selected_text("Ana Kesim")
+                                            .selected_text(tr_en("Ana Kesim", "Basic shape"))
                                             .show_ui(ui, |_| {});
                                     });
                                 });
@@ -470,8 +494,12 @@ pub fn show_elements_strip(
                                         .width(tur_w)
                                         .selected_text(cur_lbl)
                                         .show_ui(ui, |ui| {
-                                            for &(id, lbl) in &allowed_types {
-                                                ui.selectable_value(&mut art_id, id, lbl);
+                                            for &(id, _) in &allowed_types {
+                                                ui.selectable_value(
+                                                    &mut art_id,
+                                                    id,
+                                                    element_art_label_tr(id),
+                                                );
                                             }
                                         })
                                         .response
@@ -485,7 +513,7 @@ pub fn show_elements_strip(
                             }
 
                             ui.label(
-                                egui::RichText::new("Ad:")
+                                egui::RichText::new(tr_en("Ad:", "Name:"))
                                     .font(regular_font(10.5))
                                     .color(colors::TEXT_SECONDARY),
                             );
@@ -539,8 +567,16 @@ pub fn show_elements_strip(
                         } else {
                             format!("{:.0}", el.offset_x_stitches_base)
                         };
-                        let x_unit = if is_mm_mode { "mm" } else { "iğne" };
-                        let y_unit = if is_mm_mode { "mm" } else { "may" };
+                        let x_unit = if is_mm_mode {
+                            "mm"
+                        } else {
+                            tr_en("iğne", "sts")
+                        };
+                        let y_unit = if is_mm_mode {
+                            "mm"
+                        } else {
+                            tr_en("may", "rows")
+                        };
 
                         if is_secondary {
                             let stack_xy = ui.available_width() < 250.0;
@@ -549,7 +585,7 @@ pub fn show_elements_strip(
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.label(
-                                        egui::RichText::new("x mesafesi")
+                                        egui::RichText::new(tr_en("x mesafesi", "x distance"))
                                             .font(bold_font(10.0))
                                             .color(colors::TEXT_BLACK),
                                     );
@@ -557,12 +593,16 @@ pub fn show_elements_strip(
                                 });
                                 egui::Grid::new(("studio_x_pos_grid", elem_idx))
                                     .num_columns(2)
+                                    .min_col_width(66.0)
                                     .spacing([4.0, 4.0])
                                     .show(ui, |ui| {
                                         ui.label(
-                                            egui::RichText::new("Orta eksen:")
-                                                .font(regular_font(9.8))
-                                                .color(colors::TEXT_SECONDARY),
+                                            egui::RichText::new(tr_en(
+                                                "Orta eksen:",
+                                                "Center axis:",
+                                            ))
+                                            .font(regular_font(9.8))
+                                            .color(colors::TEXT_SECONDARY),
                                         );
                                         if let Some(txt) = win32_numeric_text_edit(
                                             ui,
@@ -582,9 +622,12 @@ pub fn show_elements_strip(
                                         ui.end_row();
 
                                         ui.label(
-                                            egui::RichText::new("Ana kesimin\norta ekseni:")
-                                                .font(regular_font(9.5))
-                                                .color(colors::TEXT_SECONDARY),
+                                            egui::RichText::new(tr_en(
+                                                "Ana kesimin\norta ekseni:",
+                                                "Center axis of\nbasic shape:",
+                                            ))
+                                            .font(regular_font(9.5))
+                                            .color(colors::TEXT_SECONDARY),
                                         );
                                         if let Some(txt) = win32_numeric_text_edit(
                                             ui,
@@ -609,7 +652,7 @@ pub fn show_elements_strip(
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.label(
-                                        egui::RichText::new("y mesafesi")
+                                        egui::RichText::new(tr_en("y mesafesi", "y distance"))
                                             .font(bold_font(10.0))
                                             .color(colors::TEXT_BLACK),
                                     );
@@ -625,7 +668,7 @@ pub fn show_elements_strip(
                                             ui,
                                             &mut y_ref,
                                             YReferenceLine::BaseLine,
-                                            "Zemin çizgi",
+                                            tr_en("Zemin çizgi", "Base line"),
                                         )
                                         .changed()
                                         {
@@ -657,7 +700,7 @@ pub fn show_elements_strip(
                                             ui,
                                             &mut y_ref,
                                             YReferenceLine::EndLine,
-                                            "Bitiş çizgisi",
+                                            tr_en("Bitiş çizgisi", "End line"),
                                         )
                                         .changed()
                                         {
@@ -710,37 +753,53 @@ pub fn show_elements_strip(
                                 .fill(colors::INPUT_DISABLED_BG)
                                 .corner_radius(CornerRadius::same(4))
                                 .stroke(Stroke::new(1.0_f32, colors::BORDER_LIGHT))
-                                .inner_margin(Margin::symmetric(8, 6))
+                                .inner_margin(Margin::symmetric(6, 5))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        ui.label(
-                                            egui::RichText::new("x mesafesi:")
-                                                .font(bold_font(10.5))
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.label(
+                                                egui::RichText::new(tr_en(
+                                                    "x mesafesi",
+                                                    "x distance",
+                                                ))
+                                                .font(bold_font(10.0))
                                                 .color(colors::TEXT_BLACK),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new("Orta eksen:")
-                                                .font(regular_font(10.5))
-                                                .color(colors::TEXT_SECONDARY),
-                                        );
-                                        if let Some(txt) = win32_numeric_text_edit(
-                                            ui,
-                                            ("studio_off_x", elem_idx),
-                                            disp_x,
-                                            56.0,
-                                            true,
-                                        ) {
-                                            if let Ok(v) =
-                                                txt.trim().replace(',', ".").parse::<f64>()
-                                            {
-                                                if v.is_finite() {
-                                                    pending_offset_x = Some(v);
+                                            );
+                                            unit_badge(ui, x_unit);
+                                        });
+                                        egui::Grid::new(("studio_x_pos_primary_grid", elem_idx))
+                                            .num_columns(2)
+                                            .min_col_width(66.0)
+                                            .spacing([4.0, 4.0])
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(tr_en(
+                                                        "Orta eksen:",
+                                                        "Center axis:",
+                                                    ))
+                                                    .font(regular_font(9.8))
+                                                    .color(colors::TEXT_SECONDARY),
+                                                );
+                                                if let Some(txt) = win32_numeric_text_edit(
+                                                    ui,
+                                                    ("studio_off_x", elem_idx),
+                                                    disp_x,
+                                                    40.0,
+                                                    true,
+                                                ) {
+                                                    if let Ok(v) =
+                                                        txt.trim().replace(',', ".").parse::<f64>()
+                                                    {
+                                                        if v.is_finite() {
+                                                            pending_offset_x = Some(v);
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        }
-                                        unit_badge(ui, x_unit);
+                                                ui.end_row();
+                                            });
                                     });
                                 });
                         }
@@ -748,7 +807,7 @@ pub fn show_elements_strip(
                 }
 
                 if let Some(art_id) = pending_art_tag {
-                    undo.push("Eleman türü", doc);
+                    undo.push(tr_en("Eleman türü", "Element type"), doc);
                     let default_basic_sw = doc
                         .basic_element()
                         .map(|e| e.start_width)
@@ -778,14 +837,14 @@ pub fn show_elements_strip(
                     }
                 }
                 if let Some(new_name) = pending_name {
-                    undo.push("Eleman adı", doc);
+                    undo.push(tr_en("Eleman adı", "Element name"), doc);
                     if let Some(el) = doc.elements.get_mut(elem_idx) {
                         el.name = new_name;
                         doc.dirty = true;
                     }
                 }
                 if let Some(y_ref) = pending_y_ref {
-                    undo.push("Referans çizgisi", doc);
+                    undo.push(tr_en("Referans çizgisi", "Reference line"), doc);
                     if let Some(el) = doc.elements.get_mut(elem_idx) {
                         el.y_ref_line = y_ref;
                         doc.dirty = true;
@@ -793,7 +852,7 @@ pub fn show_elements_strip(
                 }
 
                 if let Some(v) = pending_offset_x {
-                    undo.push("Orta eksen", doc);
+                    undo.push(tr_en("Orta eksen", "Center axis"), doc);
                     if let Some(el) = doc.elements.get_mut(elem_idx) {
                         if is_mm_mode {
                             el.offset_x_mm = round2(v);
@@ -807,7 +866,10 @@ pub fn show_elements_strip(
                     }
                 }
                 if let Some(v) = pending_offset_x_base {
-                    undo.push("Ana kesimin orta ekseni", doc);
+                    undo.push(
+                        tr_en("Ana kesimin orta ekseni", "Center axis of basic shape"),
+                        doc,
+                    );
                     if let Some(el) = doc.elements.get_mut(elem_idx) {
                         if is_mm_mode {
                             el.offset_x_mm_base = round2(v);
@@ -823,14 +885,14 @@ pub fn show_elements_strip(
                 if let Some(v) = pending_y_bottom {
                     let snap = doc.clone();
                     match set_element_distance_from_bottom(doc, elem_idx, v, is_mm_mode) {
-                        Ok(()) => undo.push("y mesafesi", &snap),
+                        Ok(()) => undo.push(tr_en("y mesafesi", "y distance"), &snap),
                         Err(e) => state.set_status(e, true),
                     }
                 }
                 if let Some(v) = pending_y_top {
                     let snap = doc.clone();
                     match set_element_distance_from_top(doc, elem_idx, v, is_mm_mode) {
-                        Ok(()) => undo.push("y mesafesi", &snap),
+                        Ok(()) => undo.push(tr_en("y mesafesi", "y distance"), &snap),
                         Err(e) => state.set_status(e, true),
                     }
                 }

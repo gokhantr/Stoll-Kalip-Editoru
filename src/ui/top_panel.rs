@@ -1,6 +1,7 @@
 ﻿use egui::{vec2, Align, Color32, CornerRadius, Frame, Layout, Margin, Sense, Stroke, Ui};
 
 use stoll_kalip_editoru::catalog::StollCatalog;
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::math::{rows_to_mm, stitches_to_mm, DocumentGeometry};
 use stoll_kalip_editoru::model::{DisplayUnit, FormDocument, LineSide, UndoStack};
 
@@ -216,9 +217,11 @@ pub fn show_summary_strip(
     let avail_w = ui.available_width();
     let scale = (1.0 + ((avail_w - 560.0) / 560.0).max(0.0) * 0.24).clamp(1.0, 1.24);
     let side_lbl = match side {
-        LineSide::Left => "Sol",
-        LineSide::Right => "Sağ",
+        LineSide::Left => tr_en("Sol", "Left"),
+        LineSide::Right => tr_en("Sağ", "Right"),
     };
+    let rows_u = tr_en("may", "rows");
+    let sts_u = tr_en("iğne", "sts");
 
     studio_card_frame()
         .inner_margin(Margin::symmetric(
@@ -252,9 +255,9 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::VerticalArrow,
-                            "Boy:",
-                            "0 → 0 may",
-                            "(0 may)",
+                            tr_en("Boy:", "Height:"),
+                            &format!("0 → 0 {rows_u}"),
+                            &format!("(0 {rows_u})"),
                             if show_cm { "0.0 → 0.0 cm (0.0 cm)" } else { "" },
                             scale,
                         );
@@ -262,9 +265,9 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::HorizontalArrow,
-                            "En:",
-                            "0 → 0 iğne",
-                            "(0 iğne)",
+                            tr_en("En:", "Width:"),
+                            &format!("0 → 0 {sts_u}"),
+                            &format!("(0 {sts_u})"),
                             if show_cm { "0.0 → 0.0 cm (0.0 cm)" } else { "" },
                             scale,
                         );
@@ -292,7 +295,7 @@ pub fn show_summary_strip(
                                     .color(colors::WIN_BLUE),
                             );
                             ui.label(
-                                egui::RichText::new("Seçili satır")
+                                egui::RichText::new(tr_en("Seçili satır", "Selected row"))
                                     .font(regular_font(9.5 * scale))
                                     .color(colors::TEXT_SECONDARY),
                             );
@@ -312,9 +315,9 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::VerticalArrow,
-                            "Boy:",
-                            &format!("{sy_s} → {ey_s} may"),
-                            &format!("({} may)", fmt_signed(dy_s)),
+                            tr_en("Boy:", "Height:"),
+                            &format!("{sy_s} → {ey_s} {rows_u}"),
+                            &format!("({} {rows_u})", fmt_signed(dy_s)),
                             &boy_cm_sub,
                             scale,
                         );
@@ -323,9 +326,9 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::HorizontalArrow,
-                            "En:",
-                            &format!("{sx_s} → {ex_s} iğne"),
-                            &format!("({} iğne)", fmt_signed(dx_s)),
+                            tr_en("En:", "Width:"),
+                            &format!("{sx_s} → {ex_s} {sts_u}"),
+                            &format!("({} {sts_u})", fmt_signed(dx_s)),
                             &en_cm_sub,
                             scale,
                         );
@@ -339,13 +342,23 @@ pub fn show_summary_strip(
                     } => {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0 * scale;
+                            let multi_hdr = if is_en() {
+                                format!("Selected rows ({count})")
+                            } else {
+                                format!("Seçili satırlar ({count})")
+                            };
                             ui.label(
-                                egui::RichText::new(format!("Seçili satırlar ({count})"))
+                                egui::RichText::new(multi_hdr)
                                     .font(bold_font(11.5 * scale))
                                     .color(colors::WIN_BLUE),
                             );
+                            let total_sub = if is_en() {
+                                format!("{side_lbl} total")
+                            } else {
+                                format!("{side_lbl} toplam")
+                            };
                             ui.label(
-                                egui::RichText::new(format!("{side_lbl} toplam"))
+                                egui::RichText::new(total_sub)
                                     .font(regular_font(9.5 * scale))
                                     .color(colors::TEXT_SECONDARY),
                             );
@@ -365,9 +378,9 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::VerticalArrow,
-                            "Boy:",
-                            "Toplam:",
-                            &format!("{} may", fmt_signed(dy_s)),
+                            tr_en("Boy:", "Height:"),
+                            tr_en("Toplam:", "Total:"),
+                            &format!("{} {rows_u}", fmt_signed(dy_s)),
                             &boy_multi_cm,
                             scale,
                         );
@@ -376,9 +389,9 @@ pub fn show_summary_strip(
                         summary_metric_group(
                             ui,
                             IconKind::HorizontalArrow,
-                            "En:",
-                            "Toplam:",
-                            &format!("{} iğne", fmt_signed(dx_s)),
+                            tr_en("En:", "Width:"),
+                            tr_en("Toplam:", "Total:"),
+                            &format!("{} {sts_u}", fmt_signed(dx_s)),
                             &en_multi_cm,
                             scale,
                         );
@@ -409,11 +422,14 @@ pub fn show_summary_strip(
                     });
                     cycle_combo_on_wheel(ui, &boy_resp, &mut state.directive_height, &step_vals);
                     ui.label(
-                        egui::RichText::new("Boy:")
+                        egui::RichText::new(tr_en("Boy:", "Height:"))
                             .font(regular_font(10.5 * scale))
                             .color(colors::TEXT_SECONDARY),
                     )
-                    .on_hover_text("Boy basamak katı (1=her sıra, 2=çift may vb.)");
+                    .on_hover_text(tr_en(
+                        "Boy basamak katı (1=her sıra, 2=çift may vb.)",
+                        "Height step multiple (1=every row, 2=even rows, etc.)",
+                    ));
 
                     let wid_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt("summary_dir_widen")
@@ -428,11 +444,14 @@ pub fn show_summary_strip(
                     });
                     cycle_combo_on_wheel(ui, &wid_resp, &mut state.directive_widening, &step_vals);
                     ui.label(
-                        egui::RichText::new("Artırma:")
+                        egui::RichText::new(tr_en("Artırma:", "Widening:"))
                             .font(regular_font(10.5 * scale))
                             .color(colors::TEXT_SECONDARY),
                     )
-                    .on_hover_text("Artırma satırlarında ilmek basamak adımı");
+                    .on_hover_text(tr_en(
+                        "Artırma satırlarında ilmek basamak adımı",
+                        "Stitch step increment on widening rows",
+                    ));
 
                     let nar_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt("summary_dir_narrow")
@@ -447,11 +466,14 @@ pub fn show_summary_strip(
                     });
                     cycle_combo_on_wheel(ui, &nar_resp, &mut state.directive_narrowing, &step_vals);
                     ui.label(
-                        egui::RichText::new("Reglan:")
+                        egui::RichText::new(tr_en("Reglan:", "Narrowing:"))
                             .font(regular_font(10.5 * scale))
                             .color(colors::TEXT_SECONDARY),
                     )
-                    .on_hover_text("Reglan satırlarında ilmek basamak adımı");
+                    .on_hover_text(tr_en(
+                        "Reglan satırlarında ilmek basamak adımı",
+                        "Stitch step increment on narrowing rows",
+                    ));
 
                     if (
                         state.directive_narrowing,
@@ -470,7 +492,7 @@ pub fn show_summary_strip(
 
             if single_row {
                 ui.horizontal(|ui| {
-                    let right_w = 255.0 * scale;
+                    let right_w = (if is_en() { 295.0 } else { 255.0 }) * scale;
                     let left_w = (inner_w - right_w - 8.0).max(160.0);
                     ui.allocate_ui_with_layout(
                         vec2(left_w, 34.0 * scale),
@@ -563,7 +585,7 @@ pub fn show_settings_popover(
     show_studio_modal_window(
         ctx,
         egui::Id::new("studio_settings_popover"),
-        "Kalıp Ayarları",
+        tr_en("Kalıp Ayarları", "Shape Settings"),
         &mut open,
         vec2(575.0, 520.0),
         true,
@@ -582,41 +604,61 @@ pub fn show_settings_popover(
                         // ── Left column: Genel kesim verileri + Kanvas & Görünüm ──
                         cols[0].vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
-                            win32_group_box_on(ui, "Genel kesim verileri:", colors::CHROME_BG, |ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
+                            win32_group_box_on(
+                                ui,
+                                tr_en("Genel kesim verileri:", "General shape data:"),
+                                colors::CHROME_BG,
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
 
-                                ui.label(egui::RichText::new("Tür:").font(regular_font(11.0)));
-                                let cut_label = shape_cut_type_label_tr(doc.header.cut_type);
-                                let mut next_cut = doc.header.cut_type;
-                                let combo_resp = win32_combo_scope(ui, |ui| {
-                                    egui::ComboBox::from_id_salt("settings_genel_tur")
-                                        .width(220.0)
-                                        .selected_text(cut_label)
-                                        .show_ui(ui, |ui| {
-                                            for &(id, lbl) in SHAPE_CUT_TYPES {
-                                                ui.selectable_value(&mut next_cut, id, lbl);
-                                            }
-                                        })
-                                        .response
-                                });
-                                let cut_ids: Vec<i32> =
-                                    SHAPE_CUT_TYPES.iter().map(|&(id, _)| id).collect();
-                                cycle_combo_on_wheel(ui, &combo_resp, &mut next_cut, &cut_ids);
-                                if next_cut != doc.header.cut_type {
-                                    undo.push("Kesim türü", doc);
-                                    doc.header.cut_type = next_cut;
-                                    doc.dirty = true;
-                                    actions.push(AppAction::CutTypeChanged);
-                                }
+                                    ui.label(
+                                        egui::RichText::new(tr_en("Tür:", "Type:"))
+                                            .font(regular_font(11.0)),
+                                    );
+                                    let cut_label = shape_cut_type_label_tr(doc.header.cut_type);
+                                    let mut next_cut = doc.header.cut_type;
+                                    let combo_resp = win32_combo_scope(ui, |ui| {
+                                        egui::ComboBox::from_id_salt("settings_genel_tur")
+                                            .width(220.0)
+                                            .selected_text(cut_label)
+                                            .show_ui(ui, |ui| {
+                                                for &(id, _) in SHAPE_CUT_TYPES {
+                                                    ui.selectable_value(
+                                                        &mut next_cut,
+                                                        id,
+                                                        shape_cut_type_label_tr(id),
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                    });
+                                    let cut_ids: Vec<i32> =
+                                        SHAPE_CUT_TYPES.iter().map(|&(id, _)| id).collect();
+                                    cycle_combo_on_wheel(ui, &combo_resp, &mut next_cut, &cut_ids);
+                                    if next_cut != doc.header.cut_type {
+                                        undo.push(tr_en("Kesim türü", "Shape type"), doc);
+                                        doc.header.cut_type = next_cut;
+                                        doc.dirty = true;
+                                        actions.push(AppAction::CutTypeChanged);
+                                    }
 
-                                ui.label(egui::RichText::new("Yapılış tarihi:").font(regular_font(11.0)));
-                                let date_str = format_unix_timestamp(doc.header.created_timestamp);
-                                win32_input_frame(false).show(ui, |ui| {
-                                    ui.set_min_width(214.0);
-                                    ui.label(egui::RichText::new(date_str).font(regular_font(10.5)));
-                                });
+                                    ui.label(
+                                        egui::RichText::new(tr_en(
+                                            "Yapılış tarihi:",
+                                            "Creation date:",
+                                        ))
+                                        .font(regular_font(11.0)),
+                                    );
+                                    let date_str = format_unix_timestamp(doc.header.created_timestamp);
+                                    win32_input_frame(false).show(ui, |ui| {
+                                        ui.set_min_width(214.0);
+                                        ui.label(egui::RichText::new(date_str).font(regular_font(10.5)));
+                                    });
 
-                                ui.label(egui::RichText::new("Yorum:").font(regular_font(11.0)));
+                                    ui.label(
+                                        egui::RichText::new(tr_en("Yorum:", "Comment:"))
+                                            .font(regular_font(11.0)),
+                                    );
                                 let cmt_mem_id = ui.make_persistent_id("settings_doc_comment");
                                 let mut cmt_buf: String = ui
                                     .ctx()
@@ -640,7 +682,7 @@ pub fn show_settings_popover(
                                         resp.surrender_focus();
                                     } else if enter || resp.lost_focus() {
                                         if cmt_buf != doc.header.comment {
-                                            undo.push("Kalıp yorumu", doc);
+                                            undo.push(tr_en("Kalıp yorumu", "Shape comment"), doc);
                                             doc.header.comment = cmt_buf;
                                             doc.dirty = true;
                                         }
@@ -657,7 +699,13 @@ pub fn show_settings_popover(
 
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(egui::RichText::new("Giriş formatı:").font(regular_font(10.5)));
+                                        ui.label(
+                                            egui::RichText::new(tr_en(
+                                                "Giriş formatı:",
+                                                "Input format:",
+                                            ))
+                                            .font(regular_font(10.5)),
+                                        );
                                         ui.add_enabled_ui(false, |ui| {
                                             win32_combo_scope(ui, |ui| {
                                                 let in_lbl = doc.header.input_format.label_tr();
@@ -670,10 +718,16 @@ pub fn show_settings_popover(
                                     });
                                     ui.vertical(|ui| {
                                         ui.label(
-                                            egui::RichText::new("Görüntü formatı (.shv için):")
-                                                .font(regular_font(10.5)),
+                                            egui::RichText::new(tr_en(
+                                                "Görüntü formatı (.shv için):",
+                                                "Display format (for .shv):",
+                                            ))
+                                            .font(regular_font(10.5)),
                                         )
-                                        .on_hover_text("Yalnızca vektörel .shv kalıplarında ekrandaki uzunluk gösterim birimini belirler.");
+                                        .on_hover_text(tr_en(
+                                            "Yalnızca vektörel .shv kalıplarında ekrandaki uzunluk gösterim birimini belirler.",
+                                            "Sets the on-screen length display unit for vector .shv shapes only.",
+                                        ));
                                         let mut next_unit = doc.header.display_unit;
                                         let combo_resp = win32_combo_scope(ui, |ui| {
                                             egui::ComboBox::from_id_salt("settings_goruntu_formati")
@@ -682,7 +736,11 @@ pub fn show_settings_popover(
                                                 .show_ui(ui, |ui| {
                                                     ui.selectable_value(&mut next_unit, DisplayUnit::Mm, "mm");
                                                     ui.selectable_value(&mut next_unit, DisplayUnit::Cm, "cm");
-                                                    ui.selectable_value(&mut next_unit, DisplayUnit::Inch, "inç");
+                                                    ui.selectable_value(
+                                                        &mut next_unit,
+                                                        DisplayUnit::Inch,
+                                                        tr_en("inç", "inch"),
+                                                    );
                                                 })
                                                 .response
                                         });
@@ -698,7 +756,7 @@ pub fn show_settings_popover(
                                             &unit_opts,
                                         );
                                         if next_unit != doc.header.display_unit {
-                                            undo.push("Görüntü formatı", doc);
+                                            undo.push(tr_en("Görüntü formatı", "Display format"), doc);
                                             doc.header.display_unit = next_unit;
                                             doc.dirty = true;
                                         }
@@ -708,8 +766,17 @@ pub fn show_settings_popover(
                                 let kw_enabled = doc.header.cut_type >= 0;
                                 ui.add_enabled_ui(kw_enabled, |ui| {
                                     let mut kaw = doc.header.kaw_all_needles;
-                                    if win32_checkbox(ui, &mut kaw, "k&w tüm iğneler").changed() {
-                                        undo.push("k&w tüm iğneler", doc);
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut kaw,
+                                        tr_en("k&w tüm iğneler", "k&w all needles"),
+                                    )
+                                    .changed()
+                                    {
+                                        undo.push(
+                                            tr_en("k&w tüm iğneler", "k&w all needles"),
+                                            doc,
+                                        );
                                         doc.header.kaw_all_needles = kaw;
                                         doc.dirty = true;
                                     }
@@ -721,48 +788,70 @@ pub fn show_settings_popover(
                         cols[1].vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
 
-                            win32_group_box_on(ui, "Kanvas & Görünüm:", colors::CHROME_BG, |ui| {
-                                ui.spacing_mut().item_spacing.y = 5.0;
-                                if win32_checkbox(ui, &mut state.show_dimensions, "Kanvas ölçü etiketleri").changed() {
-                                    state.user_settings.show_dimensions = state.show_dimensions;
-                                    actions.push(AppAction::SaveUserSettings);
-                                }
-                                if win32_checkbox(
-                                    ui,
-                                    &mut state.user_settings.default_even_courses,
-                                    "Varsayılan Çift May",
-                                )
-                                .changed()
-                                {
-                                    actions.push(AppAction::SaveUserSettings);
-                                }
-                                if win32_checkbox(ui, &mut state.show_graphics, "Klasik Grafik penceresi").changed() {
-                                    actions.push(AppAction::ToggleGraphics);
-                                }
-                                ui.add_space(4.0);
-                                ui.label(egui::RichText::new("Görünüm Teması:").font(bold_font(10.5)));
-                                let mut theme = state.user_settings.ui_theme;
-                                let mut theme_changed = false;
-                                if win32_radio(
-                                    ui,
-                                    &mut theme,
-                                    stoll_kalip_editoru::catalog::UiTheme::Modern,
-                                    "Modern Stüdyo",
-                                )
-                                .changed()
-                                {
-                                    theme_changed = true;
-                                }
-                                if win32_radio(
-                                    ui,
-                                    &mut theme,
-                                    stoll_kalip_editoru::catalog::UiTheme::StollClassic,
-                                    "Klasik Stoll M1plus",
-                                )
-                                .changed()
-                                {
-                                    theme_changed = true;
-                                }
+                            win32_group_box_on(
+                                ui,
+                                tr_en("Kanvas & Görünüm:", "Canvas & View:"),
+                                colors::CHROME_BG,
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 5.0;
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut state.show_dimensions,
+                                        tr_en("Kanvas ölçü etiketleri", "Canvas dimension labels"),
+                                    )
+                                    .changed()
+                                    {
+                                        state.user_settings.show_dimensions = state.show_dimensions;
+                                        actions.push(AppAction::SaveUserSettings);
+                                    }
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut state.user_settings.default_even_courses,
+                                        tr_en("Varsayılan Çift May", "Default Even Rows"),
+                                    )
+                                    .changed()
+                                    {
+                                        actions.push(AppAction::SaveUserSettings);
+                                    }
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut state.show_graphics,
+                                        tr_en("Klasik Grafik penceresi", "Classic Graphics Window"),
+                                    )
+                                    .changed()
+                                    {
+                                        actions.push(AppAction::ToggleGraphics);
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(tr_en(
+                                            "Görünüm Teması:",
+                                            "Appearance Theme:",
+                                        ))
+                                        .font(bold_font(10.5)),
+                                    );
+                                    let mut theme = state.user_settings.ui_theme;
+                                    let mut theme_changed = false;
+                                    if win32_radio(
+                                        ui,
+                                        &mut theme,
+                                        stoll_kalip_editoru::catalog::UiTheme::Modern,
+                                        tr_en("Modern Stüdyo", "Modern Studio"),
+                                    )
+                                    .changed()
+                                    {
+                                        theme_changed = true;
+                                    }
+                                    if win32_radio(
+                                        ui,
+                                        &mut theme,
+                                        stoll_kalip_editoru::catalog::UiTheme::StollClassic,
+                                        tr_en("Klasik Stoll M1plus", "Classic Stoll M1plus"),
+                                    )
+                                    .changed()
+                                    {
+                                        theme_changed = true;
+                                    }
                                 if theme_changed {
                                     state.user_settings.ui_theme = theme;
                                     crate::ui::theme::set_classic_theme(
@@ -771,6 +860,53 @@ pub fn show_settings_popover(
                                     crate::ui::theme::apply_win32_theme(ctx);
                                     actions.push(AppAction::SaveUserSettings);
                                 }
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(stoll_kalip_editoru::i18n::tr_en(
+                                        "Dil / Language:",
+                                        "Language / Dil:",
+                                    ))
+                                    .font(bold_font(10.5)),
+                                );
+                                let mut lang = state.user_settings.language;
+                                let mut lang_changed = false;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if win32_radio(
+                                        ui,
+                                        &mut lang,
+                                        stoll_kalip_editoru::i18n::LangPreference::Auto,
+                                        stoll_kalip_editoru::i18n::tr_en("Otomatik", "Auto"),
+                                    )
+                                    .changed()
+                                    {
+                                        lang_changed = true;
+                                    }
+                                    if win32_radio(
+                                        ui,
+                                        &mut lang,
+                                        stoll_kalip_editoru::i18n::LangPreference::Tr,
+                                        "Türkçe",
+                                    )
+                                    .changed()
+                                    {
+                                        lang_changed = true;
+                                    }
+                                    if win32_radio(
+                                        ui,
+                                        &mut lang,
+                                        stoll_kalip_editoru::i18n::LangPreference::En,
+                                        "English",
+                                    )
+                                    .changed()
+                                    {
+                                        lang_changed = true;
+                                    }
+                                });
+                                if lang_changed {
+                                    state.user_settings.language = lang;
+                                    actions.push(AppAction::LanguageChanged);
+                                }
                             });
                         });
                     });
@@ -778,7 +914,10 @@ pub fn show_settings_popover(
                     // ── Full-width Persistent Settings & Templates (`%APPDATA%\kalipeditor`) ──
                     win32_group_box_on(
                         ui,
-                        r"Varsayılan Şablon & Ayarlar (%APPDATA%\kalipeditor):",
+                        tr_en(
+                            r"Varsayılan Şablon & Ayarlar (%APPDATA%\kalipeditor):",
+                            r"Default Template & Settings (%APPDATA%\kalipeditor):",
+                        ),
                         colors::CHROME_BG,
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
@@ -787,8 +926,11 @@ pub fn show_settings_popover(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.label(
-                                    egui::RichText::new("Varsayılan 1 cm Yoğunluk:")
-                                        .font(regular_font(10.5)),
+                                    egui::RichText::new(tr_en(
+                                        "Varsayılan 1 cm Yoğunluk:",
+                                        "Default 1 cm Density:",
+                                    ))
+                                    .font(regular_font(10.5)),
                                 );
                                 inline_micro_icon(ui, IconKind::HorizontalArrow, 13.0);
                                 if let Some(txt) = win32_numeric_text_edit(
@@ -828,7 +970,10 @@ pub fn show_settings_popover(
                                 }
                                 if win32_button(
                                     ui,
-                                    "Mevcut yoğunluğu varsayılan yap",
+                                    tr_en(
+                                        "Mevcut yoğunluğu varsayılan yap",
+                                        "Set current density as default",
+                                    ),
                                     vec2(178.0, 20.0),
                                     true,
                                 )
@@ -842,7 +987,10 @@ pub fn show_settings_popover(
                             if win32_checkbox(
                                 ui,
                                 &mut state.user_settings.auto_apply_default_template,
-                                "Yeni satırlara varsayılan şablonu otomatik uygula",
+                                tr_en(
+                                    "Yeni satırlara varsayılan şablonu otomatik uygula",
+                                    "Auto-apply default template to new rows",
+                                ),
                             )
                             .changed()
                             {
@@ -853,8 +1001,11 @@ pub fn show_settings_popover(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.label(
-                                    egui::RichText::new("Aktif şablon:")
-                                        .font(regular_font(10.5)),
+                                    egui::RichText::new(tr_en(
+                                        "Aktif şablon:",
+                                        "Active template:",
+                                    ))
+                                    .font(regular_font(10.5)),
                                 );
                                 if win32_radio(ui, &mut state.preset_is_user, false, "Stoll").changed() {
                                     state.selected_preset_idx = 0;
@@ -862,7 +1013,14 @@ pub fn show_settings_popover(
                                     state.user_settings.default_template_index = 0;
                                     actions.push(AppAction::SaveUserSettings);
                                 }
-                                if win32_radio(ui, &mut state.preset_is_user, true, "Kendinin / Özel").changed() {
+                                if win32_radio(
+                                    ui,
+                                    &mut state.preset_is_user,
+                                    true,
+                                    tr_en("Kendinin / Özel", "Own / Custom"),
+                                )
+                                .changed()
+                                {
                                     state.selected_preset_idx = 0;
                                     state.user_settings.default_template_is_user = true;
                                     state.user_settings.default_template_index = 0;
@@ -876,7 +1034,7 @@ pub fn show_settings_popover(
                                 let active_lbl = presets
                                     .get(state.selected_preset_idx)
                                     .map(|p| p.display_name.as_str())
-                                    .unwrap_or("(Özel tanım yok)");
+                                    .unwrap_or(tr_en("(Özel tanım yok)", "(No custom templates)"));
                                 let prev_i = state.selected_preset_idx;
                                 let combo_resp = win32_combo_scope(ui, |ui| {
                                     egui::ComboBox::from_id_salt("settings_active_default_tpl")
@@ -913,8 +1071,11 @@ pub fn show_settings_popover(
                                 let can_apply = !state.selected_rows.is_empty() && !presets.is_empty();
                                 if win32_button(
                                     ui,
-                                    "Seçili satıra şablon uygula",
-                                    vec2(174.0, 22.0),
+                                    tr_en(
+                                        "Seçili satıra şablon uygula",
+                                        "Apply template to selected row",
+                                    ),
+                                    vec2(182.0, 22.0),
                                     can_apply,
                                 )
                                 .clicked()
@@ -927,7 +1088,7 @@ pub fn show_settings_popover(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.label(
-                                    egui::RichText::new("Şablon adı:")
+                                    egui::RichText::new(tr_en("Şablon adı:", "Template name:"))
                                         .font(regular_font(10.5)),
                                 );
                                 win32_input_frame(true).show(ui, |ui| {
@@ -935,14 +1096,20 @@ pub fn show_settings_popover(
                                         egui::TextEdit::singleline(&mut state.preset_save_name)
                                             .font(regular_font(10.5))
                                             .frame(false)
-                                            .hint_text("Örn: 1x1 Reglanım")
-                                            .desired_width(142.0),
+                                            .hint_text(tr_en(
+                                                "Örn: 1x1 Reglanım",
+                                                "e.g. My 1x1 Narrowing",
+                                            ))
+                                            .desired_width(136.0),
                                     );
                                 });
                                 let can_save = !state.selected_rows.is_empty();
                                 if win32_button(
                                     ui,
-                                    "Seçili satırı şablon kaydet",
+                                    tr_en(
+                                        "Seçili satırı şablon kaydet",
+                                        "Save row as template",
+                                    ),
                                     vec2(160.0, 21.0),
                                     can_save,
                                 )
@@ -953,7 +1120,7 @@ pub fn show_settings_popover(
                                 let can_del = state.preset_is_user && !catalog.user_presets.is_empty();
                                 if win32_button(
                                     ui,
-                                    "Özel şablonu sil",
+                                    tr_en("Özel şablonu sil", "Delete template"),
                                     vec2(114.0, 21.0),
                                     can_del,
                                 )
@@ -968,7 +1135,7 @@ pub fn show_settings_popover(
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 if win32_button(
                                     ui,
-                                    "Ayarları Dışa Aktar...",
+                                    tr_en("Ayarları Dışa Aktar...", "Export Settings..."),
                                     vec2(148.0, 22.0),
                                     true,
                                 )
@@ -978,7 +1145,7 @@ pub fn show_settings_popover(
                                 }
                                 if win32_button(
                                     ui,
-                                    "Ayarları İçe Aktar...",
+                                    tr_en("Ayarları İçe Aktar...", "Import Settings..."),
                                     vec2(148.0, 22.0),
                                     true,
                                 )
@@ -992,7 +1159,10 @@ pub fn show_settings_popover(
                             ui.add_space(4.0);
                             win32_group_box_on(
                                 ui,
-                                "M1plus Varsayılan Editörü (K tuşu)",
+                                tr_en(
+                                    "M1plus Varsayılan Editörü (K tuşu)",
+                                    "M1plus Default Editor (K key)",
+                                ),
                                 colors::CHROME_BG,
                                 |ui| {
                                     use stoll_kalip_editoru::m1_integration::{
@@ -1013,13 +1183,21 @@ pub fn show_settings_popover(
                                     if installs.is_empty() {
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                egui::RichText::new(
+                                                egui::RichText::new(tr_en(
                                                     "Bilgisayarda Stoll M1plus (vecformeditor.exe) kurulumu tespit edilmedi.",
-                                                )
+                                                    "No Stoll M1plus (vecformeditor.exe) installation detected on this PC.",
+                                                ))
                                                 .font(regular_font(10.5))
                                                 .color(colors::TEXT_SECONDARY),
                                             );
-                                            if win32_button(ui, "Yenile", vec2(60.0, 21.0), true).clicked() {
+                                            if win32_button(
+                                                ui,
+                                                tr_en("Yenile", "Refresh"),
+                                                vec2(60.0, 21.0),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
                                                 ui.ctx().data_mut(|d| d.remove::<Vec<M1Installation>>(cache_id));
                                             }
                                         });
@@ -1045,9 +1223,15 @@ pub fn show_settings_popover(
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
                                                 let btn_lbl = match inst.status {
-                                                    M1EditorStatus::OurEditorCurrent => "Varsayılan (Aktif)",
-                                                    M1EditorStatus::OurEditorDifferentVersion => "Kopyayı Güncelle",
-                                                    M1EditorStatus::OriginalStoll => "Varsayılan Yap",
+                                                    M1EditorStatus::OurEditorCurrent => {
+                                                        tr_en("Varsayılan (Aktif)", "Default (Active)")
+                                                    }
+                                                    M1EditorStatus::OurEditorDifferentVersion => {
+                                                        tr_en("Kopyayı Güncelle", "Update Copy")
+                                                    }
+                                                    M1EditorStatus::OriginalStoll => {
+                                                        tr_en("Varsayılan Yap", "Set as Default")
+                                                    }
                                                 };
                                                 let can_install = inst.status != M1EditorStatus::OurEditorCurrent;
                                                 if win32_button(ui, btn_lbl, vec2(124.0, 21.0), can_install).clicked() {
@@ -1060,8 +1244,11 @@ pub fn show_settings_popover(
                                                 let can_restore = inst.backup_exe.is_file();
                                                 if win32_button(
                                                     ui,
-                                                    "Orijinal Stoll Editörüne Dön",
-                                                    vec2(170.0, 21.0),
+                                                    tr_en(
+                                                        "Orijinal Stoll Editörüne Dön",
+                                                        "Restore Original Stoll Editor",
+                                                    ),
+                                                    vec2(174.0, 21.0),
                                                     can_restore,
                                                 )
                                                 .clicked()
@@ -1072,7 +1259,14 @@ pub fn show_settings_popover(
                                                     }
                                                     ui.ctx().data_mut(|d| d.remove::<Vec<M1Installation>>(cache_id));
                                                 }
-                                                if win32_button(ui, "Klasör", vec2(54.0, 21.0), true).clicked() {
+                                                if win32_button(
+                                                    ui,
+                                                    tr_en("Klasör", "Folder"),
+                                                    vec2(54.0, 21.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
                                                     stoll_kalip_editoru::updater::open_local_file(&inst.bin_dir);
                                                 }
                                             });
@@ -1086,7 +1280,7 @@ pub fn show_settings_popover(
 
             ui.add_space(4.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if win32_button(ui, "Kapat", vec2(80.0, 24.0), true).clicked() {
+                if win32_button(ui, tr_en("Kapat", "Close"), vec2(80.0, 24.0), true).clicked() {
                     state.settings_popover_open = false;
                 }
             });

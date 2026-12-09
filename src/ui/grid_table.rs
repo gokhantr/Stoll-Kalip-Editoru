@@ -1,6 +1,7 @@
 ﻿use egui::{pos2, vec2, Align2, Color32, CornerRadius, Frame, Key, Margin, Rect, Sense, Stroke, Ui};
 
 use stoll_kalip_editoru::catalog::{StandardPreset, StollCatalog};
+use stoll_kalip_editoru::i18n::tr_en;
 use stoll_kalip_editoru::math::{
     apply_default_stufung_with_step, auto_detect_line_function_in_context,
     auto_sync_closing_lines, closing_line_index, detect_curve_formula_from_steps,
@@ -367,7 +368,7 @@ fn show_unit_toggle_pill(
     let base_lbl = if doc.header.input_format == InputFormat::Mm {
         "mm"
     } else {
-        "İğne / May"
+        tr_en("İğne / May", "Sts / Rows")
     };
     let h = (19.0 * scale).round();
     ui.horizontal(|ui| {
@@ -409,16 +410,26 @@ fn show_unit_toggle_pill(
                 state.editing_cell = None;
             }
             resp.on_hover_text(if is_cm {
-                "Boy (May) ve En (İğne) değerlerini doğrudan cm olarak görüntüle / düzenle"
+                tr_en(
+                    "Boy (May) ve En (İğne) değerlerini doğrudan cm olarak görüntüle / düzenle",
+                    "View / edit Height (Rows) and Width (Stitches) directly in cm",
+                )
             } else {
-                "Boy ve En değerlerini may / iğne (veya dosya birimi) olarak görüntüle"
+                tr_en(
+                    "Boy ve En değerlerini may / iğne (veya dosya birimi) olarak görüntüle",
+                    "View Height and Width in rows / stitches (or file unit)",
+                )
             });
         }
     });
 }
 
 fn show_collapse_toggle_button(ui: &mut Ui, collapsed: &mut bool, scale: f32) {
-    let label = if *collapsed { "Göster" } else { "Gizle" };
+    let label = if *collapsed {
+        tr_en("Göster", "Show")
+    } else {
+        tr_en("Gizle", "Hide")
+    };
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         regular_font(10.0 * scale),
@@ -464,7 +475,10 @@ fn show_collapse_toggle_button(ui: &mut Ui, collapsed: &mut bool, scale: f32) {
     if resp.clicked() {
         *collapsed = !*collapsed;
     }
-    resp.on_hover_text("Aynalanmış sağ tabloyu daralt / genişlet");
+    resp.on_hover_text(tr_en(
+        "Aynalanmış sağ tabloyu daralt / genişlet",
+        "Collapse / expand mirrored right table",
+    ));
 }
 
 fn grid_header_button(
@@ -531,8 +545,8 @@ fn show_lines_card_header(
 ) {
     let hdr_scale = card_header_scale(ui.available_width());
     let title = match side {
-        LineSide::Left => "Sol çizgiler",
-        LineSide::Right => "Sağ çizgiler",
+        LineSide::Left => tr_en("Sol çizgiler", "Left lines"),
+        LineSide::Right => tr_en("Sağ çizgiler", "Right lines"),
     };
     let is_active = state.active_table_side == side;
     let elem = doc.elements.get(state.selected_elem);
@@ -572,8 +586,11 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "Yapıştır",
-            "Seçili satırın üzerine yapıştır / değiştir (Ctrl+V)",
+            tr_en("Yapıştır", "Paste"),
+            tr_en(
+                "Seçili satırın üzerine yapıştır / değiştir (Ctrl+V)",
+                "Paste over / replace selected row (Ctrl+V)",
+            ),
             has_copied,
             hdr_scale,
         )
@@ -584,8 +601,11 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "Ekle+Yapıştır",
-            "Kopyalanan satırları seçili satırdan önce ekle (Ctrl+Shift+V)",
+            tr_en("Ekle+Yapıştır", "Ins+Paste"),
+            tr_en(
+                "Kopyalanan satırları seçili satırdan önce ekle (Ctrl+Shift+V)",
+                "Insert copied rows before selected row (Ctrl+Shift+V)",
+            ),
             has_copied,
             hdr_scale,
         )
@@ -596,8 +616,8 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "Kopyala",
-            "Seçili satırları kopyala (Ctrl+C)",
+            tr_en("Kopyala", "Copy"),
+            tr_en("Seçili satırları kopyala (Ctrl+C)", "Copy selected rows (Ctrl+C)"),
             has_selected,
             hdr_scale,
         )
@@ -608,8 +628,8 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "Sil",
-            "Seçili satırları sil (Delete)",
+            tr_en("Sil", "Del"),
+            tr_en("Seçili satırları sil (Delete)", "Delete selected rows (Delete)"),
             has_deletable,
             hdr_scale,
         )
@@ -620,8 +640,11 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "+ Öne",
-            "Seçili satırdan önce yeni satır ekle (Insert)",
+            tr_en("+ Öne", "+ Before"),
+            tr_en(
+                "Seçili satırdan önce yeni satır ekle (Insert)",
+                "Insert new row before selected row (Insert)",
+            ),
             true,
             hdr_scale,
         )
@@ -632,8 +655,11 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "Bitiş",
-            "Kapanış (bitiş) çizgisini ekle / güncelle",
+            tr_en("Bitiş", "End"),
+            tr_en(
+                "Kapanış (bitiş) çizgisini ekle / güncelle",
+                "Add / update closing (end) line",
+            ),
             line_count >= 2,
             hdr_scale,
         )
@@ -644,8 +670,11 @@ fn show_lines_card_header(
         }
         if grid_header_button(
             ui,
-            "+ Sona",
-            "Tablonun sonuna yeni satır ekle",
+            tr_en("+ Sona", "+ Append"),
+            tr_en(
+                "Tablonun sonuna yeni satır ekle",
+                "Append new row to end of table",
+            ),
             true,
             hdr_scale,
         )
@@ -679,7 +708,7 @@ fn show_lines_card_header(
             }
 
             if read_only_mirrored {
-                let badge_txt = "Aynalanmış (Sol ile senkron)";
+                let badge_txt = tr_en("Aynalanmış (Sol ile senkron)", "Mirrored (Synced with Left)");
                 let galley = ui.painter().layout_no_wrap(
                     badge_txt.to_owned(),
                     regular_font(10.0 * hdr_scale),
@@ -724,7 +753,7 @@ fn show_lines_card_header(
 
 fn swap_sides_button(ui: &mut Ui, scale: f32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
-        "Değiştir".to_owned(),
+        tr_en("Değiştir", "Swap").to_owned(),
         regular_font(10.5 * scale),
         colors::TEXT_BLACK,
     );
@@ -757,7 +786,10 @@ fn swap_sides_button(ui: &mut Ui, scale: f32) -> egui::Response {
         galley,
         colors::TEXT_BLACK,
     );
-    resp.on_hover_text("Sol ve sağ çizgileri karşılıklı değiştir")
+    resp.on_hover_text(tr_en(
+        "Sol ve sağ çizgileri karşılıklı değiştir",
+        "Swap left and right lines",
+    ))
 }
 
 fn show_markers_card_header(
@@ -771,8 +803,8 @@ fn show_markers_card_header(
 ) {
     let hdr_scale = card_header_scale(ui.available_width());
     let title = match side {
-        LineSide::Left => "Sol işaretler",
-        LineSide::Right => "Sağ işaretler",
+        LineSide::Left => tr_en("Sol işaretler", "Left markers"),
+        LineSide::Right => tr_en("Sağ işaretler", "Right markers"),
     };
     let is_active = state.active_table_side == side;
     let has_copied = !state.copied_markers.is_empty();
@@ -805,8 +837,11 @@ fn show_markers_card_header(
         ui.spacing_mut().item_spacing.x = 2.5 * hdr_scale;
         if grid_header_button(
             ui,
-            "Yapıştır",
-            "Seçili işaretin üzerine yapıştır / değiştir (Ctrl+V)",
+            tr_en("Yapıştır", "Paste"),
+            tr_en(
+                "Seçili işaretin üzerine yapıştır / değiştir (Ctrl+V)",
+                "Paste over / replace selected marker (Ctrl+V)",
+            ),
             has_copied,
             hdr_scale,
         )
@@ -817,8 +852,11 @@ fn show_markers_card_header(
         }
         if grid_header_button(
             ui,
-            "Ekle+Yapıştır",
-            "Kopyalanan işaretleri seçili işaretten önce ekle (Ctrl+Shift+V)",
+            tr_en("Ekle+Yapıştır", "Ins+Paste"),
+            tr_en(
+                "Kopyalanan işaretleri seçili işaretten önce ekle (Ctrl+Shift+V)",
+                "Insert copied markers before selected marker (Ctrl+Shift+V)",
+            ),
             has_copied,
             hdr_scale,
         )
@@ -829,8 +867,11 @@ fn show_markers_card_header(
         }
         if grid_header_button(
             ui,
-            "Kopyala",
-            "Seçili işaretleri kopyala (Ctrl+C)",
+            tr_en("Kopyala", "Copy"),
+            tr_en(
+                "Seçili işaretleri kopyala (Ctrl+C)",
+                "Copy selected markers (Ctrl+C)",
+            ),
             has_selected && has_points,
             hdr_scale,
         )
@@ -841,8 +882,11 @@ fn show_markers_card_header(
         }
         if grid_header_button(
             ui,
-            "Çoğalt",
-            "İşaretleme noktalarını çoğalt...",
+            tr_en("Çoğalt", "Multiply"),
+            tr_en(
+                "İşaretleme noktalarını çoğalt...",
+                "Multiply marker points...",
+            ),
             has_points,
             hdr_scale,
         )
@@ -853,8 +897,11 @@ fn show_markers_card_header(
         }
         if grid_header_button(
             ui,
-            "Sil",
-            "Seçili işaretleri sil (Delete)",
+            tr_en("Sil", "Del"),
+            tr_en(
+                "Seçili işaretleri sil (Delete)",
+                "Delete selected markers (Delete)",
+            ),
             has_selected && has_points,
             hdr_scale,
         )
@@ -865,8 +912,11 @@ fn show_markers_card_header(
         }
         if grid_header_button(
             ui,
-            "+ Öne",
-            "Seçili işaretten önce yeni işaret ekle",
+            tr_en("+ Öne", "+ Before"),
+            tr_en(
+                "Seçili işaretten önce yeni işaret ekle",
+                "Insert new marker before selected marker",
+            ),
             true,
             hdr_scale,
         )
@@ -877,8 +927,11 @@ fn show_markers_card_header(
         }
         if grid_header_button(
             ui,
-            "+ Sona",
-            "Tablonun sonuna yeni işaret ekle",
+            tr_en("+ Sona", "+ Append"),
+            tr_en(
+                "Tablonun sonuna yeni işaret ekle",
+                "Append new marker to end of table",
+            ),
             true,
             hdr_scale,
         )
@@ -913,7 +966,7 @@ fn show_markers_card_header(
 
             if read_only_mirrored {
                 ui.label(
-                    egui::RichText::new("(Aynalanmış)")
+                    egui::RichText::new(tr_en("(Aynalanmış)", "(Mirrored)"))
                         .font(regular_font(10.0 * hdr_scale))
                         .color(colors::TEXT_SECONDARY),
                 );
@@ -1697,7 +1750,10 @@ fn show_lines_grid_for_side(
                                         state.focused_cell = Some((r, vis_ci));
                                     }
                                     let resp_ctx = if col == LineCol::Stitches && is_closing {
-                                        resp.on_hover_text("Otomatik kapanış (En değeri otomatik hesaplanır)")
+                                        resp.on_hover_text(tr_en(
+                                            "Otomatik kapanış (En değeri otomatik hesaplanır)",
+                                            "Auto closing line (Width is calculated automatically)",
+                                        ))
                                     } else {
                                         resp
                                     };
@@ -1748,7 +1804,10 @@ fn show_lines_grid_for_side(
                         painter.text(
                             pos2(card_r.left() + 12.0, card_r.top() + 16.0 * metrics.row_scale),
                             Align2::LEFT_CENTER,
-                            "Henüz çizgi yok — hızlı başlangıç için seçin:",
+                            tr_en(
+                                "Henüz çizgi yok — hızlı başlangıç için seçin:",
+                                "No lines yet — choose a quick start:",
+                            ),
                             regular_font(metrics.cell_font_sz),
                             colors::TEXT_SECONDARY,
                         );
@@ -1767,9 +1826,9 @@ fn show_lines_grid_for_side(
                                 .map(|e| stoll_kalip_editoru::math::element_has_base_line(e.element_type()))
                                 .unwrap_or(false);
                             let first_btn_lbl = if has_base {
-                                "+ Temel Çizgi Ekle"
+                                tr_en("+ Temel Çizgi Ekle", "+ Add Base Line")
                             } else {
-                                "+ İlk Çizgi Ekle"
+                                tr_en("+ İlk Çizgi Ekle", "+ Add First Line")
                             };
                             if win32_button(
                                 ui,
@@ -1810,8 +1869,8 @@ fn show_lines_grid_for_side(
                         );
 
                         for (btn_r, resp, lbl) in [
-                            (left_r, &f_resp, "+ Satır Ekle"),
-                            (right_r, &c_resp, "+ Bitiş Çizgisi Ekle"),
+                            (left_r, &f_resp, tr_en("+ Satır Ekle", "+ Add Row")),
+                            (right_r, &c_resp, tr_en("+ Bitiş Çizgisi Ekle", "+ Add End Line")),
                         ] {
                             let bg = if resp.hovered() {
                                 colors::WIN_BLUE_HOVER
@@ -2051,9 +2110,9 @@ fn show_lines_grid_for_side(
                                 ui.set_min_width(popup_w);
                                 ui.set_max_width(popup_w);
                                 let src_lbl = if state.preset_is_user {
-                                    "Kendinin / Özel şablonlar"
+                                    tr_en("Kendinin / Özel şablonlar", "Own / Custom templates")
                                 } else {
-                                    "Stoll standart şablonlar"
+                                    tr_en("Stoll standart şablonlar", "Stoll standard templates")
                                 };
                                 ui.label(
                                     egui::RichText::new(src_lbl)
@@ -2213,26 +2272,26 @@ fn show_markers_grid_for_side(
     let is_active_side = state.active_table_side == side;
 
     let boy_hdr = if unit_cm {
-        "Boy\ncm"
+        tr_en("Boy\ncm", "Height\ncm")
     } else if is_mm {
-        "Boy\nmm"
+        tr_en("Boy\nmm", "Height\nmm")
     } else {
-        "Boy\n(May)"
+        tr_en("Boy\n(May)", "Height\n(Rows)")
     };
     let en_hdr = if unit_cm {
-        "En\ncm"
+        tr_en("En\ncm", "Width\ncm")
     } else if is_mm {
-        "En\nmm"
+        tr_en("En\nmm", "Width\nmm")
     } else {
-        "En\n(İğne)"
+        tr_en("En\n(İğne)", "Width\n(Stitches)")
     };
     let base_cols: &[(&str, f32)] = &[
         ("No.", 36.0),
         (boy_hdr, 76.0),
         (en_hdr, 76.0),
-        ("Fonksiyon", 160.0),
-        ("Grup", 52.0),
-        ("Yorum", 140.0),
+        (tr_en("Fonksiyon", "Function"), 160.0),
+        (tr_en("Grup", "Group"), 52.0),
+        (tr_en("Yorum", "Comment"), 140.0),
     ];
 
     let points_len = doc
@@ -2660,7 +2719,13 @@ fn show_markers_grid_for_side(
                                         state.focused_cell = Some((r, ci));
                                     }
                                     resp.context_menu(|ui| {
-                                        if ui.button("Yeni işaretlemeyi seçilenden önce ekle").clicked() {
+                                        if ui
+                                            .button(tr_en(
+                                                "Yeni işaretlemeyi seçilenden önce ekle",
+                                                "Insert new marker before selected",
+                                            ))
+                                            .clicked()
+                                        {
                                             state.active_table_side = side;
                                             state.table_mode = if side == LineSide::Left {
                                                 TableMode::LeftMarkers
@@ -2671,7 +2736,13 @@ fn show_markers_grid_for_side(
                                             actions.push(AppAction::InsertMarkerBefore);
                                             ui.close_menu();
                                         }
-                                        if ui.button("Yeni işaretlemeyi sona ekle").clicked() {
+                                        if ui
+                                            .button(tr_en(
+                                                "Yeni işaretlemeyi sona ekle",
+                                                "Append new marker to end",
+                                            ))
+                                            .clicked()
+                                        {
                                             state.active_table_side = side;
                                             state.table_mode = if side == LineSide::Left {
                                                 TableMode::LeftMarkers
@@ -2681,7 +2752,13 @@ fn show_markers_grid_for_side(
                                             actions.push(AppAction::AppendMarker);
                                             ui.close_menu();
                                         }
-                                        if ui.button("Seçilen işaretlemeyi sil").clicked() {
+                                        if ui
+                                            .button(tr_en(
+                                                "Seçilen işaretlemeyi sil",
+                                                "Delete selected marker",
+                                            ))
+                                            .clicked()
+                                        {
                                             state.active_table_side = side;
                                             state.table_mode = if side == LineSide::Left {
                                                 TableMode::LeftMarkers
@@ -2703,7 +2780,7 @@ fn show_markers_grid_for_side(
                                                 TableMode::RightMarkers
                                             };
                                         };
-                                        if ui.button("Kopyala (Ctrl+C)").clicked() {
+                                        if ui.button(tr_en("Kopyala (Ctrl+C)", "Copy (Ctrl+C)")).clicked() {
                                             set_marker_side(state);
                                             if !state.selected_rows.contains(&r) {
                                                 state.select_single_row(r);
@@ -2712,7 +2789,13 @@ fn show_markers_grid_for_side(
                                             ui.close_menu();
                                         }
                                         if ui
-                                            .add_enabled(!state.copied_markers.is_empty(), egui::Button::new("Ekle+Yapıştır (Ctrl+Shift+V)"))
+                                            .add_enabled(
+                                                !state.copied_markers.is_empty(),
+                                                egui::Button::new(tr_en(
+                                                    "Ekle+Yapıştır (Ctrl+Shift+V)",
+                                                    "Insert+Paste (Ctrl+Shift+V)",
+                                                )),
+                                            )
                                             .clicked()
                                         {
                                             set_marker_side(state);
@@ -2721,7 +2804,13 @@ fn show_markers_grid_for_side(
                                             ui.close_menu();
                                         }
                                         if ui
-                                            .add_enabled(!state.copied_markers.is_empty(), egui::Button::new("Üzerine Yapıştır (Ctrl+V)"))
+                                            .add_enabled(
+                                                !state.copied_markers.is_empty(),
+                                                egui::Button::new(tr_en(
+                                                    "Üzerine Yapıştır (Ctrl+V)",
+                                                    "Paste Overwrite (Ctrl+V)",
+                                                )),
+                                            )
                                             .clicked()
                                         {
                                             set_marker_side(state);
@@ -2730,7 +2819,13 @@ fn show_markers_grid_for_side(
                                             ui.close_menu();
                                         }
                                         ui.separator();
-                                        if ui.button("Noktaları çoğalt...").clicked() {
+                                        if ui
+                                            .button(tr_en(
+                                                "Noktaları çoğalt...",
+                                                "Multiply points...",
+                                            ))
+                                            .clicked()
+                                        {
                                             state.active_table_side = side;
                                             state.table_mode = if side == LineSide::Left {
                                                 TableMode::LeftMarkers
@@ -2788,7 +2883,7 @@ fn show_markers_grid_for_side(
                         painter.text(
                             pos2(footer_r.left() + 10.0 * metrics.font_scale, footer_r.center().y),
                             Align2::LEFT_CENTER,
-                            "+ İşaret Ekle",
+                            tr_en("+ İşaret Ekle", "+ Add Marker"),
                             bold_font(metrics.footer_font_sz),
                             f_txt_col,
                         );
@@ -2825,7 +2920,7 @@ fn show_markers_grid_for_side(
         });
 
     if let Some((r, new_kind)) = pending_kind_change {
-        undo.push("İşaret fonksiyonu", doc);
+        undo.push(tr_en("İşaret fonksiyonu", "Marker function"), doc);
         let mirrored = doc.elements.get(elem_idx).map(|e| e.mirrored).unwrap_or(false);
         if let Some(el) = doc.elements.get_mut(elem_idx) {
             let pts = match side {
@@ -3098,7 +3193,7 @@ fn commit_marker_cell_edit(
                         .map(|v| (v - (rows_to_mm(old_y, &hdr) / 10.0)).abs() < 0.005)
                         .unwrap_or(false);
                 if y != old_y && !text_unchanged {
-                    undo.push("İşaret Boy", doc);
+                    undo.push(tr_en("İşaret Boy", "Marker Height"), doc);
                     let pts = match side {
                         LineSide::Left => &mut doc.elements[elem_idx].left_points,
                         LineSide::Right => &mut doc.elements[elem_idx].right_points,
@@ -3125,7 +3220,7 @@ fn commit_marker_cell_edit(
                         .map(|v| (v - (stitches_to_mm(old_x, &hdr) / 10.0)).abs() < 0.005)
                         .unwrap_or(false);
                 if x != old_x && !text_unchanged {
-                    undo.push("İşaret En", doc);
+                    undo.push(tr_en("İşaret En", "Marker Width"), doc);
                     let pts = match side {
                         LineSide::Left => &mut doc.elements[elem_idx].left_points,
                         LineSide::Right => &mut doc.elements[elem_idx].right_points,
@@ -3142,7 +3237,7 @@ fn commit_marker_cell_edit(
             if let Some(g) = parsed_i {
                 let clamped = g.max(0);
                 if clamped != old_g {
-                    undo.push("İşaret Grup", doc);
+                    undo.push(tr_en("İşaret Grup", "Marker Group"), doc);
                     let pts = match side {
                         LineSide::Left => &mut doc.elements[elem_idx].left_points,
                         LineSide::Right => &mut doc.elements[elem_idx].right_points,
@@ -3425,35 +3520,35 @@ fn handle_lines_grid_keyboard(
 fn line_col_header(col: LineCol, is_mm: bool, unit_cm: bool) -> &'static str {
     match col {
         LineCol::No => "No.",
-        LineCol::LineEditor => "Kavis",
+        LineCol::LineEditor => tr_en("Kavis", "Curve"),
         LineCol::Rows => {
             if unit_cm {
-                "Boy\ncm"
+                tr_en("Boy\ncm", "Height\ncm")
             } else if is_mm {
-                "Boy\nmm"
+                tr_en("Boy\nmm", "Height\nmm")
             } else {
-                "Boy\n(May)"
+                tr_en("Boy\n(May)", "Height\n(Rows)")
             }
         }
         LineCol::Stitches => {
             if unit_cm {
-                "En\ncm"
+                tr_en("En\ncm", "Width\ncm")
             } else if is_mm {
-                "En\nmm"
+                tr_en("En\nmm", "Width\nmm")
             } else {
-                "En\n(İğne)"
+                tr_en("En\n(İğne)", "Width\n(Stitches)")
             }
         }
-        LineCol::StepY => "Boy\nBasamak",
-        LineCol::StepX => "En\nBasamak",
-        LineCol::Factor => "Faktör",
-        LineCol::RestY => "Boy\nArta kalan",
-        LineCol::RestX => "En\nArta kalan",
-        LineCol::WidthNarrow => "En ---",
-        LineCol::WidthFadeOut => "En \\\\\\",
-        LineCol::Function => "Fonksiyon",
-        LineCol::Group => "Grup",
-        LineCol::Comment => "Yorum",
+        LineCol::StepY => tr_en("Boy\nBasamak", "Height\nStep"),
+        LineCol::StepX => tr_en("En\nBasamak", "Width\nStep"),
+        LineCol::Factor => tr_en("Faktör", "Factor"),
+        LineCol::RestY => tr_en("Boy\nArta kalan", "Height\nRemainder"),
+        LineCol::RestX => tr_en("En\nArta kalan", "Width\nRemainder"),
+        LineCol::WidthNarrow => tr_en("En ---", "Width ---"),
+        LineCol::WidthFadeOut => tr_en("En \\\\\\", "Width \\\\\\"),
+        LineCol::Function => tr_en("Fonksiyon", "Function"),
+        LineCol::Group => tr_en("Grup", "Group"),
+        LineCol::Comment => tr_en("Yorum", "Comment"),
     }
 }
 
@@ -3772,7 +3867,7 @@ fn format_line_cell(
                             .any(|m| m.fair_isle_status == 1 || m.fair_isle_status == 2)
                     }));
             if is_multistage {
-                "Reglan M".to_string()
+                tr_en("Reglan M", "Narrowing M").to_string()
             } else {
                 line_function_grid_label_tr(func_id).to_string()
             }
@@ -4136,19 +4231,31 @@ fn show_line_context_menu(
             TableMode::RightLines
         };
     };
-    if ui.button("Yeni çizgiyi seçilenden önce ekle").clicked() {
+    if ui
+        .button(tr_en(
+            "Yeni çizgiyi seçilenden önce ekle",
+            "Insert new line before selected",
+        ))
+        .clicked()
+    {
         set_line_side(state);
         state.select_single_row(r);
         actions.push(AppAction::InsertLineBefore);
         ui.close_menu();
     }
-    if ui.button("Yeni çizgiyi sona ekle").clicked() {
+    if ui
+        .button(tr_en("Yeni çizgiyi sona ekle", "Append new line to end"))
+        .clicked()
+    {
         set_line_side(state);
         actions.push(AppAction::AppendLine);
         ui.close_menu();
     }
     if ui
-        .add_enabled(!is_base_row, egui::Button::new("Seçilen çizgiyi sil"))
+        .add_enabled(
+            !is_base_row,
+            egui::Button::new(tr_en("Seçilen çizgiyi sil", "Delete selected line")),
+        )
         .clicked()
     {
         set_line_side(state);
@@ -4159,7 +4266,7 @@ fn show_line_context_menu(
         ui.close_menu();
     }
     ui.separator();
-    if ui.button("Kopyala (Ctrl+C)").clicked() {
+    if ui.button(tr_en("Kopyala (Ctrl+C)", "Copy (Ctrl+C)")).clicked() {
         set_line_side(state);
         if !state.selected_rows.contains(&r) {
             state.select_single_row(r);
@@ -4170,7 +4277,10 @@ fn show_line_context_menu(
     if ui
         .add_enabled(
             !state.copied_lines.is_empty(),
-            egui::Button::new("Ekle+Yapıştır (Ctrl+Shift+V)"),
+            egui::Button::new(tr_en(
+                "Ekle+Yapıştır (Ctrl+Shift+V)",
+                "Insert+Paste (Ctrl+Shift+V)",
+            )),
         )
         .clicked()
     {
@@ -4182,7 +4292,10 @@ fn show_line_context_menu(
     if ui
         .add_enabled(
             !state.copied_lines.is_empty() && !is_base_row && !is_closing,
-            egui::Button::new("Üzerine Yapıştır (Ctrl+V)"),
+            egui::Button::new(tr_en(
+                "Üzerine Yapıştır (Ctrl+V)",
+                "Paste Overwrite (Ctrl+V)",
+            )),
         )
         .clicked()
     {
@@ -4194,7 +4307,10 @@ fn show_line_context_menu(
     if ui
         .add_enabled(
             !state.copied_lines.is_empty(),
-            egui::Button::new("Simetrik Ekle+Yapıştır"),
+            egui::Button::new(tr_en(
+                "Simetrik Ekle+Yapıştır",
+                "Symmetric Insert+Paste",
+            )),
         )
         .clicked()
     {
@@ -4206,7 +4322,10 @@ fn show_line_context_menu(
     if ui
         .add_enabled(
             !state.copied_lines.is_empty() && !is_base_row && !is_closing,
-            egui::Button::new("Simetrik Üzerine Yapıştır"),
+            egui::Button::new(tr_en(
+                "Simetrik Üzerine Yapıştır",
+                "Symmetric Paste Overwrite",
+            )),
         )
         .clicked()
     {
@@ -4216,7 +4335,7 @@ fn show_line_context_menu(
         ui.close_menu();
     }
     ui.separator();
-    if ui.button("Özellikler...").clicked() {
+    if ui.button(tr_en("Özellikler...", "Properties...")).clicked() {
         set_line_side(state);
         state.select_single_row(r);
         actions.push(AppAction::OpenLineProps {
@@ -4225,7 +4344,13 @@ fn show_line_context_menu(
         });
         ui.close_menu();
     }
-    if ui.button("Özellikleri başka çizgiden al...").clicked() {
+    if ui
+        .button(tr_en(
+            "Özellikleri başka çizgiden al...",
+            "Take attributes from another line...",
+        ))
+        .clicked()
+    {
         set_line_side(state);
         state.select_single_row(r);
         actions.push(AppAction::OpenRefLineSelect { line_idx: r });
@@ -4234,7 +4359,7 @@ fn show_line_context_menu(
     if ui
         .add_enabled(
             !is_base_row && !is_closing,
-            egui::Button::new("Satır Editörü..."),
+            egui::Button::new(tr_en("Satır Editörü...", "Line Editor...")),
         )
         .clicked()
     {
@@ -4629,7 +4754,7 @@ fn commit_line_cell_edit(
                 }
             }
         }
-        undo.push("Hücre düzenleme", &snapshot);
+        undo.push(tr_en("Hücre düzenleme", "Cell edit"), &snapshot);
         if mirrored && side == LineSide::Left {
             sync_mirrored_right_lines(doc, elem_idx);
         }

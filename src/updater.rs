@@ -2,6 +2,8 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::i18n::{is_en, tr_en};
+
 pub const CURRENT_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const GITHUB_REPO_URL: &str = "https://github.com/gokhantr/Stoll-Kalip-Editoru";
 pub const GITHUB_API_URL: &str =
@@ -399,7 +401,13 @@ pub fn parse_github_release_json(json: &str) -> Result<ReleaseInfo, String> {
 
     let tag = tag_name
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "GitHub yanıtında sürüm etiketi (tag_name) bulunamadı.".to_string())?;
+        .ok_or_else(|| {
+            tr_en(
+                "GitHub yanıtında sürüm etiketi (tag_name) bulunamadı.",
+                "Release tag (tag_name) not found in GitHub response.",
+            )
+            .to_string()
+        })?;
     let html = html_url
         .filter(|s| !s.trim().is_empty() && is_safe_http_url(s))
         .unwrap_or_else(|| GITHUB_REPO_URL.to_string());
@@ -435,7 +443,11 @@ fn decode_json_string(json: &str, start_quote: usize) -> Result<(String, usize),
         if b == b'\\' {
             i += 1;
             if i >= bytes.len() {
-                return Err("Geçersiz JSON kaçış dizisi.".to_string());
+                return Err(tr_en(
+                    "Geçersiz JSON kaçış dizisi.",
+                    "Invalid JSON escape sequence.",
+                )
+                .to_string());
             }
             match bytes[i] {
                 b'"' => {
@@ -471,11 +483,12 @@ fn decode_json_string(json: &str, start_quote: usize) -> Result<(String, usize),
                     i += 1;
                 }
                 b'u' => {
-                    let hex = json
-                        .get(i + 1..i + 5)
-                        .ok_or_else(|| "Eksik \\uXXXX dizisi.".to_string())?;
-                    let code = u16::from_str_radix(hex, 16)
-                        .map_err(|_| "Geçersiz \\uXXXX dizisi.".to_string())?;
+                    let hex = json.get(i + 1..i + 5).ok_or_else(|| {
+                        tr_en("Eksik \\uXXXX dizisi.", "Incomplete \\uXXXX sequence.").to_string()
+                    })?;
+                    let code = u16::from_str_radix(hex, 16).map_err(|_| {
+                        tr_en("Geçersiz \\uXXXX dizisi.", "Invalid \\uXXXX sequence.").to_string()
+                    })?;
                     i += 5;
                     if (0xD800..=0xDBFF).contains(&code) {
                         if json.as_bytes().get(i..i + 2) == Some(b"\\u") {
@@ -505,16 +518,19 @@ fn decode_json_string(json: &str, start_quote: usize) -> Result<(String, usize),
                 }
             }
         } else {
-            let ch = json[i..]
-                .chars()
-                .next()
-                .ok_or_else(|| "Geçersiz UTF-8 JSON karakteri.".to_string())?;
+            let ch = json[i..].chars().next().ok_or_else(|| {
+                tr_en(
+                    "Geçersiz UTF-8 JSON karakteri.",
+                    "Invalid UTF-8 JSON character.",
+                )
+                .to_string()
+            })?;
             out.push(ch);
             i += ch.len_utf8();
         }
     }
 
-    Err("Kapatılmamış JSON metni.".to_string())
+    Err(tr_en("Kapatılmamış JSON metni.", "Unterminated JSON string.").to_string())
 }
 
 #[cfg(windows)]
@@ -646,7 +662,11 @@ fn winhttp_request_https(
         };
     }
     if h_session.is_null() {
-        return Err("WinHTTP oturumu başlatılamadı.".to_string());
+        return Err(tr_en(
+            "WinHTTP oturumu başlatılamadı.",
+            "Failed to initialize WinHTTP session.",
+        )
+        .to_string());
     }
     let session_guard = HandleGuard(h_session);
 
@@ -664,7 +684,11 @@ fn winhttp_request_https(
         )
     };
     if h_connect.is_null() {
-        return Err("GitHub sunucusuna bağlanılamadı.".to_string());
+        return Err(tr_en(
+            "GitHub sunucusuna bağlanılamadı.",
+            "Could not connect to GitHub server.",
+        )
+        .to_string());
     }
     let connect_guard = HandleGuard(h_connect);
 
@@ -682,7 +706,11 @@ fn winhttp_request_https(
         )
     };
     if h_request.is_null() {
-        return Err("HTTPS isteği oluşturulamadı.".to_string());
+        return Err(tr_en(
+            "HTTPS isteği oluşturulamadı.",
+            "Failed to create HTTPS request.",
+        )
+        .to_string());
     }
     let request_guard = HandleGuard(h_request);
 
@@ -703,11 +731,19 @@ fn winhttp_request_https(
         )
     };
     if sent == 0 {
-        return Err("GitHub'a ulaşılamadı (internet bağlantısı yok).".to_string());
+        return Err(tr_en(
+            "GitHub'a ulaşılamadı (internet bağlantısı yok).",
+            "Could not reach GitHub (no internet connection).",
+        )
+        .to_string());
     }
 
     if unsafe { WinHttpReceiveResponse(request_guard.0, core::ptr::null_mut()) } == 0 {
-        return Err("GitHub sunucusundan yanıt alınamadı.".to_string());
+        return Err(tr_en(
+            "GitHub sunucusundan yanıt alınamadı.",
+            "No response received from GitHub server.",
+        )
+        .to_string());
     }
 
     let mut status_code: u32 = 0;
@@ -723,24 +759,32 @@ fn winhttp_request_https(
         )
     };
     if qok == 0 {
-        return Err("HTTP durum kodu okunamadı.".to_string());
+        return Err(tr_en("HTTP durum kodu okunamadı.", "Could not read HTTP status code.").to_string());
     }
     if status_code != 200 {
-        return Err(format!("GitHub yanıt kodu: HTTP {status_code}"));
+        return Err(if is_en() {
+            format!("GitHub response code: HTTP {status_code}")
+        } else {
+            format!("GitHub yanıt kodu: HTTP {status_code}")
+        });
     }
 
     let mut body = Vec::new();
     loop {
         let mut avail: u32 = 0;
         if unsafe { WinHttpQueryDataAvailable(request_guard.0, &mut avail) } == 0 {
-            return Err("Yanıt verisi okunamadı.".to_string());
+            return Err(tr_en("Yanıt verisi okunamadı.", "Could not read response data.").to_string());
         }
         if avail == 0 {
             break;
         }
         let to_read = (avail as usize).min(64 * 1024);
         if body.len() + to_read > MAX_BODY_BYTES {
-            return Err("GitHub yanıtı beklenenden büyük.".to_string());
+            return Err(tr_en(
+                "GitHub yanıtı beklenenden büyük.",
+                "GitHub response is larger than expected.",
+            )
+            .to_string());
         }
         let mut chunk = vec![0u8; to_read];
         let mut read_bytes: u32 = 0;
@@ -753,7 +797,11 @@ fn winhttp_request_https(
             )
         } == 0
         {
-            return Err("Veri akışı okunurken hata oluştu.".to_string());
+            return Err(tr_en(
+                "Veri akışı okunurken hata oluştu.",
+                "Error while reading data stream.",
+            )
+            .to_string());
         }
         if read_bytes == 0 {
             break;
@@ -761,12 +809,22 @@ fn winhttp_request_https(
         body.extend_from_slice(&chunk[..read_bytes as usize]);
     }
 
-    String::from_utf8(body).map_err(|_| "GitHub yanıtı geçerli UTF-8 değil.".to_string())
+    String::from_utf8(body).map_err(|_| {
+        tr_en(
+            "GitHub yanıtı geçerli UTF-8 değil.",
+            "GitHub response is not valid UTF-8.",
+        )
+        .to_string()
+    })
 }
 
 #[cfg(not(windows))]
 fn winhttp_get_https(_host: &str, _path: &str) -> Result<String, String> {
-    Err("Güncelleme denetimi yalnızca Windows üzerinde desteklenir.".to_string())
+    Err(tr_en(
+        "Güncelleme denetimi yalnızca Windows üzerinde desteklenir.",
+        "Update checks are only supported on Windows.",
+    )
+    .to_string())
 }
 
 /// Split an `https://` or `http://` URL into `(host, port, path_and_query, is_https)`.
@@ -777,19 +835,31 @@ pub fn parse_http_url(url: &str) -> Result<(String, u16, String, bool), String> 
     } else if let Some(r) = trimmed.strip_prefix("http://") {
         (false, r)
     } else {
-        return Err("Geçersiz indirme adresi (https:// bekleniyordu).".to_string());
+        return Err(tr_en(
+            "Geçersiz indirme adresi (https:// bekleniyordu).",
+            "Invalid download URL (expected https://).",
+        )
+        .to_string());
     };
     let (authority, path_q) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
     if authority.is_empty() {
-        return Err("İndirme adresinde sunucu adı eksik.".to_string());
+        return Err(tr_en(
+            "İndirme adresinde sunucu adı eksik.",
+            "Hostname missing in download URL.",
+        )
+        .to_string());
     }
     let (host, port) = if let Some(colon) = authority.rfind(':') {
-        let p = authority[colon + 1..]
-            .parse::<u16>()
-            .map_err(|_| "İndirme adresinde geçersiz port numarası.".to_string())?;
+        let p = authority[colon + 1..].parse::<u16>().map_err(|_| {
+            tr_en(
+                "İndirme adresinde geçersiz port numarası.",
+                "Invalid port number in download URL.",
+            )
+            .to_string()
+        })?;
         (&authority[..colon], p)
     } else {
         (authority, if is_https { 443 } else { 80 })
@@ -912,7 +982,7 @@ where
         };
     }
     if h_session.is_null() {
-        return Err("WinHTTP oturumu açılamadı.".to_string());
+        return Err(tr_en("WinHTTP oturumu açılamadı.", "Failed to open WinHTTP session.").to_string());
     }
     let session_guard = HandleGuard(h_session);
     unsafe {
@@ -922,7 +992,11 @@ where
     let host_w = to_wide_null(&host);
     let h_connect = unsafe { WinHttpConnect(session_guard.0, host_w.as_ptr(), port, 0) };
     if h_connect.is_null() {
-        return Err("İndirme sunucusuna bağlanılamadı.".to_string());
+        return Err(tr_en(
+            "İndirme sunucusuna bağlanılamadı.",
+            "Could not connect to download server.",
+        )
+        .to_string());
     }
     let connect_guard = HandleGuard(h_connect);
 
@@ -941,7 +1015,11 @@ where
         )
     };
     if h_request.is_null() {
-        return Err("İndirme isteği oluşturulamadı.".to_string());
+        return Err(tr_en(
+            "İndirme isteği oluşturulamadı.",
+            "Failed to create download request.",
+        )
+        .to_string());
     }
     let request_guard = HandleGuard(h_request);
 
@@ -958,10 +1036,18 @@ where
         )
     };
     if send_ok == 0 {
-        return Err("İndirme isteği gönderilemedi (internet bağlantısını kontrol edin).".to_string());
+        return Err(tr_en(
+            "İndirme isteği gönderilemedi (internet bağlantısını kontrol edin).",
+            "Failed to send download request (check internet connection).",
+        )
+        .to_string());
     }
     if unsafe { WinHttpReceiveResponse(request_guard.0, core::ptr::null_mut()) } == 0 {
-        return Err("İndirme sunucusundan yanıt alınamadı.".to_string());
+        return Err(tr_en(
+            "İndirme sunucusundan yanıt alınamadı.",
+            "No response from download server.",
+        )
+        .to_string());
     }
 
     let mut status_code: u32 = 0;
@@ -977,7 +1063,11 @@ where
         )
     };
     if qok == 0 || status_code != 200 {
-        return Err(format!("İndirme başarısız (HTTP {status_code})."));
+        return Err(if is_en() {
+            format!("Download failed (HTTP {status_code}).")
+        } else {
+            format!("İndirme başarısız (HTTP {status_code}).")
+        });
     }
 
     let mut content_len: u32 = 0;
@@ -1006,14 +1096,18 @@ where
     loop {
         let mut avail: u32 = 0;
         if unsafe { WinHttpQueryDataAvailable(request_guard.0, &mut avail) } == 0 {
-            return Err("İndirme verisi okunamadı.".to_string());
+            return Err(tr_en("İndirme verisi okunamadı.", "Could not read download data.").to_string());
         }
         if avail == 0 {
             break;
         }
         let to_read = (avail as usize).min(64 * 1024);
         if out.len() + to_read > MAX_DOWNLOAD_BYTES {
-            return Err("İndirilen paket beklenenden büyük.".to_string());
+            return Err(tr_en(
+                "İndirilen paket beklenenden büyük.",
+                "Downloaded package is larger than expected.",
+            )
+            .to_string());
         }
         let mut chunk = vec![0u8; to_read];
         let mut read_bytes: u32 = 0;
@@ -1026,7 +1120,7 @@ where
             )
         } == 0
         {
-            return Err("İndirme akışı kesildi.".to_string());
+            return Err(tr_en("İndirme akışı kesildi.", "Download stream interrupted.").to_string());
         }
         if read_bytes == 0 {
             break;
@@ -1046,7 +1140,11 @@ fn winhttp_download_binary<F>(_url: &str, _on_progress: F) -> Result<Vec<u8>, St
 where
     F: FnMut(u64, Option<u64>),
 {
-    Err("Otomatik güncelleme yalnızca Windows üzerinde desteklenir.".to_string())
+    Err(tr_en(
+        "Otomatik güncelleme yalnızca Windows üzerinde desteklenir.",
+        "Automatic updates are only supported on Windows.",
+    )
+    .to_string())
 }
 
 /// Extract the first `.exe` entry from a standard ZIP archive (Stored or Deflate) using
@@ -1056,19 +1154,31 @@ pub fn extract_exe_from_archive_or_raw(bytes: &[u8]) -> Result<Vec<u8>, String> 
         return Ok(bytes.to_vec());
     }
     if !bytes.starts_with(b"PK\x03\x04") {
-        return Err("İndirilen paket geçerli bir .zip veya .exe dosyası değil.".to_string());
+        return Err(tr_en(
+            "İndirilen paket geçerli bir .zip veya .exe dosyası değil.",
+            "Downloaded package is not a valid .zip or .exe file.",
+        )
+        .to_string());
     }
 
     let read_u16 = |off: usize| -> Result<u16, String> {
-        let s = bytes
-            .get(off..off + 2)
-            .ok_or_else(|| "ZIP arşivi bozuk (eksik başlık).".to_string())?;
+        let s = bytes.get(off..off + 2).ok_or_else(|| {
+            tr_en(
+                "ZIP arşivi bozuk (eksik başlık).",
+                "Corrupt ZIP archive (truncated header).",
+            )
+            .to_string()
+        })?;
         Ok(u16::from_le_bytes([s[0], s[1]]))
     };
     let read_u32 = |off: usize| -> Result<u32, String> {
-        let s = bytes
-            .get(off..off + 4)
-            .ok_or_else(|| "ZIP arşivi bozuk (eksik başlık).".to_string())?;
+        let s = bytes.get(off..off + 4).ok_or_else(|| {
+            tr_en(
+                "ZIP arşivi bozuk (eksik başlık).",
+                "Corrupt ZIP archive (truncated header).",
+            )
+            .to_string()
+        })?;
         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
     };
 
@@ -1086,14 +1196,24 @@ pub fn extract_exe_from_archive_or_raw(bytes: &[u8]) -> Result<Vec<u8>, String> 
         }
         i -= 1;
     }
-    let eocd = eocd_pos.ok_or_else(|| "ZIP dizin sonu (EOCD) bulunamadı.".to_string())?;
+    let eocd = eocd_pos.ok_or_else(|| {
+        tr_en(
+            "ZIP dizin sonu (EOCD) bulunamadı.",
+            "ZIP End of Central Directory (EOCD) not found.",
+        )
+        .to_string()
+    })?;
     let entry_count = read_u16(eocd + 10)? as usize;
     let cd_offset = read_u32(eocd + 16)? as usize;
 
     let mut pos = cd_offset;
     for _ in 0..entry_count {
         if bytes.get(pos..pos + 4) != Some(b"PK\x01\x02") {
-            return Err("ZIP merkezi dizin kaydı bozuk.".to_string());
+            return Err(tr_en(
+                "ZIP merkezi dizin kaydı bozuk.",
+                "Corrupt ZIP central directory entry.",
+            )
+            .to_string());
         }
         let method = read_u16(pos + 10)?;
         let comp_size = read_u32(pos + 20)? as usize;
@@ -1103,52 +1223,80 @@ pub fn extract_exe_from_archive_or_raw(bytes: &[u8]) -> Result<Vec<u8>, String> 
         let comment_len = read_u16(pos + 32)? as usize;
         let local_hdr_off = read_u32(pos + 42)? as usize;
 
-        let name_bytes = bytes
-            .get(pos + 46..pos + 46 + name_len)
-            .ok_or_else(|| "ZIP dosya adı okunamadı.".to_string())?;
+        let name_bytes = bytes.get(pos + 46..pos + 46 + name_len).ok_or_else(|| {
+            tr_en("ZIP dosya adı okunamadı.", "Could not read ZIP entry filename.").to_string()
+        })?;
         let name = String::from_utf8_lossy(name_bytes);
 
         if name.to_ascii_lowercase().ends_with(".exe") {
             if bytes.get(local_hdr_off..local_hdr_off + 4) != Some(b"PK\x03\x04") {
-                return Err("ZIP yerel dosya başlığı bozuk.".to_string());
+                return Err(tr_en(
+                    "ZIP yerel dosya başlığı bozuk.",
+                    "Corrupt ZIP local file header.",
+                )
+                .to_string());
             }
             let l_name_len = read_u16(local_hdr_off + 26)? as usize;
             let l_extra_len = read_u16(local_hdr_off + 28)? as usize;
             let data_start = local_hdr_off + 30 + l_name_len + l_extra_len;
-            let data_end = data_start
-                .checked_add(comp_size)
-                .ok_or_else(|| "ZIP veri boyutu taşması.".to_string())?;
-            let comp_slice = bytes
-                .get(data_start..data_end)
-                .ok_or_else(|| "ZIP sıkıştırılmış veri eksik.".to_string())?;
+            let data_end = data_start.checked_add(comp_size).ok_or_else(|| {
+                tr_en("ZIP veri boyutu taşması.", "ZIP data size overflow.").to_string()
+            })?;
+            let comp_slice = bytes.get(data_start..data_end).ok_or_else(|| {
+                tr_en(
+                    "ZIP sıkıştırılmış veri eksik.",
+                    "ZIP compressed data truncated.",
+                )
+                .to_string()
+            })?;
 
             return match method {
                 0 => Ok(comp_slice.to_vec()),
                 8 => {
                     let mut decoder = flate2::read::DeflateDecoder::new(comp_slice);
                     let mut out = Vec::with_capacity(uncomp_size.min(64 * 1024 * 1024));
-                    decoder
-                        .read_to_end(&mut out)
-                        .map_err(|e| format!("ZIP açma hatası: {e}"))?;
+                    decoder.read_to_end(&mut out).map_err(|e| {
+                        if is_en() {
+                            format!("ZIP extraction error: {e}")
+                        } else {
+                            format!("ZIP açma hatası: {e}")
+                        }
+                    })?;
                     Ok(out)
                 }
-                other => Err(format!("Desteklenmeyen ZIP sıkıştırma yöntemi: {other}")),
+                other => Err(if is_en() {
+                    format!("Unsupported ZIP compression method: {other}")
+                } else {
+                    format!("Desteklenmeyen ZIP sıkıştırma yöntemi: {other}")
+                }),
             };
         }
 
         pos = pos + 46 + name_len + extra_len + comment_len;
     }
 
-    Err("ZIP paketi içinde .exe dosyası bulunamadı.".to_string())
+    Err(tr_en(
+        "ZIP paketi içinde .exe dosyası bulunamadı.",
+        "No .exe file found inside ZIP archive.",
+    )
+    .to_string())
 }
 
 /// Verify that downloaded/extracted update bytes are a genuine Stoll Kalıp Editörü PE binary.
 pub fn validate_update_exe_bytes(exe: &[u8]) -> Result<(), String> {
     if !exe.starts_with(b"MZ") {
-        return Err("İndirilen dosya geçerli bir Windows uygulaması (MZ) değil.".to_string());
+        return Err(tr_en(
+            "İndirilen dosya geçerli bir Windows uygulaması (MZ) değil.",
+            "Downloaded file is not a valid Windows executable (MZ).",
+        )
+        .to_string());
     }
     if exe.len() < 500_000 {
-        return Err("İndirilen dosya eksik veya bozuk görünüyor (boyut çok küçük).".to_string());
+        return Err(tr_en(
+            "İndirilen dosya eksik veya bozuk görünüyor (boyut çok küçük).",
+            "Downloaded file appears incomplete or corrupt (size too small).",
+        )
+        .to_string());
     }
     const MARKERS: &[&[u8]] = &[
         b"StollKalipEditorMeta",
@@ -1156,7 +1304,11 @@ pub fn validate_update_exe_bytes(exe: &[u8]) -> Result<(), String> {
         b"stoll_kalip_editoru",
     ];
     if !MARKERS.iter().any(|m| exe.windows(m.len()).any(|w| w == *m)) {
-        return Err("İndirilen dosya Stoll Kalıp Editörü imzasını taşımıyor.".to_string());
+        return Err(tr_en(
+            "İndirilen dosya Stoll Kalıp Editörü imzasını taşımıyor.",
+            "Downloaded file does not carry the Stoll Shape Editor signature.",
+        )
+        .to_string());
     }
     Ok(())
 }
@@ -1216,11 +1368,21 @@ pub fn spawn_self_update<F>(
                 .collect();
             let temp_exe = std::env::temp_dir()
                 .join(format!("Stoll_Kalip_Editoru_update_{safe_tag}.exe"));
-            std::fs::write(&temp_exe, &exe_bytes)
-                .map_err(|e| format!("Geçici güncelleme dosyası yazılamadı: {e}"))?;
+            std::fs::write(&temp_exe, &exe_bytes).map_err(|e| {
+                if is_en() {
+                    format!("Could not write temporary update file: {e}")
+                } else {
+                    format!("Geçici güncelleme dosyası yazılamadı: {e}")
+                }
+            })?;
 
-            let current_exe = std::env::current_exe()
-                .map_err(|e| format!("Mevcut uygulama yolu alınamadı: {e}"))?;
+            let current_exe = std::env::current_exe().map_err(|e| {
+                if is_en() {
+                    format!("Could not resolve current executable path: {e}")
+                } else {
+                    format!("Mevcut uygulama yolu alınamadı: {e}")
+                }
+            })?;
 
             // Update any OTHER M1plus installations where OUR editor is already installed
             // (NEVER touches OriginalStoll!).
@@ -1254,8 +1416,13 @@ pub fn spawn_self_update<F>(
                         cmd.arg(f);
                     }
                 }
-                cmd.spawn()
-                    .map_err(|e| format!("Yeni sürüm başlatılamadı: {e}"))?;
+                cmd.spawn().map_err(|e| {
+                    if is_en() {
+                        format!("Could not launch new version: {e}")
+                    } else {
+                        format!("Yeni sürüm başlatılamadı: {e}")
+                    }
+                })?;
                 Ok(())
             } else {
                 // Protected folder (e.g. `Program Files\Stoll\M1plus\...\bin\vecformeditor.exe`):

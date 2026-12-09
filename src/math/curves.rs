@@ -110,9 +110,15 @@ pub fn check_curve_feasibility(params: &CurveGenParams) -> CurveFeasibility {
             effective_min_height: min_h.max(2),
             required_min_dy: abs_dy + 1,
             actual_dy: abs_dy,
-            warning_tr: Some(format!(
-                "Çift May modu için toplam boy çift sayı olmalıdır (mevcut: {abs_dy}). Boyu 1 may artırın veya azaltın."
-            )),
+            warning_tr: Some(if crate::i18n::is_en() {
+                format!(
+                    "Total height must be an even number for Even Rows mode (current: {abs_dy}). Increase or decrease height by 1 row."
+                )
+            } else {
+                format!(
+                    "Çift May modu için toplam boy çift sayı olmalıdır (mevcut: {abs_dy}). Boyu 1 may artırın veya azaltın."
+                )
+            }),
         };
     }
 
@@ -156,10 +162,17 @@ pub fn check_curve_feasibility(params: &CurveGenParams) -> CurveFeasibility {
         let warning_tr = if feasible {
             None
         } else {
-            Some(format!(
-                "Min May = {} için en az {} may boy gerekir (mevcut: {}). Boyu uzatın veya Min May değerini düşürün.",
-                min_h, required_dy, abs_dy
-            ))
+            Some(if crate::i18n::is_en() {
+                format!(
+                    "Min Rows = {} requires at least {} rows of height (current: {}). Increase height or lower Min Rows.",
+                    min_h, required_dy, abs_dy
+                )
+            } else {
+                format!(
+                    "Min May = {} için en az {} may boy gerekir (mevcut: {}). Boyu uzatın veya Min May değerini düşürün.",
+                    min_h, required_dy, abs_dy
+                )
+            })
         };
         return CurveFeasibility {
             feasible,
@@ -199,15 +212,29 @@ pub fn check_curve_feasibility(params: &CurveGenParams) -> CurveFeasibility {
     let warning_tr = if feasible {
         None
     } else if even_mode && eff_min != min_h {
-        Some(format!(
-            "Bu en basamağı ({}) ve Min May = {} (Çift May: {}) için en az {} may boy gerekir (mevcut: {}). Boyu uzatın veya en basamağını artırın.",
-            step_x_mag, min_h, eff_min, required_dy, abs_dy
-        ))
+        Some(if crate::i18n::is_en() {
+            format!(
+                "This width step ({}) and Min Rows = {} (Even Rows: {}) require at least {} rows of height (current: {}). Increase height or width step.",
+                step_x_mag, min_h, eff_min, required_dy, abs_dy
+            )
+        } else {
+            format!(
+                "Bu en basamağı ({}) ve Min May = {} (Çift May: {}) için en az {} may boy gerekir (mevcut: {}). Boyu uzatın veya en basamağını artırın.",
+                step_x_mag, min_h, eff_min, required_dy, abs_dy
+            )
+        })
     } else {
-        Some(format!(
-            "Bu en basamağı ({}) ve Min May = {} için en az {} may boy gerekir (mevcut: {}). Boyu uzatın veya en basamağını artırın.",
-            step_x_mag, min_h, required_dy, abs_dy
-        ))
+        Some(if crate::i18n::is_en() {
+            format!(
+                "This width step ({}) and Min Rows = {} require at least {} rows of height (current: {}). Increase height or width step.",
+                step_x_mag, min_h, required_dy, abs_dy
+            )
+        } else {
+            format!(
+                "Bu en basamağı ({}) ve Min May = {} için en az {} may boy gerekir (mevcut: {}). Boyu uzatın veya en basamağını artırın.",
+                step_x_mag, min_h, required_dy, abs_dy
+            )
+        })
     };
 
     CurveFeasibility {
@@ -241,7 +268,16 @@ impl Default for CurveGenParams {
     }
 }
 
-fn active_module_width(modules: &[crate::model::ModuleAssignment]) -> i32 {
+fn active_module_width(
+    modules: &[crate::model::ModuleAssignment],
+    for_all_structures: i64,
+) -> i32 {
+    if (0..=12).contains(&for_all_structures) {
+        let target_id = for_all_structures as i32;
+        if let Some(m) = modules.iter().find(|m| m.module_art_id == target_id) {
+            return m.width;
+        }
+    }
     modules
         .iter()
         .find(|m| m.module_art_id == 0)
@@ -268,17 +304,17 @@ pub fn resolve_curve_module_widths(
     let mod_nw = line
         .narrowing
         .as_ref()
-        .map(|n| active_module_width(&n.modules))
+        .map(|n| active_module_width(&n.modules, n.for_all_structures))
         .unwrap_or(0);
     let mod_ww = line
         .widening
         .as_ref()
-        .map(|w| active_module_width(&w.modules))
+        .map(|w| active_module_width(&w.modules, w.for_all_structures))
         .unwrap_or(0);
     let mod_fw = line
         .fade_out
         .as_ref()
-        .map(|f| active_module_width(&f.modules))
+        .map(|f| active_module_width(&f.modules, f.for_all_structures))
         .unwrap_or(0);
 
     let step_nw = step_first.map(|s| s.narrowing_width).unwrap_or(0);
@@ -1099,7 +1135,7 @@ pub fn generate_curve_steps_with_row_multiple(
     let scaled_step_y = ((params.step_y.abs() + eff_mult - 1) / eff_mult).max(1)
         * if params.step_y < 0 { -1 } else { 1 };
 
-    let mut steps = if scaled_dy != 0 {
+    let mut pairs: Vec<(i32, i32)> = if scaled_dy != 0 {
         let scaled_params = CurveGenParams {
             total_dy: scaled_dy,
             step_y: scaled_step_y,
@@ -1108,46 +1144,34 @@ pub fn generate_curve_steps_with_row_multiple(
             control_points: params.control_points.clone(),
             ..*params
         };
-        let mut s = generate_curve_steps(&scaled_params);
-        for st in &mut s {
-            st.step_height *= eff_mult;
-        }
-        s
+        let s = generate_curve_steps(&scaled_params);
+        expand_curve_steps(&s)
+            .into_iter()
+            .map(|(px, py)| (px, py * eff_mult))
+            .collect()
     } else {
         Vec::new()
     };
 
-    let (_, cur_dy) = curve_steps_sum_slice(&steps);
-    let final_rem = params.total_dy - cur_dy;
-    if final_rem != 0 {
-        if let Some(last) = steps.last_mut() {
-            if last.factor > 1 {
-                last.factor -= 1;
-                let mut tail = last.clone();
-                tail.factor = 1;
-                tail.step_height += final_rem;
-                tail.group_tag_id = 0;
-                tail.group_factor = 1;
-                steps.push(tail);
-            } else {
-                last.step_height += final_rem;
-            }
-        } else if params.total_dy != 0 || params.total_dx != 0 {
-            steps.push(CurveStep {
-                index: 1,
-                step_width: params.total_dx,
-                step_height: params.total_dy,
-                factor: 1,
-                narrowing_width: params.narrowing_width,
-                widening_width: params.widening_width,
-                fade_out_width: params.fade_out_width,
-                ..Default::default()
-            });
+    let sum_x: i32 = pairs.iter().map(|(x, _)| *x).sum();
+    let sum_y: i32 = pairs.iter().map(|(_, y)| *y).sum();
+    let final_rem_x = params.total_dx - sum_x;
+    let final_rem_y = params.total_dy - sum_y;
+    if final_rem_x != 0 || final_rem_y != 0 {
+        if let Some(last) = pairs.last_mut() {
+            last.0 += final_rem_x;
+            last.1 += final_rem_y;
+        } else if params.total_dx != 0 || params.total_dy != 0 {
+            pairs.push((params.total_dx, params.total_dy));
         }
     }
-    for (i, st) in steps.iter_mut().enumerate() {
-        st.index = (i + 1) as i32;
-    }
+
+    let steps = compress_pairs_to_steps(
+        &pairs,
+        params.narrowing_width,
+        params.widening_width,
+        params.fade_out_width,
+    );
     (steps, rem_dy)
 }
 

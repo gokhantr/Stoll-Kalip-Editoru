@@ -45,14 +45,15 @@ pub const KNITTING_STRUCTURES: &[KnittingStructure] = &[
 ];
 
 pub fn knitting_structure_name_tr(id: i32) -> &'static str {
+    let en = crate::i18n::is_en();
     if id == -1 {
-        return "Tüm örgü türleri";
+        return if en { "All knitting structures" } else { "Tüm örgü türleri" };
     }
     KNITTING_STRUCTURES
         .iter()
         .find(|s| s.id == id)
-        .map(|s| s.name_tr)
-        .unwrap_or("Diğer örgü türü")
+        .map(|s| if en { s.name_en } else { s.name_tr })
+        .unwrap_or(if en { "Other knitting structure" } else { "Diğer örgü türü" })
 }
 
 /// Standard step pattern preset from `ConfigData\linesteps.dat`.
@@ -1386,13 +1387,12 @@ fn parse_m3_mod_attribs_name(data: &[u8]) -> Option<String> {
         pos = next;
     }
 
-    Some(
-        best_tr
-            .or(best_en)
-            .unwrap_or(short_name)
-            .trim()
-            .to_string(),
-    )
+    let chosen = if crate::i18n::is_en() {
+        best_en.or(best_tr)
+    } else {
+        best_tr.or(best_en)
+    };
+    Some(chosen.unwrap_or(short_name).trim().to_string())
 }
 
 fn read_utf16le_slice(bytes: &[u8]) -> Option<String> {

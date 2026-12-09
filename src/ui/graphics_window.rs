@@ -3,6 +3,7 @@ use egui::{
     Stroke, StrokeKind, Ui,
 };
 
+use stoll_kalip_editoru::i18n::tr_en;
 use stoll_kalip_editoru::math::{
     mm_to_rows, mm_to_stitches, rows_to_mm, stitches_to_mm, DocumentGeometry, SegmentSpan,
 };
@@ -84,11 +85,19 @@ impl GraphicsWindowState {
         }
 
         let mut open = state.show_graphics;
+        let shape_pfx = tr_en("Kesim", "Shape");
         let title = match &doc.file_path {
-            Some(p) => format!("Kesim: {}", p.display()),
+            Some(p) => format!("{shape_pfx}: {}", p.display()),
             None => {
                 let nm = doc.header.name.trim();
-                format!("Kesim: {}", if nm.is_empty() { "Yeni" } else { nm })
+                format!(
+                    "{shape_pfx}: {}",
+                    if nm.is_empty() {
+                        tr_en("Yeni", "New")
+                    } else {
+                        nm
+                    }
+                )
             }
         };
 
@@ -349,7 +358,11 @@ impl GraphicsWindowState {
         );
 
         // Unit label `[İlmekler]` or `[mm]` at top-left of Y-axis (`222138.png`)
-        let unit_label = if use_mm { "[mm]" } else { "[İlmekler]" };
+        let unit_label = if use_mm {
+            "[mm]"
+        } else {
+            tr_en("[İlmekler]", "[Stitches]")
+        };
         painter.text(
             pos2(x_left_axis_screen + 4.0, (y_line_t - 4.0).max(rect.top() + 14.0)),
             Align2::LEFT_BOTTOM,
@@ -654,8 +667,8 @@ impl GraphicsWindowState {
 
             let seg_info = if let Some((ei, side, li)) = self.hovered_segment {
                 let s_lbl = match side {
-                    LineSide::Left => "Sol",
-                    LineSide::Right => "Sağ",
+                    LineSide::Left => tr_en("Sol", "Left"),
+                    LineSide::Right => tr_en("Sağ", "Right"),
                 };
                 format!("  |  E{} {} #{}", ei + 1, s_lbl, li + 1)
             } else {
@@ -730,8 +743,13 @@ impl GraphicsWindowState {
             };
             let dist_mm = (dx_mm * dx_mm + dy_mm * dy_mm).sqrt();
             let lbl = format!(
-                "Ölçüm: dX={} ({:.1} mm)  dY={} ({:.1} mm)  L={:.1} mm",
-                dx_st, dx_mm, dy_st, dy_mm, dist_mm
+                "{}: dX={} ({:.1} mm)  dY={} ({:.1} mm)  L={:.1} mm",
+                tr_en("Ölçüm", "Measure"),
+                dx_st,
+                dx_mm,
+                dy_st,
+                dy_mm,
+                dist_mm
             );
             let galley = painter.layout_no_wrap(lbl, bold_font(10.5), Color32::WHITE);
             let mid = pos2((pa.x + pb.x) * 0.5, (pa.y + pb.y) * 0.5 - 16.0);
@@ -760,11 +778,23 @@ impl GraphicsWindowState {
         // ── 8. Right-click context menu ──────────────────────────────────────────
         response.context_menu(|ui| {
             ui.set_min_width(210.0);
-            if ui.button("Yakınlaştırmayı sıfırla (Sığdır)").clicked() {
+            if ui
+                .button(tr_en(
+                    "Yakınlaştırmayı sıfırla (Sığdır)",
+                    "Reset zoom (Fit)",
+                ))
+                .clicked()
+            {
                 self.reset_view();
                 ui.close_menu();
             }
-            if ui.button("Seçili çizgiye yakınlaştır").clicked() {
+            if ui
+                .button(tr_en(
+                    "Seçili çizgiye yakınlaştır",
+                    "Zoom to selected line",
+                ))
+                .clicked()
+            {
                 self.zoom_to_selected(
                     geom,
                     state,
@@ -777,20 +807,46 @@ impl GraphicsWindowState {
                 );
                 ui.close_menu();
             }
-            if self.measure_world.is_some() && ui.button("Ölçümü temizle").clicked() {
+            if self.measure_world.is_some()
+                && ui
+                    .button(tr_en("Ölçümü temizle", "Clear measurement"))
+                    .clicked()
+            {
                 self.measure_world = None;
                 ui.close_menu();
             }
             ui.separator();
-            ui.checkbox(&mut self.show_grid, "Izgarayı göster");
-            ui.checkbox(&mut self.show_markers, "İşaretleri göster");
-            ui.checkbox(&mut self.show_line_numbers, "Çizgi numaralarını göster");
-            ui.checkbox(&mut self.show_mirror_axis, "Orta ekseni göster");
-            ui.checkbox(&mut self.show_selected_highlight, "Seçili çizgiyi vurgula");
+            ui.checkbox(&mut self.show_grid, tr_en("Izgarayı göster", "Show grid"));
+            ui.checkbox(
+                &mut self.show_markers,
+                tr_en("İşaretleri göster", "Show markers"),
+            );
+            ui.checkbox(
+                &mut self.show_line_numbers,
+                tr_en("Çizgi numaralarını göster", "Show line numbers"),
+            );
+            ui.checkbox(
+                &mut self.show_mirror_axis,
+                tr_en("Orta ekseni göster", "Show center axis"),
+            );
+            ui.checkbox(
+                &mut self.show_selected_highlight,
+                tr_en("Seçili çizgiyi vurgula", "Highlight selected line"),
+            );
             ui.separator();
-            ui.label(egui::RichText::new("Eksen birimi:").font(bold_font(10.5)));
-            ui.radio_value(&mut self.unit_mode, GraphUnitMode::Auto, "Otomatik (Belge)");
-            ui.radio_value(&mut self.unit_mode, GraphUnitMode::Stitches, "[İlmekler]");
+            ui.label(
+                egui::RichText::new(tr_en("Eksen birimi:", "Axis unit:")).font(bold_font(10.5)),
+            );
+            ui.radio_value(
+                &mut self.unit_mode,
+                GraphUnitMode::Auto,
+                tr_en("Otomatik (Belge)", "Auto (Document)"),
+            );
+            ui.radio_value(
+                &mut self.unit_mode,
+                GraphUnitMode::Stitches,
+                tr_en("[İlmekler]", "[Stitches]"),
+            );
             ui.radio_value(&mut self.unit_mode, GraphUnitMode::Millimeters, "[mm]");
         });
 

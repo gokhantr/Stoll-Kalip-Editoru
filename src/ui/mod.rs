@@ -14,6 +14,7 @@ pub mod theme;
 pub mod top_panel;
 
 use stoll_kalip_editoru::catalog::UserSettings;
+use stoll_kalip_editoru::i18n::tr_en;
 use stoll_kalip_editoru::model::{InputFormat, LineSegment, LineSide, PointEntry};
 
 /// Active grid table tab (`Sol çizgiler`, `Sağ çizgiler`, `Sol işaretler`, `Sağ işaretler`).
@@ -44,10 +45,10 @@ impl TableMode {
     #[allow(dead_code)]
     pub fn heading_tr(self) -> &'static str {
         match self {
-            Self::LeftLines => "Sol çizgiler",
-            Self::RightLines => "Sağ çizgiler",
-            Self::LeftMarkers => "Sol işaretler",
-            Self::RightMarkers => "Sağ işaretler",
+            Self::LeftLines => tr_en("Sol çizgiler", "Left lines"),
+            Self::RightLines => tr_en("Sağ çizgiler", "Right lines"),
+            Self::LeftMarkers => tr_en("Sol işaretler", "Left markers"),
+            Self::RightMarkers => tr_en("Sağ işaretler", "Right markers"),
         }
     }
 }
@@ -205,6 +206,7 @@ pub struct UiState {
     pub copied_lines: Vec<LineSegment>,
     pub copied_lines_side: LineSide,
     pub copied_markers: Vec<PointEntry>,
+    pub last_copied_clipboard_text: Option<String>,
 
     /// Dialog requests (consumed by `ui-dialogs` / `app.rs`).
     pub line_props_req: Option<LinePropsRequest>,
@@ -269,6 +271,7 @@ impl Default for UiState {
             copied_lines: Vec::new(),
             copied_lines_side: LineSide::Left,
             copied_markers: Vec::new(),
+            last_copied_clipboard_text: None,
             line_props_req: None,
             curve_editor_req: None,
             point_multiply_req: None,
@@ -434,30 +437,31 @@ pub enum AppAction {
     // Persistent settings & custom templates (%APPDATA%\kalipeditor)
     SetCurrentDensityAsDefault,
     SaveUserSettings,
+    LanguageChanged,
     SaveSelectedLineAsUserPreset,
     DeleteSelectedUserPreset,
     ExportSettingsBundle,
     ImportSettingsBundle,
 }
 
-/// Exact Stoll Turkish `ArtTagId` labels (matches `SHP_FORMAT_SPEC.md` & Screenshot `222157.png`).
+/// Exact Stoll `ArtTagId` labels (TR / EN).
 pub fn element_art_label_tr(art_tag_id: i32) -> &'static str {
     match art_tag_id {
-        1 => "Ana Kesim",
-        2 => "Yaka Kesimi",
-        3 => "Kol Kesimi",
-        4 => "Delik",
-        5 => "Tiktak",
-        6 => "Açıklık",
-        7 => "Kesim Yaka açıklığı - İşaretleme",
-        8 => "Delik - İşaretleme",
-        9 => "Açıklık - İşaretleme",
-        10 => "Pens",
-        _ => "Ana Kesim",
+        1 => tr_en("Ana Kesim", "Basic shape"),
+        2 => tr_en("Yaka Kesimi", "Neckline"),
+        3 => tr_en("Kol Kesimi", "Sleeve"),
+        4 => tr_en("Delik", "Hole"),
+        5 => tr_en("Tiktak", "Gore"),
+        6 => tr_en("Açıklık", "Opening"),
+        7 => tr_en("Kesim Yaka açıklığı - İşaretleme", "Neckline opening - Marking"),
+        8 => tr_en("Delik - İşaretleme", "Hole - Marking"),
+        9 => tr_en("Açıklık - İşaretleme", "Opening - Marking"),
+        10 => tr_en("Pens", "Dart"),
+        _ => tr_en("Ana Kesim", "Basic shape"),
     }
 }
 
-/// Exact 8 secondary element choices shown in Screenshot `222157.png`.
+/// Exact 8 secondary element choices (labels resolved dynamically via `element_art_label_tr`).
 pub const SECONDARY_ELEMENT_TYPES: &[(i32, &str)] = &[
     (2, "Yaka Kesimi"),
     (4, "Delik"),
@@ -469,7 +473,7 @@ pub const SECONDARY_ELEMENT_TYPES: &[(i32, &str)] = &[
     (10, "Pens"),
 ];
 
-/// Exact Stoll Turkish `SchnittArt` labels (`Genel kesim verileri -> Tür`).
+/// Exact Stoll `SchnittArt` labels (`Genel kesim verileri -> Tür`).
 pub const SHAPE_CUT_TYPES: &[(i32, &str)] = &[
     (-1, "Standart"),
     (0, "KW beden, ön"),
@@ -479,25 +483,28 @@ pub const SHAPE_CUT_TYPES: &[(i32, &str)] = &[
 ];
 
 pub fn shape_cut_type_label_tr(cut_type: i32) -> &'static str {
-    SHAPE_CUT_TYPES
-        .iter()
-        .find(|&&(id, _)| id == cut_type)
-        .map(|&(_, s)| s)
-        .unwrap_or("Standart")
+    match cut_type {
+        -1 => tr_en("Standart", "Standard"),
+        0 => tr_en("KW beden, ön", "K&W body, front"),
+        1 => tr_en("KW beden, arka", "K&W body, back"),
+        2 => tr_en("KW kollar", "K&W sleeves"),
+        4 => tr_en("KW yaka", "K&W collar"),
+        _ => tr_en("Standart", "Standard"),
+    }
 }
 
-/// Exact Stoll Turkish `Funktion` labels in the Lines Grid (`SHP_FORMAT_SPEC.md` §5.2 & `222001.png`).
+/// Exact Stoll `Funktion` labels in the Lines Grid (TR / EN).
 pub fn line_function_grid_label_tr(func_id: i32) -> &'static str {
     match func_id {
         0 => "",
-        1 => "Reglan",
-        2 => "Artırma",
-        3 => "Remayözleme",
-        4 => "Kenar düzeltimi",
-        5 => "Tiktak",
-        6 => "Remayözleme",
-        8 => "Temel",
-        9 => "Reglan M",
+        1 => tr_en("Reglan", "Narrowing"),
+        2 => tr_en("Artırma", "Widening"),
+        3 => tr_en("Remayözleme", "Bind-off"),
+        4 => tr_en("Kenar düzeltimi", "Fade-out"),
+        5 => tr_en("Tiktak", "Gore"),
+        6 => tr_en("Remayözleme", "Bind-off"),
+        8 => tr_en("Temel", "Base"),
+        9 => tr_en("Reglan M", "Narrowing M"),
         _ => "",
     }
 }
@@ -513,14 +520,14 @@ pub fn line_function_default_tab(func_id: i32) -> usize {
     }
 }
 
-/// Exact Stoll Turkish `PunktArtTagId` labels (`Sol işaretler` / `Sağ işaretler`).
+/// Exact Stoll `PunktArtTagId` labels (`Sol işaretler` / `Sağ işaretler`).
 pub fn marker_function_label_tr(punkt_art_tag_id: i32) -> &'static str {
     match punkt_art_tag_id {
-        0 => "Normal",
-        1 => "üst sol yaka kesimi",
-        2 => "Alt kol kesimi",
-        3 => "Delik",
-        _ => "Normal",
+        0 => tr_en("Normal", "Normal"),
+        1 => tr_en("üst sol yaka kesimi", "Top left neckline"),
+        2 => tr_en("Alt kol kesimi", "Lower armhole"),
+        3 => tr_en("Delik", "Hole"),
+        _ => tr_en("Normal", "Normal"),
     }
 }
 

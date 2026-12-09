@@ -3,6 +3,7 @@
 };
 
 use stoll_kalip_editoru::catalog::UiTheme;
+use stoll_kalip_editoru::i18n::{is_en, tr_en, LangPreference};
 use stoll_kalip_editoru::model::{FormDocument, InputFormat, LineSide, UndoStack};
 
 use crate::ui::grid_table::flush_active_grid_edit;
@@ -42,151 +43,249 @@ pub fn show_menu_bar(
                 ui.spacing_mut().item_spacing.x = 6.0;
 
                 // ── Dosya ───────────────────────────────────────────────────────
-                ui.menu_button("Dosya", |ui| {
+                ui.menu_button(tr_en("Dosya", "File"), |ui| {
                     ui.set_min_width(240.0);
-                    if menu_item(ui, "Yeni", "Ctrl+N", true) {
+                    if menu_item(ui, tr_en("Yeni", "New"), "Ctrl+N", true) {
                         actions.push(AppAction::NewFile);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Aç  .shv Kalıbı [mm] ...", "Ctrl+O", true) {
+                    if menu_item(
+                        ui,
+                        tr_en("Aç  .shv Kalıbı [mm] ...", "Open .shv Shape [mm] ..."),
+                        "Ctrl+O",
+                        true,
+                    ) {
                         actions.push(AppAction::OpenShv);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Aç  .shp Kalıbı  [İlmek] ...", "", true) {
+                    if menu_item(
+                        ui,
+                        tr_en("Aç  .shp Kalıbı  [İlmek] ...", "Open .shp Shape [Stitches] ..."),
+                        "",
+                        true,
+                    ) {
                         actions.push(AppAction::OpenShp);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Kalıpları Karşılaştır (Hayalet) ...", "", true) {
+                    if menu_item(
+                        ui,
+                        tr_en(
+                            "Kalıpları Karşılaştır (Hayalet) ...",
+                            "Compare Shapes (Ghost) ...",
+                        ),
+                        "",
+                        true,
+                    ) {
                         actions.push(AppAction::OpenCompareDialog);
                         ui.close_menu();
                     }
                     ui.separator();
 
                     ui.add_enabled_ui(editable, |ui| {
-                        ui.menu_button("Veri al ...", |ui| {
-                            if ui.button(".dxf-kesimi ...").clicked() {
+                        ui.menu_button(tr_en("Veri al ...", "Import ..."), |ui| {
+                            if ui.button(tr_en(".dxf-kesimi ...", ".dxf shape ...")).clicked() {
                                 actions.push(AppAction::ImportDxf);
                                 ui.close_menu();
                             }
-                            if ui.button("Harici tablo (.csv / .tsv) ...").clicked() {
+                            if ui
+                                .button(tr_en(
+                                    "Harici tablo (.csv / .tsv) ...",
+                                    "External table (.csv / .tsv) ...",
+                                ))
+                                .clicked()
+                            {
                                 actions.push(AppAction::ImportExternalTable);
                                 ui.close_menu();
                             }
-                            let _ = menu_item(ui, ".shpx-kesimi ...", "", false);
-                            let _ = menu_item(ui, ".GKS ölçülendirme kalıbı ...", "", false);
+                            let _ = menu_item(ui, tr_en(".shpx-kesimi ...", ".shpx shape ..."), "", false);
+                            let _ = menu_item(
+                                ui,
+                                tr_en(".GKS ölçülendirme kalıbı ...", ".GKS grading shape ..."),
+                                "",
+                                false,
+                            );
                         });
 
-                        ui.menu_button("Veri aktar ...", |ui| {
-                            if ui.button(".shp/.shv M1-Formatında").clicked() {
+                        ui.menu_button(tr_en("Veri aktar ...", "Export ..."), |ui| {
+                            if ui
+                                .button(tr_en(".shp/.shv M1-Formatında", ".shp/.shv M1 Format"))
+                                .clicked()
+                            {
                                 actions.push(AppAction::SaveAs);
                                 ui.close_menu();
                             }
-                            if ui.button("Çizgi tablosu (.csv) ...").clicked() {
+                            if ui
+                                .button(tr_en("Çizgi tablosu (.csv) ...", "Line table (.csv) ..."))
+                                .clicked()
+                            {
                                 actions.push(AppAction::ExportCsvTable);
                                 ui.close_menu();
                             }
-                            let _ = menu_item(ui, ".shpx-kesimi ...", "", false);
+                            let _ = menu_item(ui, tr_en(".shpx-kesimi ...", ".shpx shape ..."), "", false);
                             let _ = menu_item(ui, ".ssf ...", "", false);
                         });
                     });
                     ui.separator();
 
-                    ui.menu_button("Aç  standart özellikler ...", |ui| {
-                        ui.menu_button("Stoll", |ui| {
-                            for (label, kind) in [
-                                ("Standart", "defaultform.shp"),
-                                ("k&w beden", "defaultformk&wbody.shp"),
-                                ("k&w kol", "defaultformk&wsleeve.shp"),
-                                ("k&w yaka kesimi", "defaultformk&wneck.shp"),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    actions.push(AppAction::OpenPresetFile { kind });
-                                    ui.close_menu();
+                    ui.menu_button(
+                        tr_en("Aç  standart özellikler ...", "Open standard attributes ..."),
+                        |ui| {
+                            ui.menu_button("Stoll", |ui| {
+                                for (label, kind) in [
+                                    (tr_en("Standart", "Standard"), "defaultform.shp"),
+                                    (tr_en("k&w beden", "k&w body"), "defaultformk&wbody.shp"),
+                                    (tr_en("k&w kol", "k&w sleeve"), "defaultformk&wsleeve.shp"),
+                                    (
+                                        tr_en("k&w yaka kesimi", "k&w neckline"),
+                                        "defaultformk&wneck.shp",
+                                    ),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        actions.push(AppAction::OpenPresetFile { kind });
+                                        ui.close_menu();
+                                    }
                                 }
-                            }
-                        });
-                        ui.menu_button("Kendinin / Özel", |ui| {
-                            for (label, kind) in [
-                                ("Standart", "defaultform_user.shp"),
-                                ("k&w beden", "defaultformk&wbody_user.shp"),
-                                ("k&w kol", "defaultformk&wsleeve_user.shp"),
-                                ("k&w yaka kesimi", "defaultformk&wneck_user.shp"),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    actions.push(AppAction::OpenPresetFile { kind });
-                                    ui.close_menu();
+                            });
+                            ui.menu_button(tr_en("Kendinin / Özel", "Own / Custom"), |ui| {
+                                for (label, kind) in [
+                                    (tr_en("Standart", "Standard"), "defaultform_user.shp"),
+                                    (
+                                        tr_en("k&w beden", "k&w body"),
+                                        "defaultformk&wbody_user.shp",
+                                    ),
+                                    (
+                                        tr_en("k&w kol", "k&w sleeve"),
+                                        "defaultformk&wsleeve_user.shp",
+                                    ),
+                                    (
+                                        tr_en("k&w yaka kesimi", "k&w neckline"),
+                                        "defaultformk&wneck_user.shp",
+                                    ),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        actions.push(AppAction::OpenPresetFile { kind });
+                                        ui.close_menu();
+                                    }
                                 }
-                            }
-                        });
-                    });
+                            });
+                        },
+                    );
                     ui.separator();
 
                     ui.add_enabled_ui(editable, |ui| {
-                        ui.menu_button("çevrim ve giriş formatı ...", |ui| {
-                            let fmt = doc.header.input_format;
-                            if ui
-                                .add_enabled(fmt != InputFormat::Steps, egui::Button::new("İlmekler => Basamaklar"))
-                                .clicked()
-                            {
-                                actions.push(AppAction::ConvertFormat(InputFormat::Steps));
-                                ui.close_menu();
-                            }
-                            if ui
-                                .add_enabled(fmt != InputFormat::Stitches, egui::Button::new("Basamaklar => İlmekler"))
-                                .clicked()
-                            {
-                                actions.push(AppAction::ConvertFormat(InputFormat::Stitches));
-                                ui.close_menu();
-                            }
-                        });
+                        ui.menu_button(
+                            tr_en("çevrim ve giriş formatı ...", "Convert & input format ..."),
+                            |ui| {
+                                let fmt = doc.header.input_format;
+                                if ui
+                                    .add_enabled(
+                                        fmt != InputFormat::Steps,
+                                        egui::Button::new(tr_en(
+                                            "İlmekler => Basamaklar",
+                                            "Stitches => Steps",
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(AppAction::ConvertFormat(InputFormat::Steps));
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        fmt != InputFormat::Stitches,
+                                        egui::Button::new(tr_en(
+                                            "Basamaklar => İlmekler",
+                                            "Steps => Stitches",
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(AppAction::ConvertFormat(InputFormat::Stitches));
+                                    ui.close_menu();
+                                }
+                            },
+                        );
                     });
                     ui.separator();
 
-                    if menu_item(ui, "Kaydet", "Ctrl+S", editable) {
+                    if menu_item(ui, tr_en("Kaydet", "Save"), "Ctrl+S", editable) {
                         actions.push(AppAction::Save);
                         ui.close_menu();
                     }
                     let any_dirty = open_docs.iter().any(|d| d.dirty);
-                    if menu_item(ui, "Tümünü Kaydet", "Ctrl+Shift+S", any_dirty) {
+                    if menu_item(
+                        ui,
+                        tr_en("Tümünü Kaydet", "Save All"),
+                        "Ctrl+Shift+S",
+                        any_dirty,
+                    ) {
                         actions.push(AppAction::SaveAll);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Adıyla kaydet...", "F12", editable) {
+                    if menu_item(ui, tr_en("Adıyla kaydet...", "Save As..."), "F12", editable) {
                         actions.push(AppAction::SaveAs);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Yeniden hesapla ve adıyla kayıt et...", "", editable) {
+                    if menu_item(
+                        ui,
+                        tr_en(
+                            "Yeniden hesapla ve adıyla kayıt et...",
+                            "Recalculate & Save As...",
+                        ),
+                        "",
+                        editable,
+                    ) {
                         actions.push(AppAction::RecalcSaveAs);
                         ui.close_menu();
                     }
                     ui.separator();
 
-                    if menu_item(ui, "DXF-Çizim aracı...", "", false) {
+                    if menu_item(
+                        ui,
+                        tr_en("DXF-Çizim aracı...", "DXF Drawing tool..."),
+                        "",
+                        false,
+                    ) {
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Sayfa görünümü", "", editable) {
+                    if menu_item(
+                        ui,
+                        tr_en("Sayfa görünümü", "Print Preview"),
+                        "",
+                        editable,
+                    ) {
                         actions.push(AppAction::ShowPrintPreview);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Yazdır...", "", editable) {
+                    if menu_item(ui, tr_en("Yazdır...", "Print..."), "", editable) {
                         actions.push(AppAction::PrintDocument);
                         ui.close_menu();
                     }
                     ui.separator();
 
-                    if menu_item(ui, "Ayarları Dışa Aktar...", "", true) {
+                    if menu_item(
+                        ui,
+                        tr_en("Ayarları Dışa Aktar...", "Export Settings..."),
+                        "",
+                        true,
+                    ) {
                         actions.push(AppAction::ExportSettingsBundle);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Ayarları İçe Aktar...", "", true) {
+                    if menu_item(
+                        ui,
+                        tr_en("Ayarları İçe Aktar...", "Import Settings..."),
+                        "",
+                        true,
+                    ) {
                         actions.push(AppAction::ImportSettingsBundle);
                         ui.close_menu();
                     }
                     ui.separator();
 
                     if state.recent_files.is_empty() {
-                        menu_item(ui, "Son dosya", "", false);
+                        menu_item(ui, tr_en("Son dosya", "Recent file"), "", false);
                     } else {
                         let recent = state.recent_files.clone();
                         for (idx, path) in recent.iter().take(6).enumerate() {
@@ -199,18 +298,18 @@ pub fn show_menu_bar(
                     }
                     ui.separator();
 
-                    if menu_item(ui, "Kapat", "Ctrl+W", true) {
+                    if menu_item(ui, tr_en("Kapat", "Close"), "Ctrl+W", true) {
                         actions.push(AppAction::CloseActiveDoc);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Bitir", "Alt+F4", true) {
+                    if menu_item(ui, tr_en("Bitir", "Exit"), "Alt+F4", true) {
                         actions.push(AppAction::Exit);
                         ui.close_menu();
                     }
                 });
 
                 // ── Düzenle ─────────────────────────────────────────────────────
-                ui.menu_button("Düzenle", |ui| {
+                ui.menu_button(tr_en("Düzenle", "Edit"), |ui| {
                     ui.set_min_width(240.0);
                     let in_markers = state.table_mode.is_markers();
                     let has_copied = if in_markers {
@@ -234,16 +333,16 @@ pub fn show_menu_bar(
                             .unwrap_or(false)
                     };
 
-                    if menu_item(ui, "Geri Al", "Ctrl+Z", can_undo) {
+                    if menu_item(ui, tr_en("Geri Al", "Undo"), "Ctrl+Z", can_undo) {
                         actions.push(AppAction::Undo);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "İleri Al", "Ctrl+Y", can_redo) {
+                    if menu_item(ui, tr_en("İleri Al", "Redo"), "Ctrl+Y", can_redo) {
                         actions.push(AppAction::Redo);
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Kopyala", "Ctrl+C", editable && has_sel) {
+                    if menu_item(ui, tr_en("Kopyala", "Copy"), "Ctrl+C", editable && has_sel) {
                         actions.push(if in_markers {
                             AppAction::CopySelectedMarkers
                         } else {
@@ -251,7 +350,12 @@ pub fn show_menu_bar(
                         });
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Ekle+Yapıştır", "Ctrl+Shift+V", editable && has_copied) {
+                    if menu_item(
+                        ui,
+                        tr_en("Ekle+Yapıştır", "Insert+Paste"),
+                        "Ctrl+Shift+V",
+                        editable && has_copied,
+                    ) {
                         actions.push(if in_markers {
                             AppAction::PasteInsertMarkers
                         } else {
@@ -259,7 +363,12 @@ pub fn show_menu_bar(
                         });
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Üzerine Yapıştır", "Ctrl+V", editable && has_copied) {
+                    if menu_item(
+                        ui,
+                        tr_en("Üzerine Yapıştır", "Paste Overwrite"),
+                        "Ctrl+V",
+                        editable && has_copied,
+                    ) {
                         actions.push(if in_markers {
                             AppAction::PasteReplaceMarkers
                         } else {
@@ -268,7 +377,12 @@ pub fn show_menu_bar(
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Seçili Satırı Sil", "Delete", editable && can_del) {
+                    if menu_item(
+                        ui,
+                        tr_en("Seçili Satırı Sil", "Delete Selected Row"),
+                        "Delete",
+                        editable && can_del,
+                    ) {
                         actions.push(if in_markers {
                             AppAction::DeleteSelectedMarker
                         } else {
@@ -279,17 +393,23 @@ pub fn show_menu_bar(
                 });
 
                 // ── Görünüm ─────────────────────────────────────────────────────
-                ui.menu_button("Görünüm", |ui| {
+                ui.menu_button(tr_en("Görünüm", "View"), |ui| {
                     ui.set_min_width(230.0);
                     if ui
-                        .checkbox(&mut state.always_on_top, "Her zaman ön planda")
+                        .checkbox(
+                            &mut state.always_on_top,
+                            tr_en("Her zaman ön planda", "Always on top"),
+                        )
                         .clicked()
                     {
                         actions.push(AppAction::ToggleAlwaysOnTop);
                         ui.close_menu();
                     }
                     if ui
-                        .checkbox(&mut state.show_graphics, "Grafiği göster")
+                        .checkbox(
+                            &mut state.show_graphics,
+                            tr_en("Grafiği göster", "Show graphics"),
+                        )
                         .clicked()
                     {
                         actions.push(AppAction::ToggleGraphics);
@@ -298,7 +418,10 @@ pub fn show_menu_bar(
                     if ui
                         .checkbox(
                             &mut state.hide_readonly_columns,
-                            "Düzenlenemeyen sütunları gizle",
+                            tr_en(
+                                "Düzenlenemeyen sütunları gizle",
+                                "Hide read-only columns",
+                            ),
                         )
                         .clicked()
                     {
@@ -307,34 +430,56 @@ pub fn show_menu_bar(
                     if ui
                         .checkbox(
                             &mut state.preset_name_as_comment,
-                            "Yorum olarak standart nitelikler",
+                            tr_en(
+                                "Yorum olarak standart nitelikler",
+                                "Standard attributes as comment",
+                            ),
                         )
                         .clicked()
                     {
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.checkbox(&mut state.show_detail_columns, "Detay sütunları göster (14 sütun)");
-                    ui.checkbox(&mut state.show_dimensions, "Kanvas ölçü etiketleri");
+                    ui.checkbox(
+                        &mut state.show_detail_columns,
+                        tr_en(
+                            "Detay sütunları göster (14 sütun)",
+                            "Show detail columns (14 columns)",
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut state.show_dimensions,
+                        tr_en("Kanvas ölçü etiketleri", "Canvas dimension labels"),
+                    );
                     ui.separator();
                     if ui
-                        .checkbox(&mut state.show_status_bar, "Statü çubuğu")
+                        .checkbox(
+                            &mut state.show_status_bar,
+                            tr_en("Statü çubuğu", "Status bar"),
+                        )
                         .clicked()
                     {
                         ui.close_menu();
                     }
                     if ui
-                        .checkbox(&mut state.toolbars.standard, "Araç çubuğu")
+                        .checkbox(
+                            &mut state.toolbars.standard,
+                            tr_en("Araç çubuğu", "Toolbar"),
+                        )
                         .clicked()
                     {
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.menu_button("Görünüm Teması", |ui| {
+                    ui.menu_button(tr_en("Görünüm Teması", "Appearance Theme"), |ui| {
                         ui.set_min_width(190.0);
                         let mut next_theme = state.user_settings.ui_theme;
                         if ui
-                            .radio_value(&mut next_theme, UiTheme::Modern, "Modern Stüdyo")
+                            .radio_value(
+                                &mut next_theme,
+                                UiTheme::Modern,
+                                tr_en("Modern Stüdyo", "Modern Studio"),
+                            )
                             .clicked()
                         {
                             state.user_settings.ui_theme = UiTheme::Modern;
@@ -347,7 +492,7 @@ pub fn show_menu_bar(
                             .radio_value(
                                 &mut next_theme,
                                 UiTheme::StollClassic,
-                                "Klasik Stoll M1plus",
+                                tr_en("Klasik Stoll M1plus", "Classic Stoll M1plus"),
                             )
                             .clicked()
                         {
@@ -358,10 +503,42 @@ pub fn show_menu_bar(
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button("Satır Özellikleri", |ui| {
+                    ui.menu_button(tr_en("Dil / Language", "Language / Dil"), |ui| {
+                        ui.set_min_width(170.0);
+                        let mut next_lang = state.user_settings.language;
+                        if ui
+                            .radio_value(
+                                &mut next_lang,
+                                LangPreference::Auto,
+                                tr_en("Otomatik", "Auto"),
+                            )
+                            .clicked()
+                        {
+                            state.user_settings.language = LangPreference::Auto;
+                            actions.push(AppAction::LanguageChanged);
+                            ui.close_menu();
+                        }
+                        if ui
+                            .radio_value(&mut next_lang, LangPreference::Tr, "Türkçe")
+                            .clicked()
+                        {
+                            state.user_settings.language = LangPreference::Tr;
+                            actions.push(AppAction::LanguageChanged);
+                            ui.close_menu();
+                        }
+                        if ui
+                            .radio_value(&mut next_lang, LangPreference::En, "English")
+                            .clicked()
+                        {
+                            state.user_settings.language = LangPreference::En;
+                            actions.push(AppAction::LanguageChanged);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tr_en("Satır Özellikleri", "Row Properties"), |ui| {
                         ui.set_min_width(220.0);
                         ui.horizontal(|ui| {
-                            ui.label("Satır yüksekliği:");
+                            ui.label(tr_en("Satır yüksekliği:", "Row height:"));
                             let cur_rh = state.user_settings.grid_row_height.unwrap_or(28.0);
                             if ui.small_button(" - ").clicked() {
                                 let next = (cur_rh - 1.0).clamp(16.0, 48.0).round();
@@ -374,7 +551,7 @@ pub fn show_menu_bar(
                                 state.user_settings.grid_row_height = Some(next);
                                 actions.push(AppAction::SaveUserSettings);
                             }
-                            if ui.small_button("Otomatik").clicked() {
+                            if ui.small_button(tr_en("Otomatik", "Auto")).clicked() {
                                 state.user_settings.grid_row_height = None;
                                 actions.push(AppAction::SaveUserSettings);
                             }
@@ -382,7 +559,7 @@ pub fn show_menu_bar(
                         if ui
                             .checkbox(
                                 &mut state.user_settings.bold_grid_values,
-                                "Tablo değerlerini koyu yaz",
+                                tr_en("Tablo değerlerini koyu yaz", "Bold table values"),
                             )
                             .changed()
                         {
@@ -392,13 +569,16 @@ pub fn show_menu_bar(
                 });
 
                 // ── Çizgiler-Giriş ──────────────────────────────────────────────
-                ui.menu_button("Çizgiler-Giriş", |ui| {
+                ui.menu_button(tr_en("Çizgiler-Giriş", "Lines-Input"), |ui| {
                     ui.set_min_width(220.0);
                     if ui
                         .radio_value(
                             &mut state.sign_mode,
                             SignMode::Cartesian,
-                            "+: Sağa doğru, -: Sola doğru",
+                            tr_en(
+                                "+: Sağa doğru, -: Sola doğru",
+                                "+: To the right, -: To the left",
+                            ),
                         )
                         .clicked()
                     {
@@ -408,7 +588,7 @@ pub fn show_menu_bar(
                         .radio_value(
                             &mut state.sign_mode,
                             SignMode::Knitting,
-                            "+: Arttır, -: Reglan",
+                            tr_en("+: Arttır, -: Reglan", "+: Widening, -: Narrowing"),
                         )
                         .clicked()
                     {
@@ -418,31 +598,51 @@ pub fn show_menu_bar(
                     ui.add_enabled_ui(editable, |ui| {
                         let mut tip_a = doc.header.hand_knitting_method;
                         if ui
-                            .checkbox(&mut tip_a, "Kalıb örnekleri için tip A")
+                            .checkbox(
+                                &mut tip_a,
+                                tr_en(
+                                    "Kalıb örnekleri için tip A",
+                                    "Type A for shape samples",
+                                ),
+                            )
                             .changed()
                         {
-                            undo.push("Kalıb örnekleri için tip A", doc);
+                            undo.push(
+                                tr_en(
+                                    "Kalıb örnekleri için tip A",
+                                    "Type A for shape samples",
+                                ),
+                                doc,
+                            );
                             doc.header.hand_knitting_method = tip_a;
                             doc.dirty = true;
                             ui.close_menu();
                         }
                         ui.separator();
-                        ui.menu_button("Başlama", |ui| {
+                        ui.menu_button(tr_en("Başlama", "Start"), |ui| {
                             let mut fst = doc.header.form_start_type;
                             if ui
-                                .radio_value(&mut fst, 1, "Önce arttır sonra ör")
+                                .radio_value(
+                                    &mut fst,
+                                    1,
+                                    tr_en("Önce arttır sonra ör", "Widen first, then knit"),
+                                )
                                 .changed()
                             {
-                                undo.push("Başlama tipi", doc);
+                                undo.push(tr_en("Başlama tipi", "Start type"), doc);
                                 doc.header.form_start_type = fst;
                                 doc.dirty = true;
                                 ui.close_menu();
                             }
                             if ui
-                                .radio_value(&mut fst, 2, "Önce ör sonra arttır")
+                                .radio_value(
+                                    &mut fst,
+                                    2,
+                                    tr_en("Önce ör sonra arttır", "Knit first, then widen"),
+                                )
                                 .changed()
                             {
-                                undo.push("Başlama tipi", doc);
+                                undo.push(tr_en("Başlama tipi", "Start type"), doc);
                                 doc.header.form_start_type = fst;
                                 doc.dirty = true;
                                 ui.close_menu();
@@ -481,11 +681,11 @@ pub fn show_menu_bar(
                         state.focused_cell = None;
                     }
                 };
-                ui.menu_button("Tablolar", |ui| {
+                ui.menu_button(tr_en("Tablolar", "Tables"), |ui| {
                     ui.set_min_width(200.0);
                     if menu_radio_item(
                         ui,
-                        "Sol çizgiler",
+                        tr_en("Sol çizgiler", "Left lines"),
                         "F7",
                         state.table_mode == TableMode::LeftLines,
                         true,
@@ -495,7 +695,7 @@ pub fn show_menu_bar(
                     }
                     if menu_radio_item(
                         ui,
-                        "Sağ çizgiler",
+                        tr_en("Sağ çizgiler", "Right lines"),
                         "F8",
                         state.table_mode == TableMode::RightLines,
                         !mirrored,
@@ -505,7 +705,7 @@ pub fn show_menu_bar(
                     }
                     if menu_radio_item(
                         ui,
-                        "Sol işaretler",
+                        tr_en("Sol işaretler", "Left markers"),
                         "F9",
                         state.table_mode == TableMode::LeftMarkers,
                         true,
@@ -515,7 +715,7 @@ pub fn show_menu_bar(
                     }
                     if menu_radio_item(
                         ui,
-                        "Sağ işaretler",
+                        tr_en("Sağ işaretler", "Right markers"),
                         "F10",
                         state.table_mode == TableMode::RightMarkers,
                         !mirrored,
@@ -530,7 +730,12 @@ pub fn show_menu_bar(
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Sol ile sağ tarafı değiştir", "", !mirrored) {
+                    if menu_item(
+                        ui,
+                        tr_en("Sol ile sağ tarafı değiştir", "Swap left and right sides"),
+                        "",
+                        !mirrored,
+                    ) {
                         actions.push(AppAction::SwapLeftRight);
                         ui.close_menu();
                     }
@@ -538,28 +743,43 @@ pub fn show_menu_bar(
 
                 // ── Pencere (Çoklu açık kalıp yönetimi) ────────────────────────
                 let win_title = if open_docs.len() > 1 {
-                    format!("Pencere ({})", open_docs.len())
+                    format!("{} ({})", tr_en("Pencere", "Window"), open_docs.len())
                 } else {
-                    "Pencere".to_string()
+                    tr_en("Pencere", "Window").to_string()
                 };
                 ui.menu_button(win_title, |ui| {
                     ui.set_min_width(270.0);
                     let multi = open_docs.len() > 1;
                     let any_dirty = open_docs.iter().any(|d| d.dirty);
-                    if menu_item(ui, "Sonraki Kalıp", "Ctrl+Tab", multi) {
+                    if menu_item(ui, tr_en("Sonraki Kalıp", "Next Shape"), "Ctrl+Tab", multi) {
                         actions.push(AppAction::NextDoc);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Önceki Kalıp", "Ctrl+Shift+Tab", multi) {
+                    if menu_item(
+                        ui,
+                        tr_en("Önceki Kalıp", "Previous Shape"),
+                        "Ctrl+Shift+Tab",
+                        multi,
+                    ) {
                         actions.push(AppAction::PrevDoc);
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_item(ui, "Tümünü Kaydet", "Ctrl+Shift+S", any_dirty) {
+                    if menu_item(
+                        ui,
+                        tr_en("Tümünü Kaydet", "Save All"),
+                        "Ctrl+Shift+S",
+                        any_dirty,
+                    ) {
                         actions.push(AppAction::SaveAll);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Aktif Kalıbı Kapat", "Ctrl+W", true) {
+                    if menu_item(
+                        ui,
+                        tr_en("Aktif Kalıbı Kapat", "Close Active Shape"),
+                        "Ctrl+W",
+                        true,
+                    ) {
                         actions.push(AppAction::CloseActiveDoc);
                         ui.close_menu();
                     }
@@ -579,11 +799,16 @@ pub fn show_menu_bar(
                 // ── ? ───────────────────────────────────────────────────────────
                 ui.menu_button("?", |ui| {
                     ui.set_min_width(210.0);
-                    if menu_item(ui, "Yardım konuları", "F1", true) {
+                    if menu_item(ui, tr_en("Yardım konuları", "Help topics"), "F1", true) {
                         actions.push(AppAction::ShowHelp);
                         ui.close_menu();
                     }
-                    if menu_item(ui, "Hakkında & Güncellemeler...", "", true) {
+                    if menu_item(
+                        ui,
+                        tr_en("Hakkında & Güncellemeler...", "About & Updates..."),
+                        "",
+                        true,
+                    ) {
                         actions.push(AppAction::ShowAbout);
                         ui.close_menu();
                     }
@@ -638,7 +863,7 @@ pub fn show_toolbar(
                 if studio_icon_only_btn(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::NewFile),
-                    "Yeni Kalıp (Ctrl+N)",
+                    tr_en("Yeni Kalıp (Ctrl+N)", "New Shape (Ctrl+N)"),
                     false,
                     true,
                 ) {
@@ -647,7 +872,10 @@ pub fn show_toolbar(
                 if studio_icon_only_btn(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::OpenFile),
-                    "Kalıp Aç (.shp / .shv) (Ctrl+O)",
+                    tr_en(
+                        "Kalıp Aç (.shp / .shv) (Ctrl+O)",
+                        "Open Shape (.shp / .shv) (Ctrl+O)",
+                    ),
                     false,
                     true,
                 ) {
@@ -656,7 +884,7 @@ pub fn show_toolbar(
                 if studio_icon_only_btn(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::SaveFile),
-                    "Kalıbı Kaydet (Ctrl+S)",
+                    tr_en("Kalıbı Kaydet (Ctrl+S)", "Save Shape (Ctrl+S)"),
                     false,
                     !compare_active,
                 ) {
@@ -669,7 +897,10 @@ pub fn show_toolbar(
                     } else {
                         StudioGlyph::Pin
                     }),
-                    "Her Zaman Üstte (Pencereyi sabitle)",
+                    tr_en(
+                        "Her Zaman Üstte (Pencereyi sabitle)",
+                        "Always on Top (Pin window)",
+                    ),
                     state.always_on_top,
                     true,
                 ) {
@@ -680,10 +911,24 @@ pub fn show_toolbar(
                 tb_sep(ui);
 
                 // ── Undo / Redo ──────────────────────────────────────────────────
-                if studio_icon_chip(ui, ChipIcon::Glyph(StudioGlyph::Undo), "Geri Al", "Geri Al (Ctrl+Z)", false, can_undo) {
+                if studio_icon_chip(
+                    ui,
+                    ChipIcon::Glyph(StudioGlyph::Undo),
+                    tr_en("Geri Al", "Undo"),
+                    tr_en("Geri Al (Ctrl+Z)", "Undo (Ctrl+Z)"),
+                    false,
+                    can_undo,
+                ) {
                     actions.push(AppAction::Undo);
                 }
-                if studio_icon_chip(ui, ChipIcon::Glyph(StudioGlyph::Redo), "İleri Al", "İleri Al (Ctrl+Y)", false, can_redo) {
+                if studio_icon_chip(
+                    ui,
+                    ChipIcon::Glyph(StudioGlyph::Redo),
+                    tr_en("İleri Al", "Redo"),
+                    tr_en("İleri Al (Ctrl+Y)", "Redo (Ctrl+Y)"),
+                    false,
+                    can_redo,
+                ) {
                     actions.push(AppAction::Redo);
                 }
 
@@ -708,7 +953,7 @@ pub fn show_toolbar(
                 let mut new_dy: Option<f64> = None;
 
                 ui.label(
-                    egui::RichText::new("1 cm Yoğunluk:")
+                    egui::RichText::new(tr_en("1 cm Yoğunluk:", "1 cm Density:"))
                         .font(bold_font(11.0))
                         .color(colors::TEXT_SECONDARY),
                 );
@@ -770,8 +1015,11 @@ pub fn show_toolbar(
                 if studio_icon_chip(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::Mirror),
-                    "Aynalama",
-                    "Sağ tarafı otomatik aynala",
+                    tr_en("Aynalama", "Mirroring"),
+                    tr_en(
+                        "Sağ tarafı otomatik aynala",
+                        "Automatically mirror the right side",
+                    ),
                     mirrored,
                     !compare_active,
                 ) {
@@ -781,8 +1029,11 @@ pub fn show_toolbar(
                 if studio_icon_chip(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::Columns),
-                    "Detaylar",
-                    "Basamak, Faktör, Arta kalan ve Grup sütunlarını göster/gizle",
+                    tr_en("Detaylar", "Details"),
+                    tr_en(
+                        "Basamak, Faktör, Arta kalan ve Grup sütunlarını göster/gizle",
+                        "Show/hide Step, Factor, Remainder and Group columns",
+                    ),
                     state.show_detail_columns,
                     !compare_active,
                 ) {
@@ -792,8 +1043,11 @@ pub fn show_toolbar(
                 if studio_icon_chip(
                     ui,
                     ChipIcon::Bitmap(IconKind::LeftMarkers),
-                    "İşaretler",
-                    "Çizgiler / İşaretler görünümü arasında geçiş yap (F7/F9)",
+                    tr_en("İşaretler", "Markers"),
+                    tr_en(
+                        "Çizgiler / İşaretler görünümü arasında geçiş yap (F7/F9)",
+                        "Switch between Lines / Markers view (F7/F9)",
+                    ),
                     in_markers,
                     !compare_active,
                 ) {
@@ -837,8 +1091,11 @@ pub fn show_toolbar(
                 if studio_icon_chip(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::Columns),
-                    "Karşılaştır",
-                    "Birden fazla kalıbı hayalet katmanlarla üst üste karşılaştır",
+                    tr_en("Karşılaştır", "Compare"),
+                    tr_en(
+                        "Birden fazla kalıbı hayalet katmanlarla üst üste karşılaştır",
+                        "Compare multiple shapes overlaid as ghost layers",
+                    ),
                     compare_active,
                     true,
                 ) {
@@ -848,8 +1105,11 @@ pub fn show_toolbar(
                 if studio_icon_chip(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::Settings),
-                    "Ayarlar",
-                    "Genel kesim verileri, varsayılan yoğunluk ve şablon ayarları",
+                    tr_en("Ayarlar", "Settings"),
+                    tr_en(
+                        "Genel kesim verileri, varsayılan yoğunluk ve şablon ayarları",
+                        "General shape data, default density and template settings",
+                    ),
                     state.settings_popover_open,
                     true,
                 ) {
@@ -859,8 +1119,11 @@ pub fn show_toolbar(
                 if studio_icon_chip(
                     ui,
                     ChipIcon::Glyph(StudioGlyph::Info),
-                    "Hakkında",
-                    "Uygulama hakkında, sürüm ve güncellemeler",
+                    tr_en("Hakkında", "About"),
+                    tr_en(
+                        "Uygulama hakkında, sürüm ve güncellemeler",
+                        "About application, version and updates",
+                    ),
                     state.about_open,
                     true,
                 ) {
@@ -1035,7 +1298,11 @@ fn studio_flashing_update_alert(ui: &mut Ui, tag: &str) -> bool {
     let t = ui.input(|i| i.time);
     let pulse = ((t * std::f64::consts::TAU * 2.0).sin() * 0.5 + 0.5) as f32;
 
-    let label = format!("Yeni sürüm çıktı ({tag})");
+    let label = if is_en() {
+        format!("New version available ({tag})")
+    } else {
+        format!("Yeni sürüm çıktı ({tag})")
+    };
     let text_col = Color32::from_rgb(0x99, 0x1B, 0x1B);
     let galley = ui
         .painter()
@@ -1086,7 +1353,10 @@ fn studio_flashing_update_alert(ui: &mut Ui, tag: &str) -> bool {
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.on_hover_text("Yeni sürüm mevcut — güncelleme detayları ve indirme için tıklayın");
+    resp.on_hover_text(tr_en(
+        "Yeni sürüm mevcut — güncelleme detayları ve indirme için tıklayın",
+        "New version available — click for update details and download",
+    ));
     clicked
 }
 

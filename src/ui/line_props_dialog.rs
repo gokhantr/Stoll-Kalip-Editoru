@@ -6,9 +6,10 @@ use egui::{
 };
 
 use stoll_kalip_editoru::catalog::{
-    load_stoll_module_from_db, KnittingModuleInfo, ModuleCategory, StollCatalog,
-    KNITTING_STRUCTURES,
+    knitting_structure_name_tr, load_stoll_module_from_db, KnittingModuleInfo, ModuleCategory,
+    StollCatalog, KNITTING_STRUCTURES,
 };
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::math::{
     apply_standard_preset_to_line, auto_sync_closing_lines, refresh_line_point_tag_ids,
     sync_mirrored_right_lines,
@@ -48,16 +49,35 @@ fn encode_for_all_structures(enabled: bool, struct_idx: usize) -> i64 {
     }
 }
 
-const TAB_LABELS: [&str; 8] = [
-    "Genel",
-    "Reglan",
-    "Artırma",
-    "Remayözleme",
-    "Kenar düzeltme",
-    "Başlama",
-    "Bitiş",
-    "Bağlantılar",
-];
+fn tab_label(idx: usize, multistage: bool) -> &'static str {
+    if idx == 1 && multistage {
+        return tr_en("Eksiltme M", "Narrowing M");
+    }
+    match idx {
+        0 => tr_en("Genel", "General"),
+        1 => tr_en("Reglan", "Narrowing"),
+        2 => tr_en("Artırma", "Widening"),
+        3 => tr_en("Remayözleme", "Bind-off"),
+        4 => tr_en("Kenar düzeltme", "Fade-out"),
+        5 => tr_en("Başlama", "Start"),
+        6 => tr_en("Bitiş", "End"),
+        7 => tr_en("Bağlantılar", "Connections"),
+        _ => "",
+    }
+}
+
+fn line_function_label(func: LineFunction) -> &'static str {
+    match func {
+        LineFunction::None => "",
+        LineFunction::Narrowing => tr_en("Reglan", "Narrowing"),
+        LineFunction::Widening => tr_en("Artırma", "Widening"),
+        LineFunction::BindOff => tr_en("Remayözleme", "Bind-off"),
+        LineFunction::FadeOut => tr_en("Kenar düzeltimi", "Fade-out"),
+        LineFunction::Gore => tr_en("Tiktak", "Gore"),
+        LineFunction::BaseLine => tr_en("Temel", "Base"),
+        LineFunction::NarrowingMulti => tr_en("Reglan M", "Narrowing M"),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewCategory {
@@ -132,6 +152,9 @@ pub struct LinePropsDialogState {
     /// Local non-DB modules dropped via OLE D&D during this dialog session;
     /// committed to `doc.header.external_local_modules` only on `Uygula`/`Tamam`.
     pending_local_modules: Vec<(String, String)>,
+    /// Modules dropped via OLE D&D during this session, isolated per `(ModuleCategory, structure_id)`
+    /// so they appear at the bottom of the `Modül:` dropdown for other lines in the exact same group.
+    session_dropped_modules: HashMap<(ModuleCategory, i32), Vec<(String, String)>>,
     /// Temporary unlock of Tab 3 (`Remayözleme`) granted by clicking `Remayözleme >>` on Tab 1
     /// (`formtable.dll` `[this + 0xe0]`), cleared as soon as user leaves Tab 3 or changes function/row.
     temp_bindoff_tab_unlocked: bool,
@@ -166,6 +189,7 @@ impl Default for LinePropsDialogState {
             pending_m3_hover: None,
             pending_m3_drop: None,
             pending_local_modules: Vec::new(),
+            session_dropped_modules: HashMap::new(),
             temp_bindoff_tab_unlocked: false,
             point_sides: [(true, false), (true, false)],
             orig_point_sides: [(true, false), (true, false)],
@@ -224,6 +248,7 @@ impl LinePropsDialogState {
                 self.active_req = Some(req);
                 self.temp_bindoff_tab_unlocked = false;
                 self.pending_local_modules.clear();
+                self.seed_session_dropped_from_doc(doc, catalog);
                 // Initialize Sol/Sağ checkboxes for Başlama (0) & Bitiş (1) from existing points
                 let mut init_sides = [(true, false), (true, false)];
                 if let Some(el) = doc.elements.get(req.elem_idx) {
@@ -339,8 +364,8 @@ impl LinePropsDialogState {
         }
 
         let side_lbl = match req.side {
-            LineSide::Left => "Sol çizgiler",
-            LineSide::Right => "Sağ çizgiler",
+            LineSide::Left => tr_en("Sol çizgiler", "Left lines"),
+            LineSide::Right => tr_en("Sağ çizgiler", "Right lines"),
         };
         let title = format!("{side_lbl} No.: {}", req.line_idx + 1);
 
@@ -488,9 +513,17 @@ impl LinePropsDialogState {
         } else {
             crate::ui::ole_drop::ensure_registered_for_thread_windows(ctx);
             self.pending_m3_hover =
-                crate::ui::ole_drop::active_hover_module(ctx, Some("Kalıp Editörü"));
+                crate::ui::ole_drop::active_hover_module(ctx, Some("Kalıp Editörü"))
+                    .or_else(|| crate::ui::ole_drop::active_hover_module(ctx, Some("Shape Editor")))
+                    .or_else(|| {
+                        crate::ui::ole_drop::active_hover_module(ctx, Some("Pattern Editor"))
+                    });
             self.pending_m3_drop =
-                crate::ui::ole_drop::take_dropped_module(ctx, Some("Kalıp Editörü"));
+                crate::ui::ole_drop::take_dropped_module(ctx, Some("Kalıp Editörü"))
+                    .or_else(|| crate::ui::ole_drop::take_dropped_module(ctx, Some("Shape Editor")))
+                    .or_else(|| {
+                        crate::ui::ole_drop::take_dropped_module(ctx, Some("Pattern Editor"))
+                    });
 
             // Keyboard shortcuts (`DLG-09`): Esc = İptal, Enter (when not typing in a TextEdit) = Tamam
             if !self.help_popup_open && !ctx.wants_keyboard_input() {
@@ -559,7 +592,7 @@ impl LinePropsDialogState {
             let has_local_drops = !self.pending_local_modules.is_empty();
             let sides_changed = self.point_sides != self.orig_point_sides;
             if self.working != self.original || has_local_drops || sides_changed {
-                undo.push("Çizgi özellikleri", doc);
+                undo.push(tr_en("Çizgi özellikleri", "Line properties"), doc);
                 for (guid, name) in self.pending_local_modules.drain(..) {
                     let norm = normalize_guid(&guid);
                     if !norm.is_empty()
@@ -661,7 +694,11 @@ impl LinePropsDialogState {
                 self.original = self.working.clone();
                 self.orig_point_sides = self.point_sides;
                 state.set_status(
-                    format!("{side_lbl} No.: {} güncellendi.", req.line_idx + 1),
+                    if is_en() {
+                        format!("{side_lbl} No.: {} updated.", req.line_idx + 1)
+                    } else {
+                        format!("{side_lbl} No.: {} güncellendi.", req.line_idx + 1)
+                    },
                     false,
                 );
             }
@@ -781,17 +818,17 @@ impl LinePropsDialogState {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
-                    if win32_button(ui, "Yardım", vec2(72.0, 23.0), true).clicked() {
+                    if win32_button(ui, tr_en("Yardım", "Help"), vec2(72.0, 23.0), true).clicked() {
                         self.help_popup_open = !self.help_popup_open;
                     }
                     ui.add_space(10.0);
-                    if win32_button(ui, "Uygula", vec2(72.0, 23.0), is_dirty).clicked() {
+                    if win32_button(ui, tr_en("Uygula", "Apply"), vec2(72.0, 23.0), is_dirty).clicked() {
                         *do_apply = true;
                     }
-                    if win32_button(ui, "İptal", vec2(72.0, 23.0), true).clicked() {
+                    if win32_button(ui, tr_en("İptal", "Cancel"), vec2(72.0, 23.0), true).clicked() {
                         *do_close = true;
                     }
-                    let ok_btn = egui::Button::new("Tamam")
+                    let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
                         .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                         .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
                         .corner_radius(CornerRadius::ZERO);
@@ -809,7 +846,8 @@ impl LinePropsDialogState {
         }
         let mut h_open = self.help_popup_open;
         let help_pos = centered_modal_pos(ctx, vec2(360.0, 180.0));
-        egui::Window::new(format!("Yardım — {}", TAB_LABELS[self.active_tab]))
+        let active_tab_lbl = tab_label(self.active_tab, self.reglan_multistage);
+        egui::Window::new(format!("{} — {}", tr_en("Yardım", "Help"), active_tab_lbl))
             .id(egui::Id::new("line_props_help_popup"))
             .open(&mut h_open)
             .collapsible(false)
@@ -825,11 +863,11 @@ impl LinePropsDialogState {
             )
             .show(ctx, |ui| {
                 ui.set_min_width(340.0);
-                ui.label(egui::RichText::new(TAB_LABELS[self.active_tab]).font(bold_font(12.0)));
+                ui.label(egui::RichText::new(active_tab_lbl).font(bold_font(12.0)));
                 ui.add_space(4.0);
                 ui.label(tab_help_text_tr(self.active_tab));
                 ui.add_space(8.0);
-                if ui.button("Kapat").clicked() {
+                if ui.button(tr_en("Kapat", "Close")).clicked() {
                     self.help_popup_open = false;
                 }
             });
@@ -884,16 +922,16 @@ impl LinePropsDialogState {
         is_base_line: bool,
         is_closing: bool,
     ) {
-        let cur_lbl = self.working.function.label_tr();
+        let cur_lbl = line_function_label(self.working.function);
         ui.add_enabled_ui(!is_base_line, |ui| {
             let mut funcs: Vec<(LineFunction, &str)> = vec![(LineFunction::None, " ")];
             if !is_closing {
-                funcs.push((LineFunction::Narrowing, "Reglan"));
-                funcs.push((LineFunction::Widening, "Artırma"));
+                funcs.push((LineFunction::Narrowing, tr_en("Reglan", "Narrowing")));
+                funcs.push((LineFunction::Widening, tr_en("Artırma", "Widening")));
             }
-            funcs.push((LineFunction::BindOff, "Remayözleme"));
+            funcs.push((LineFunction::BindOff, tr_en("Remayözleme", "Bind-off")));
             if !is_closing && is_kw {
-                funcs.push((LineFunction::NarrowingMulti, "Reglan M"));
+                funcs.push((LineFunction::NarrowingMulti, tr_en("Reglan M", "Narrowing M")));
             }
             let prev_func = self.working.function;
             let combo_resp = win32_combo_scope(ui, |ui| {
@@ -974,12 +1012,8 @@ impl LinePropsDialogState {
     fn show_tab_strip(&mut self, ui: &mut Ui, is_kw: bool, is_base_line: bool) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
-            for (idx, &default_label) in TAB_LABELS.iter().enumerate() {
-                let label = if idx == 1 && self.reglan_multistage {
-                    "Eksiltme M"
-                } else {
-                    default_label
-                };
+            for idx in 0..8 {
+                let label = tab_label(idx, self.reglan_multistage);
                 let is_selected = self.active_tab == idx;
                 let (is_enabled_visual, has_check) =
                     self.tab_visual_state(idx, is_kw, is_base_line);
@@ -1078,7 +1112,7 @@ impl LinePropsDialogState {
     ) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("Fonksiyon:");
+            ui.label(tr_en("Fonksiyon:", "Function:"));
             ui.add_space(34.0);
             self.show_function_selector(
                 ui,
@@ -1098,18 +1132,22 @@ impl LinePropsDialogState {
             // Left group: `kalıb kenarında ilmek uzunluğu` (`222026.png`)
             ui.vertical(|ui| {
                 ui.set_max_width(248.0);
-                win32_group_box_on(ui, "kalıb kenarında ilmek uzunluğu", TAB_PANE_BG, |ui| {
+                win32_group_box_on(
+                    ui,
+                    tr_en("kalıb kenarında ilmek uzunluğu", "Stitch length at shape edge"),
+                    TAB_PANE_BG,
+                    |ui| {
                     egui::Grid::new("lp_genel_np_grid")
                         .num_columns(3)
                         .spacing(vec2(8.0, 6.0))
                         .show(ui, |ui| {
                             ui.label("");
-                            ui.label("Endeks");
-                            ui.label("Değer");
+                            ui.label(tr_en("Endeks", "Index"));
+                            ui.label(tr_en("Değer", "Value"));
                             ui.end_row();
 
                             // NP ön (0 -> >0 auto-defaults to 12.0 = 1200 per Stoll 0x1006cce0)
-                            ui.label("NP ön:");
+                            ui.label(tr_en("NP ön:", "NP front:"));
                             let prev_front_idx = self.working.ml_np_front_index;
                             np_index_combo(ui, "lp_np_front_idx", &mut self.working.ml_np_front_index);
                             if prev_front_idx <= 0
@@ -1122,7 +1160,7 @@ impl LinePropsDialogState {
                             ui.end_row();
 
                             // NP arka (0 -> >0 auto-defaults to 12.0 = 1200 per Stoll 0x1006cd60)
-                            ui.label("NP arka:");
+                            ui.label(tr_en("NP arka:", "NP back:"));
                             let prev_back_idx = self.working.ml_np_back_index;
                             np_index_combo(ui, "lp_np_back_idx", &mut self.working.ml_np_back_index);
                             if prev_back_idx <= 0
@@ -1140,7 +1178,7 @@ impl LinePropsDialogState {
                             ui.end_row();
 
                             // Genişlik
-                            ui.label("Genişlik:");
+                            ui.label(tr_en("Genişlik:", "Width:"));
                             win32_int_edit(
                                 ui,
                                 "lp_genel_ml_width",
@@ -1163,7 +1201,7 @@ impl LinePropsDialogState {
             let mut dont_knit = self.working.change_attrib != 0;
             let can_dont_knit = is_kw && elem_art_id == 1;
             ui.add_enabled_ui(can_dont_knit, |ui| {
-                if win32_checkbox(ui, &mut dont_knit, "Sakın Örme").changed() {
+                if win32_checkbox(ui, &mut dont_knit, tr_en("Sakın Örme", "Do not knit")).changed() {
                     self.working.change_attrib = if dont_knit { 1 } else { 0 };
                 }
             });
@@ -1227,7 +1265,7 @@ impl LinePropsDialogState {
                     ui.set_min_size(vec2(108.0, 22.0));
                     if !is_multi {
                         ui.add_enabled_ui(width_enabled, |ui| {
-                            ui.label("Genişlik:");
+                            ui.label(tr_en("Genişlik:", "Width:"));
                             ui.add_space(6.0);
                             if win32_int_edit(ui, "lp_reglan_width", &mut width, 40.0, 0..=999) {
                                 let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
@@ -1240,7 +1278,7 @@ impl LinePropsDialogState {
             );
             ui.add_space(12.0);
             ui.add_enabled_ui(!is_multi, |ui| {
-                ui.label("Basamaktan sonra Remayözleme:");
+                ui.label(tr_en("Basamaktan sonra Remayözleme:", "Bind-off from step:"));
                 if win32_int_edit(ui, "lp_reglan_bo_limit", &mut bo_limit, 40.0, 0..=999) {
                     let m = get_or_insert_module(&mut props.modules, struct_id, for_all);
                     m.bind_off_limit = bo_limit;
@@ -1248,7 +1286,7 @@ impl LinePropsDialogState {
                         Some(if bo_limit > 0 && bo_limit < 999 { 1 } else { 0 });
                 }
                 ui.add_space(6.0);
-                if win32_button(ui, "Remayözleme >>", vec2(96.0, 21.0), !is_multi).clicked() {
+                if win32_button(ui, tr_en("Remayözleme >>", "Bind-off >>"), vec2(96.0, 21.0), !is_multi).clicked() {
                     jump_to_bindoff = true;
                 }
             });
@@ -1270,7 +1308,7 @@ impl LinePropsDialogState {
         let mut delayed_toggled = false;
         let genel_top_h = if is_kw_sleeve { 64.0 } else { 44.0 };
         let genel_bot_h = 24.0;
-        win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             let group_top = ui.cursor().top();
             let avail_w = ui.available_width();
             let left_w = (avail_w * 0.56).max(250.0);
@@ -1291,7 +1329,7 @@ impl LinePropsDialogState {
                                     if win32_checkbox(
                                         ui,
                                         &mut delayed_flag,
-                                        "Reglanı gecikmeli uygula",
+                                        tr_en("Reglanı gecikmeli uygula", "Execute narrowing delayed"),
                                     )
                                     .changed()
                                     {
@@ -1303,7 +1341,7 @@ impl LinePropsDialogState {
                                     if win32_checkbox(
                                         ui,
                                         &mut props.execute_immediately,
-                                        "Reglanı hemen uygula",
+                                        tr_en("Reglanı hemen uygula", "Execute narrowing immediately"),
                                     )
                                     .changed()
                                     {
@@ -1319,7 +1357,7 @@ impl LinePropsDialogState {
                                     if win32_checkbox(
                                         ui,
                                         &mut self.kw_sleeve_no_width,
-                                        "Kol reglan genişliği yok",
+                                        tr_en("Kol reglan genişliği yok", "No sleeve narrowing width"),
                                     )
                                     .changed()
                                         && self.kw_sleeve_no_width
@@ -1351,8 +1389,11 @@ impl LinePropsDialogState {
                                         0..=99,
                                     );
                                     ui.label(
-                                        egui::RichText::new("İlmek sayısına, omuz Remayözleme uygula")
-                                            .font(regular_font(10.5)),
+                                        egui::RichText::new(tr_en(
+                                            "İlmek sayısına, omuz Remayözleme uygula",
+                                            "Shoulder bind-off for stitch count",
+                                        ))
+                                        .font(regular_font(10.5)),
                                     );
                                 });
                             }
@@ -1371,7 +1412,7 @@ impl LinePropsDialogState {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_min_size(vec2(right_w, genel_top_h));
-                            win32_checkbox(ui, &mut is_multi, "çok kademeli");
+                            win32_checkbox(ui, &mut is_multi, tr_en("çok kademeli", "multistage"));
                         },
                     );
                     ui.add_space(3.0);
@@ -1382,7 +1423,11 @@ impl LinePropsDialogState {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_min_size(vec2(right_w, genel_bot_h));
-                            win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
+                            win32_checkbox(
+                                ui,
+                                &mut props.use_module_color,
+                                tr_en("Modül rengi kullan", "Use module color"),
+                            );
                         },
                     );
                 });
@@ -1477,7 +1522,7 @@ impl LinePropsDialogState {
         } else {
             PreviewCategory::Narrowing
         };
-        win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Modül düzeni", "Module arrangement"), TAB_PANE_BG, |ui| {
             if !is_multi {
                 // Stoll `DIALOG 4267`: radios map (before, with, after) -> (1, 4, 2)
                 let mut pos_mode = match nar_pos {
@@ -1489,21 +1534,21 @@ impl LinePropsDialogState {
                     ui,
                     &mut pos_mode,
                     1,
-                    "Reglanı mevcut aktarmadan önce uygula",
+                    tr_en("Reglanı mevcut aktarmadan önce uygula", "Narrow before existing transfer"),
                 )
                 .changed()
                     | win32_radio(
                         ui,
                         &mut pos_mode,
                         4,
-                        "Reglanı mevcut aktarmayla beraber uygula",
+                        tr_en("Reglanı mevcut aktarmayla beraber uygula", "Narrow with existing transfer"),
                     )
                     .changed()
                     | win32_radio(
                         ui,
                         &mut pos_mode,
                         2,
-                        "Reglanı mevcut aktarmadan sonra uygula",
+                        tr_en("Reglanı mevcut aktarmadan sonra uygula", "Narrow after existing transfer"),
                     )
                     .changed();
                 if p_changed {
@@ -1517,8 +1562,8 @@ impl LinePropsDialogState {
                 ui.horizontal(|ui| {
                     ui.add_space(258.0);
                     ui.vertical(|ui| {
-                        let altta = win32_radio(ui, &mut fi_mode, 1, "Altta");
-                        let ustte = win32_radio(ui, &mut fi_mode, 2, "Üstte");
+                        let altta = win32_radio(ui, &mut fi_mode, 1, tr_en("Altta", "Below"));
+                        let ustte = win32_radio(ui, &mut fi_mode, 2, tr_en("Üstte", "Above"));
                         if altta.changed()
                             || ustte.changed()
                             || (fair_isle == 0 && altta.clicked())
@@ -1635,7 +1680,7 @@ impl LinePropsDialogState {
         let mut width_changed = false;
 
         ui.horizontal(|ui| {
-            ui.label("Genişlik:");
+            ui.label(tr_en("Genişlik:", "Width:"));
             ui.add_space(12.0);
             if win32_int_edit(ui, "lp_artirma_width", &mut width, 42.0, 0..=999) {
                 get_or_insert_module(&mut props.modules, active_id, for_all_flag).width = width;
@@ -1654,7 +1699,7 @@ impl LinePropsDialogState {
 
         ui.add_space(4.0);
 
-        win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             let top_y = ui.cursor().top();
             let avail_w = ui.available_width();
             let half_w = (avail_w * 0.50).max(200.0);
@@ -1663,13 +1708,21 @@ impl LinePropsDialogState {
                 ui.vertical(|ui| {
                     ui.set_width(half_w - 6.0);
                     ui.add_enabled_ui(false, |ui| {
-                        win32_checkbox(ui, &mut props.execute_immediately, "Artırmayı hemen uygula");
+                        win32_checkbox(
+                            ui,
+                            &mut props.execute_immediately,
+                            tr_en("Artırmayı hemen uygula", "Execute widening immediately"),
+                        );
                     });
                 });
                 div_x = ui.cursor().left() + 2.0;
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
-                    win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
+                    win32_checkbox(
+                        ui,
+                        &mut props.use_module_color,
+                        tr_en("Modül rengi kullan", "Use module color"),
+                    );
                 });
             });
             ui.painter().line_segment(
@@ -1687,17 +1740,34 @@ impl LinePropsDialogState {
         let mut nar_pos_changed = false;
 
         let mut guid_changed = false;
-        win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Modül düzeni", "Module arrangement"), TAB_PANE_BG, |ui| {
             // Stoll `DIALOG 4270`: radios map (before, with, after) -> (1, 4, 2)
             let mut pos_mode = match nar_pos {
                 1 => 1,
                 2 => 2,
                 _ => 4,
             };
-            let p_changed = win32_radio(ui, &mut pos_mode, 1, "mevcut aktarmalardan önce artır")
+            let p_changed = win32_radio(
+                ui,
+                &mut pos_mode,
+                1,
+                tr_en("mevcut aktarmalardan önce artır", "Widen before existing transfer"),
+            )
+            .changed()
+                | win32_radio(
+                    ui,
+                    &mut pos_mode,
+                    4,
+                    tr_en("mevcut aktarmalar ile artır", "Widen with existing transfer"),
+                )
                 .changed()
-                | win32_radio(ui, &mut pos_mode, 4, "mevcut aktarmalar ile artır").changed()
-                | win32_radio(ui, &mut pos_mode, 2, "mevcut aktarmalardan sonra artır").changed();
+                | win32_radio(
+                    ui,
+                    &mut pos_mode,
+                    2,
+                    tr_en("mevcut aktarmalardan sonra artır", "Widen after existing transfer"),
+                )
+                .changed();
             if p_changed {
                 nar_pos = pos_mode;
                 nar_pos_changed = true;
@@ -1769,9 +1839,13 @@ impl LinePropsDialogState {
         let mut props = self.working.binding_off.clone().unwrap_or_default();
         let before_props = props.clone();
 
-        win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             ui.horizontal(|ui| {
-                win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
+                win32_checkbox(
+                    ui,
+                    &mut props.use_module_color,
+                    tr_en("Modül rengi kullan", "Use module color"),
+                );
             });
         });
 
@@ -1795,7 +1869,7 @@ impl LinePropsDialogState {
         let prev_struct = cur_struct;
         let prev_bo_type = bo_type;
         let mut guid_changed = false;
-        win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Modül düzeni", "Module arrangement"), TAB_PANE_BG, |ui| {
             guid_changed = self.show_module_picker_body(
                 ui,
                 ctx,
@@ -1884,7 +1958,7 @@ impl LinePropsDialogState {
 
         ui.horizontal(|ui| {
             ui.add_enabled_ui(fade_width_enabled, |ui| {
-                ui.label("Kenar düzeltme eni:");
+                ui.label(tr_en("Kenar düzeltme eni:", "Fade-out width:"));
                 ui.add_space(12.0);
                 if win32_int_edit(ui, "lp_kenar_width", &mut width, 42.0, 0..=999) {
                     get_or_insert_module(&mut props.modules, active_id, for_all_flag).width = width;
@@ -1904,20 +1978,27 @@ impl LinePropsDialogState {
 
         ui.add_space(4.0);
 
-        win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_min_width(275.0);
-                    win32_checkbox(ui, &mut props.use_module_color, "Modül rengi kullan");
+                    win32_checkbox(
+                        ui,
+                        &mut props.use_module_color,
+                        tr_en("Modül rengi kullan", "Use module color"),
+                    );
                     win32_checkbox(
                         ui,
                         &mut props.no_auto_fade_out,
-                        "Jakarda otomatik kenar düzleme yok",
+                        tr_en(
+                            "Jakarda otomatik kenar düzleme yok",
+                            "No automatic fade-out in jacquard",
+                        ),
                     );
                 });
                 ui.vertical(|ui| {
                     ui.set_max_width(130.0);
-                    win32_group_box_on(ui, "Modül-Offset", TAB_PANE_BG, |ui| {
+                    win32_group_box_on(ui, tr_en("Modül-Offset", "Module offset"), TAB_PANE_BG, |ui| {
                         ui.horizontal(|ui| {
                             let (ir, _) =
                                 ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -1938,7 +2019,7 @@ impl LinePropsDialogState {
         ui.add_space(4.0);
 
         let mut guid_changed = false;
-        win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Modül düzeni", "Module arrangement"), TAB_PANE_BG, |ui| {
             guid_changed = self.show_module_picker_body(
                 ui,
                 ctx,
@@ -2011,12 +2092,16 @@ impl LinePropsDialogState {
         let mut cur_struct = self.selected_struct[struct_slot];
 
         let mut delete_existing = false;
-        win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             ui.horizontal(|ui| {
-                win32_checkbox(ui, &mut pt_copy.use_module_color, "Modül rengi kullan");
+                win32_checkbox(
+                    ui,
+                    &mut pt_copy.use_module_color,
+                    tr_en("Modül rengi kullan", "Use module color"),
+                );
                 if existing_pos.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if win32_button(ui, "İşareti Sil", vec2(86.0, 20.0), true).clicked() {
+                        if win32_button(ui, tr_en("İşareti Sil", "Delete Marker"), vec2(94.0, 20.0), true).clicked() {
                             delete_existing = true;
                         }
                     });
@@ -2046,11 +2131,11 @@ impl LinePropsDialogState {
         // `yaka kesimi alt orta` (3). On Tab 6 (`Bitiş`), disable when element is `Yaka Kesimi` (2)
         // or `Kesim Yaka açıklığı` (7).
         let pt_func_enabled = !(point_slot == 1 && (elem_art_id == 2 || elem_art_id == 7));
-        win32_group_box_on(ui, "Fonksiyon", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Fonksiyon", "Function"), TAB_PANE_BG, |ui| {
             let cur_kind = PointKind::from_id(pt_copy.punkt_art_tag_id);
             let cur_label = match pt_copy.punkt_art_tag_id {
                 0 => "Normal",
-                3 => "yaka kesimi alt orta",
+                3 => tr_en("yaka kesimi alt orta", "Neckline bottom center"),
                 _ => cur_kind.label_tr(),
             };
             ui.horizontal(|ui| {
@@ -2069,7 +2154,7 @@ impl LinePropsDialogState {
                                 ui.selectable_value(
                                     &mut pt_copy.punkt_art_tag_id,
                                     PointKind::Hole.to_id(),
-                                    "yaka kesimi alt orta",
+                                    tr_en("yaka kesimi alt orta", "Neckline bottom center"),
                                 );
                             })
                             .response
@@ -2115,7 +2200,7 @@ impl LinePropsDialogState {
         let mut guid_changed = false;
         let sides_enabled = pt_copy.punkt_art_tag_id == 0;
         let (mut side_l, mut side_r) = self.point_sides[point_slot];
-        win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
+        win32_group_box_on(ui, tr_en("Modül düzeni", "Module arrangement"), TAB_PANE_BG, |ui| {
             guid_changed = self.show_module_picker_body(
                 ui,
                 ctx,
@@ -2175,13 +2260,17 @@ impl LinePropsDialogState {
 
         win32_group_box_on(
             ui,
-            "Bağlantı noktaları ([ConnectionPoints])",
+            tr_en(
+                "Bağlantı noktaları ([ConnectionPoints])",
+                "Connection points ([ConnectionPoints])",
+            ),
             TAB_PANE_BG,
             |ui| {
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(tr_en(
                         "K&W elemanları arası bağlantı noktası kimliklerini işaretleyin:",
-                    )
+                        "Select connection point IDs between K&W elements:",
+                    ))
                     .font(regular_font(10.5))
                     .color(colors::TEXT_SECONDARY),
                 );
@@ -2209,7 +2298,7 @@ impl LinePropsDialogState {
                                 for &cid in &candidate_ids {
                                     let pos = cp.points.iter().position(|p| p.connect_id == cid);
                                     let mut checked = pos.is_some();
-                                    let lbl = format!("Bağlantı {cid}");
+                                    let lbl = format!("{} {cid}", tr_en("Bağlantı", "Connection"));
                                     ui.horizontal(|ui| {
                                         if win32_checkbox(ui, &mut checked, &lbl).changed() {
                                             if checked {
@@ -2230,7 +2319,7 @@ impl LinePropsDialogState {
                                                     win32_checkbox(
                                                         ui,
                                                         &mut pt.direction,
-                                                        "İleri (ja)",
+                                                        tr_en("İleri (ja)", "Forward (ja)"),
                                                     );
                                                 }
                                             }
@@ -2263,6 +2352,127 @@ impl LinePropsDialogState {
         }
     }
 
+    fn seed_session_dropped_from_doc(&mut self, doc: &FormDocument, catalog: &StollCatalog) {
+        let ext_names: HashMap<String, String> = doc
+            .header
+            .external_local_modules
+            .iter()
+            .filter_map(|ext| {
+                let g = normalize_guid(&ext.guid);
+                if !g.is_empty() && g != ZERO_GUID {
+                    Some((g, ext.name.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let maybe_record =
+            |this: &mut Self, cat: ModuleCategory, struct_id: i32, guid: &str| {
+                let norm = normalize_guid(guid);
+                if norm.is_empty() || norm == ZERO_GUID {
+                    return;
+                }
+                let q_struct = if cat.is_flat_category() { -1 } else { struct_id };
+                let in_std = catalog
+                    .modules_for_category_and_structure(cat, q_struct)
+                    .iter()
+                    .any(|m| normalize_guid(&m.guid) == norm);
+                if in_std {
+                    return;
+                }
+                let disp = ext_names
+                    .get(&norm)
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| catalog.module_name(&norm));
+                this.record_session_dropped_module(cat, struct_id, &norm, disp);
+            };
+
+        for el in &doc.elements {
+            for line in el.left_lines.iter().chain(el.right_lines.iter()) {
+                if let Some(n) = &line.narrowing {
+                    for m in &n.modules {
+                        let cat = if m.fair_isle_status != 0
+                            || catalog.is_narrowing_multistage_guid(&m.id)
+                        {
+                            ModuleCategory::NarrowingMultistage
+                        } else {
+                            ModuleCategory::Narrowing
+                        };
+                        maybe_record(self, cat, m.module_art_id, &m.id);
+                    }
+                }
+                if let Some(w) = &line.widening {
+                    for m in &w.modules {
+                        maybe_record(self, ModuleCategory::Widening, m.module_art_id, &m.id);
+                    }
+                }
+                if let Some(b) = &line.binding_off {
+                    for m in &b.modules {
+                        let norm = normalize_guid(&m.id);
+                        let ext_n = ext_names.get(&norm).map(|s| s.as_str());
+                        let cat = if catalog.bind_off_type_for_guid_with_name(&m.id, ext_n) == 1 {
+                            ModuleCategory::BindOffCa
+                        } else {
+                            ModuleCategory::BindOff
+                        };
+                        maybe_record(self, cat, m.module_art_id, &m.id);
+                    }
+                }
+                if let Some(f) = &line.fade_out {
+                    for m in &f.modules {
+                        maybe_record(self, ModuleCategory::FadeOut, m.module_art_id, &m.id);
+                    }
+                }
+                for p in &line.points {
+                    let cat = if p.index == 0 {
+                        if p.punkt_art_tag_id == PointKind::TopLeftNeck.to_id() {
+                            ModuleCategory::StartVneck
+                        } else {
+                            ModuleCategory::Start
+                        }
+                    } else {
+                        ModuleCategory::End
+                    };
+                    for m in &p.modules {
+                        maybe_record(self, cat, m.module_art_id, &m.id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_session_dropped_module(
+        &mut self,
+        category: ModuleCategory,
+        struct_id: i32,
+        guid: &str,
+        display_name: String,
+    ) {
+        let norm = normalize_guid(guid);
+        if norm.is_empty() || norm == ZERO_GUID {
+            return;
+        }
+        let key_struct = if category.is_flat_category() { 0 } else { struct_id };
+        let list = self
+            .session_dropped_modules
+            .entry((category, key_struct))
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|(g, _)| normalize_guid(g) == norm) {
+            if !display_name.trim().is_empty() {
+                existing.1 = display_name;
+            }
+        } else {
+            let lbl = if display_name.trim().is_empty() {
+                norm.clone()
+            } else {
+                display_name
+            };
+            list.push((norm, lbl));
+        }
+    }
+
     // ── Shared `Modül düzeni` 12-structure ListBox + Module Combo + 128x128 Preview ─
     #[allow(clippy::too_many_arguments)]
     fn show_module_picker_body(
@@ -2283,6 +2493,10 @@ impl LinePropsDialogState {
         mut point_side_flags: Option<(&mut bool, &mut bool, bool)>,
     ) -> bool {
         let mut guid_changed = false;
+        let initial_active_category = match &bind_off_type {
+            Some(bo_idx) if **bo_idx == 1 => PreviewCategory::BindOffCa,
+            _ => category,
+        };
         ui.horizontal_top(|ui| {
             // Left column: 12-item Knitting Structure ListBox (or single `'Tüm örgü türleri'` row in `çok kademeli`)
             ui.vertical(|ui| {
@@ -2318,7 +2532,7 @@ impl LinePropsDialogState {
                             painter.text(
                                 pos2(row_rect.left() + 4.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                "Tüm örgü türleri",
+                                knitting_structure_name_tr(-1),
                                 regular_font(10.5),
                                 Color32::WHITE,
                             );
@@ -2343,6 +2557,15 @@ impl LinePropsDialogState {
                                     *cur_guid = guid.clone();
                                     guid_changed = true;
                                     self.cached_cat_choices = None;
+                                    let disp_n = local_name
+                                        .clone()
+                                        .unwrap_or_else(|| catalog.module_name(&guid));
+                                    self.record_session_dropped_module(
+                                        initial_active_category.to_module_category(),
+                                        0,
+                                        &guid,
+                                        disp_n,
+                                    );
                                     if let Some(name) = local_name {
                                         self.queue_pending_local_module(guid, name);
                                     }
@@ -2391,7 +2614,7 @@ impl LinePropsDialogState {
                                         painter.text(
                                             pos2(label_rect.left() + 3.0, label_rect.center().y),
                                             Align2::LEFT_CENTER,
-                                            ks.name_tr,
+                                            knitting_structure_name_tr(ks.id),
                                             regular_font(10.5),
                                             Color32::WHITE,
                                         );
@@ -2418,6 +2641,15 @@ impl LinePropsDialogState {
                                                 *cur_guid = guid.clone();
                                                 guid_changed = true;
                                                 self.cached_cat_choices = None;
+                                                let disp_n = local_name
+                                                    .clone()
+                                                    .unwrap_or_else(|| catalog.module_name(&guid));
+                                                self.record_session_dropped_module(
+                                                    initial_active_category.to_module_category(),
+                                                    idx as i32,
+                                                    &guid,
+                                                    disp_n,
+                                                );
                                                 if let Some(name) = local_name {
                                                     self.queue_pending_local_module(guid, name);
                                                 }
@@ -2469,7 +2701,7 @@ impl LinePropsDialogState {
                                     painter.text(
                                         pos2(row_rect.left() + 4.0, row_rect.center().y),
                                         Align2::LEFT_CENTER,
-                                        ks.name_tr,
+                                        knitting_structure_name_tr(ks.id),
                                         regular_font(10.5),
                                         fg,
                                     );
@@ -2497,6 +2729,15 @@ impl LinePropsDialogState {
                                             *cur_guid = guid.clone();
                                             guid_changed = true;
                                             self.cached_cat_choices = None;
+                                            let disp_n = local_name
+                                                .clone()
+                                                .unwrap_or_else(|| catalog.module_name(&guid));
+                                            self.record_session_dropped_module(
+                                                initial_active_category.to_module_category(),
+                                                idx as i32,
+                                                &guid,
+                                                disp_n,
+                                            );
                                             if let Some(name) = local_name {
                                                 self.queue_pending_local_module(guid, name);
                                             }
@@ -2510,7 +2751,14 @@ impl LinePropsDialogState {
 
                 if !multistage_mode {
                     ui.add_space(5.0);
-                    win32_checkbox(ui, for_all_flag, "Tüm örgü türleri için geçerlidir");
+                    win32_checkbox(
+                        ui,
+                        for_all_flag,
+                        tr_en(
+                            "Tüm örgü türleri için geçerlidir",
+                            "Valid for all knitting structures",
+                        ),
+                    );
                 }
             });
 
@@ -2520,12 +2768,12 @@ impl LinePropsDialogState {
             ui.vertical(|ui| {
                 ui.set_min_width(250.0);
 
-                let mut active_category = category;
+                let mut active_category = initial_active_category;
                 if let Some(ref mut bo_idx) = bind_off_type {
-                    ui.label("Remayözleme-tipi:");
-                    let bo_types = ["Modül", "RA"];
+                    ui.label(tr_en("Remayözleme-tipi:", "Bind-off type:"));
+                    let bo_types = [tr_en("Modül", "Module"), tr_en("RA", "CA")];
                     let prev_bo = **bo_idx;
-                    let cur_bo = bo_types.get(prev_bo).copied().unwrap_or("Modül");
+                    let cur_bo = bo_types.get(prev_bo).copied().unwrap_or(bo_types[0]);
                     let combo_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt(format!("lp_bo_type_{id_tag}"))
                             .width(210.0)
@@ -2556,16 +2804,20 @@ impl LinePropsDialogState {
                         }
                     }
                     ui.add_space(8.0);
-                    ui.label("Modül:");
+                    ui.label(tr_en("Modül:", "Module:"));
                 } else {
                     if let Some(ref mut show_all) = show_all_models {
                         ui.horizontal(|ui| {
-                            ui.label("Modül:");
+                            ui.label(tr_en("Modül:", "Module:"));
                             ui.add_space(18.0);
-                            win32_checkbox(ui, show_all, "Tüm modelleri göster");
+                            win32_checkbox(
+                                ui,
+                                show_all,
+                                tr_en("Tüm modelleri göster", "Show all models"),
+                            );
                         });
                     } else {
-                        ui.label("Modül:");
+                        ui.label(tr_en("Modül:", "Module:"));
                     }
                 }
 
@@ -2626,10 +2878,30 @@ impl LinePropsDialogState {
                 let scroll_flag_id = ui.make_persistent_id(format!("{combo_salt}_was_open"));
                 let was_open_prev = ui.ctx().data(|d| d.get_temp::<bool>(scroll_flag_id).unwrap_or(false));
                 let mut is_open_now = false;
+                let drop_cat = active_category.to_module_category();
+                let drop_struct_key = if drop_cat.is_flat_category() {
+                    0
+                } else {
+                    effective_struct_id
+                };
+                let extra_dropped: Vec<(String, String)> = self
+                    .session_dropped_modules
+                    .get(&(drop_cat, drop_struct_key))
+                    .map(|list| {
+                        list.iter()
+                            .filter(|(g, _)| {
+                                !cat_choices.iter().any(|(cg, _)| cg.eq_ignore_ascii_case(g))
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut picked_dropped: Option<(String, String)> = None;
                 let combo_resp = win32_combo_scope(ui, |ui| {
                     egui::ComboBox::from_id_salt(&combo_salt)
                         .width(236.0)
                         .height(260.0)
+                        .truncate()
                         .selected_text(&selected_label)
                         .show_ui(ui, |ui| {
                             is_open_now = true;
@@ -2637,7 +2909,7 @@ impl LinePropsDialogState {
                             // `(Modül yok)` option
                             let none_sel =
                                 cur_guid.is_empty() || cur_guid.eq_ignore_ascii_case(ZERO_GUID);
-                            let none_resp = ui.selectable_label(none_sel, "(Modül yok)");
+                            let none_resp = ui.selectable_label(none_sel, tr_en("(Modül yok)", "(No module)"));
                             if just_opened && none_sel {
                                 none_resp.scroll_to_me(Some(egui::Align::Center));
                             }
@@ -2656,9 +2928,35 @@ impl LinePropsDialogState {
                                     guid_changed = true;
                                 }
                             }
+                            if !extra_dropped.is_empty() {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(tr_en(
+                                        "Sürüklenen Modüller",
+                                        "Dropped Modules",
+                                    ))
+                                    .font(regular_font(9.5))
+                                    .color(colors::TEXT_SECONDARY),
+                                );
+                                for (guid, name) in &extra_dropped {
+                                    let is_sel = cur_guid.eq_ignore_ascii_case(guid);
+                                    let item_resp = ui.selectable_label(is_sel, name);
+                                    if just_opened && is_sel {
+                                        item_resp.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if item_resp.clicked() {
+                                        *cur_guid = guid.clone();
+                                        guid_changed = true;
+                                        picked_dropped = Some((guid.clone(), name.clone()));
+                                    }
+                                }
+                            }
                         })
                         .response
                 });
+                if let Some((dg, dn)) = picked_dropped {
+                    self.queue_pending_local_module(dg, dn);
+                }
                 ui.ctx().data_mut(|d| d.insert_temp(scroll_flag_id, is_open_now));
                 // Accept M1plus `M3Modules` drag-and-drop directly onto the `Modül:` dropdown
                 let combo_drop_rect = combo_resp.rect.expand(3.0);
@@ -2689,6 +2987,15 @@ impl LinePropsDialogState {
                                 local_name.as_deref(),
                             );
                         }
+                        let disp_n = local_name
+                            .clone()
+                            .unwrap_or_else(|| catalog.module_name(&guid));
+                        self.record_session_dropped_module(
+                            active_category.to_module_category(),
+                            effective_struct_id,
+                            &guid,
+                            disp_n,
+                        );
                         if let Some(name) = local_name {
                             self.queue_pending_local_module(guid, name);
                         }
@@ -2759,7 +3066,7 @@ impl LinePropsDialogState {
                 // Optional `Ofset` group on Başlama / Bitiş tabs (`222119.png`, `222125.png`)
                 if let Some(ref mut oxy) = offset_xy {
                     ui.add_space(6.0);
-                    win32_group_box_on(ui, "Ofset", TAB_PANE_BG, |ui| {
+                    win32_group_box_on(ui, tr_en("Ofset", "Offset"), TAB_PANE_BG, |ui| {
                         ui.horizontal(|ui| {
                             let (irx, _) =
                                 ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -2789,9 +3096,9 @@ impl LinePropsDialogState {
                     ui.add_space(4.0);
                     ui.add_enabled_ui(sides_enabled, |ui| {
                         ui.horizontal(|ui| {
-                            win32_checkbox(ui, *side_l, "Sol çizgiler");
+                            win32_checkbox(ui, *side_l, tr_en("Sol çizgiler", "Left lines"));
                             ui.add_space(12.0);
-                            win32_checkbox(ui, *side_r, "Sağ çizgiler");
+                            win32_checkbox(ui, *side_r, tr_en("Sağ çizgiler", "Right lines"));
                         });
                     });
                 }
@@ -3209,15 +3516,39 @@ fn paint_schematic_module_preview(
 
 fn tab_help_text_tr(tab: usize) -> &'static str {
     match tab {
-        0 => "Genel sekmesi: Çizginin temel fonksiyonunu (Reglan, Artırma, Remayözleme, Temel vb.), kenar ilmek uzunluğunu (NP ön/arka, NPS) ve 'Sakın Örme' seçeneğini belirler.",
-        1 => "Reglan sekmesi: Eksiltme genişliği, remayözleme basamak sınırı, aktarma sırası (önce/beraber/sonra) ve örgü türlerine göre reglan modülü atamasını yönetir.",
-        2 => "Artırma sekmesi: Artırma genişliği, hemen uygulama ve örgü türlerine göre artırma modülü atamasını yönetir.",
-        3 => "Remayözleme sekmesi: Kapatma / kesme (bind-off) tipi ve modül atamalarını yapılandırır.",
-        4 => "Kenar düzeltme sekmesi: Kenar düzeltme enini, jakar otomatik düzeltme seçeneğini, modül X ofsetini ve modül atamasını belirler.",
-        5 => "Başlama sekmesi: Çizgi başlangıç noktasındaki işaret fonksiyonu, ofseti ve modülünü belirler.",
-        6 => "Bitiş sekmesi: Çizgi bitiş noktasındaki işaret fonksiyonu, ofseti ve modülünü belirler.",
-        7 => "Bağlantılar sekmesi: Elemanlar arasındaki (ör. kol-beden) bağlantı noktalarını ekler, düzenler veya siler.",
-        _ => "Çizgi özellikleri penceresi.",
+        0 => tr_en(
+            "Genel sekmesi: Çizginin temel fonksiyonunu (Reglan, Artırma, Remayözleme, Temel vb.), kenar ilmek uzunluğunu (NP ön/arka, NPS) ve 'Sakın Örme' seçeneğini belirler.",
+            "General tab: Sets the line's main function (Narrowing, Widening, Bind-off, Base, etc.), stitch length at the shape edge (NP front/back), and the 'Do not knit' option.",
+        ),
+        1 => tr_en(
+            "Reglan sekmesi: Eksiltme genişliği, remayözleme basamak sınırı, aktarma sırası (önce/beraber/sonra) ve örgü türlerine göre reglan modülü atamasını yönetir.",
+            "Narrowing tab: Configures narrowing width, bind-off step limit, transfer order (before/with/after), and narrowing module assignments per knitting structure.",
+        ),
+        2 => tr_en(
+            "Artırma sekmesi: Artırma genişliği, hemen uygulama ve örgü türlerine göre artırma modülü atamasını yönetir.",
+            "Widening tab: Configures widening width, immediate execution, and widening module assignments per knitting structure.",
+        ),
+        3 => tr_en(
+            "Remayözleme sekmesi: Kapatma / kesme (bind-off) tipi ve modül atamalarını yapılandırır.",
+            "Bind-off tab: Configures bind-off type (Module / CA) and module assignments per knitting structure.",
+        ),
+        4 => tr_en(
+            "Kenar düzeltme sekmesi: Kenar düzeltme enini, jakar otomatik düzeltme seçeneğini, modül X ofsetini ve modül atamasını belirler.",
+            "Fade-out tab: Sets fade-out width, automatic jacquard fade-out option, module X offset, and module assignments.",
+        ),
+        5 => tr_en(
+            "Başlama sekmesi: Çizgi başlangıç noktasındaki işaret fonksiyonu, ofseti ve modülünü belirler.",
+            "Start tab: Configures the marker function, offset, and module at the line start point.",
+        ),
+        6 => tr_en(
+            "Bitiş sekmesi: Çizgi bitiş noktasındaki işaret fonksiyonu, ofseti ve modülünü belirler.",
+            "End tab: Configures the marker function, offset, and module at the line end point.",
+        ),
+        7 => tr_en(
+            "Bağlantılar sekmesi: Elemanlar arasındaki (ör. kol-beden) bağlantı noktalarını ekler, düzenler veya siler.",
+            "Connections tab: Adds, edits, or removes connection points between K&W elements (e.g. sleeve-body).",
+        ),
+        _ => tr_en("Çizgi özellikleri penceresi.", "Line properties dialog."),
     }
 }
 
@@ -3370,10 +3701,14 @@ impl NecklinePropsDialogState {
         }
 
         let side_tr = match self.side {
-            LineSide::Left => "sol",
-            LineSide::Right => "sağ",
+            LineSide::Left => tr_en("sol", "left"),
+            LineSide::Right => tr_en("sağ", "right"),
         };
-        let title = format!("Yaka kesim özellikleri Çizgi: 1, {side_tr}");
+        let title = if is_en() {
+            format!("Neckline properties Line: 1, {side_tr}")
+        } else {
+            format!("Yaka kesim özellikleri Çizgi: 1, {side_tr}")
+        };
         let choices: Vec<(String, String)> = doc
             .header
             .external_local_modules
@@ -3450,7 +3785,7 @@ impl NecklinePropsDialogState {
                         painter.text(
                             tab_r.center(),
                             Align2::CENTER_CENTER,
-                            "Başlama",
+                            tr_en("Başlama", "Start"),
                             regular_font(11.0),
                             colors::WIN_BLUE,
                         );
@@ -3464,24 +3799,27 @@ impl NecklinePropsDialogState {
                                 ui.set_min_width(450.0);
 
                                 // 1. Genel
-                                win32_group_box_on(ui, "Genel", TAB_PANE_BG, |ui| {
+                                win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
                                     win32_checkbox(
                                         ui,
                                         &mut self.working_point.use_module_color,
-                                        "Modül rengi kullan",
+                                        tr_en("Modül rengi kullan", "Use module color"),
                                     );
                                 });
 
                                 ui.add_space(6.0);
 
                                 // 2. Fonksiyon: disabled `Yaka kesimi alt orta` + V neckline badge
-                                win32_group_box_on(ui, "Fonksiyon", TAB_PANE_BG, |ui| {
+                                win32_group_box_on(ui, tr_en("Fonksiyon", "Function"), TAB_PANE_BG, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.add_enabled_ui(false, |ui| {
                                             win32_combo_scope(ui, |ui| {
                                                 egui::ComboBox::from_id_salt("neck_func_combo")
                                                     .width(214.0)
-                                                    .selected_text("Yaka kesimi alt orta")
+                                                    .selected_text(tr_en(
+                                                        "Yaka kesimi alt orta",
+                                                        "Neckline bottom center",
+                                                    ))
                                                     .show_ui(ui, |_| {});
                                             });
                                         });
@@ -3518,7 +3856,7 @@ impl NecklinePropsDialogState {
                                     .unwrap_or((0, 0));
                                 let mut guid_changed = false;
 
-                                win32_group_box_on(ui, "Modül düzeni", TAB_PANE_BG, |ui| {
+                                win32_group_box_on(ui, tr_en("Modül düzeni", "Module arrangement"), TAB_PANE_BG, |ui| {
                                     ui.horizontal_top(|ui| {
                                         // Left column: structure icon + 12-item listbox + checkbox
                                         ui.vertical(|ui| {
@@ -3602,7 +3940,7 @@ impl NecklinePropsDialogState {
                                                                         label_rect.center().y,
                                                                     ),
                                                                     Align2::LEFT_CENTER,
-                                                                    ks.name_tr,
+                                                                    knitting_structure_name_tr(ks.id),
                                                                     regular_font(10.5),
                                                                     Color32::WHITE,
                                                                 );
@@ -3659,7 +3997,7 @@ impl NecklinePropsDialogState {
                                                                     row_rect.center().y,
                                                                 ),
                                                                 Align2::LEFT_CENTER,
-                                                                ks.name_tr,
+                                                                knitting_structure_name_tr(ks.id),
                                                                 regular_font(10.5),
                                                                 fg,
                                                             );
@@ -3677,7 +4015,10 @@ impl NecklinePropsDialogState {
                                             win32_checkbox(
                                                 ui,
                                                 &mut for_all_flag,
-                                                "Tüm örgü türleri için geçerlidir",
+                                                tr_en(
+                                                    "Tüm örgü türleri için geçerlidir",
+                                                    "Valid for all knitting structures",
+                                                ),
                                             );
                                         });
 
@@ -3686,7 +4027,7 @@ impl NecklinePropsDialogState {
                                         // Right column: Modül combo (StartVneck) + 128x128 preview + Ofset
                                         ui.vertical(|ui| {
                                             ui.set_min_width(230.0);
-                                            ui.label("Modül:");
+                                            ui.label(tr_en("Modül:", "Module:"));
 
                                             let selected_label =
                                                 self.resolve_display_name(catalog, &cur_guid);
@@ -3744,6 +4085,7 @@ impl NecklinePropsDialogState {
                                                     "neck_mod_combo_{eff_struct}"
                                                 ))
                                                 .width(214.0)
+                                                .truncate()
                                                 .selected_text(&selected_label)
                                                 .show_ui(ui, |ui| {
                                                     if ui
@@ -3751,7 +4093,7 @@ impl NecklinePropsDialogState {
                                                             cur_guid.is_empty()
                                                                 || cur_guid
                                                                     .eq_ignore_ascii_case(ZERO_GUID),
-                                                            "(Modül yok)",
+                                                            tr_en("(Modül yok)", "(No module)"),
                                                         )
                                                         .clicked()
                                                     {
@@ -3845,7 +4187,7 @@ impl NecklinePropsDialogState {
 
                                             // Ofset groupbox (`↔ 0` / `↕ 0`)
                                             ui.add_space(6.0);
-                                            win32_group_box_on(ui, "Ofset", TAB_PANE_BG, |ui| {
+                                            win32_group_box_on(ui, tr_en("Ofset", "Offset"), TAB_PANE_BG, |ui| {
                                                 ui.horizontal(|ui| {
                                                     let (irx, _) = ui.allocate_exact_size(
                                                         vec2(14.0, 14.0),
@@ -3926,9 +4268,10 @@ impl NecklinePropsDialogState {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.label(
-                                        egui::RichText::new(
+                                        egui::RichText::new(tr_en(
                                             "Yaka kesimi alt orta başlangıç noktası (Çizgi 1) için örgü türüne göre başlama modülü ve X/Y ofset değerlerini ayarlar.",
-                                        )
+                                            "Configures the start module and X/Y offset per knitting structure for the neckline bottom center start point (Line 1).",
+                                        ))
                                         .font(regular_font(10.5))
                                         .color(colors::TEXT_BLACK),
                                     );
@@ -3938,13 +4281,13 @@ impl NecklinePropsDialogState {
                         ui.add_space(8.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            if win32_button(ui, "Yardım", vec2(74.0, 23.0), true).clicked() {
+                            if win32_button(ui, tr_en("Yardım", "Help"), vec2(74.0, 23.0), true).clicked() {
                                 self.show_help = !self.show_help;
                             }
-                            if win32_button(ui, "İptal", vec2(74.0, 23.0), true).clicked() {
+                            if win32_button(ui, tr_en("İptal", "Cancel"), vec2(74.0, 23.0), true).clicked() {
                                 close = true;
                             }
-                            let ok_btn = egui::Button::new("Tamam")
+                            let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                                 .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
                                 .corner_radius(CornerRadius::ZERO);
@@ -3965,12 +4308,18 @@ impl NecklinePropsDialogState {
                 .and_then(|el| el.lines(self.side).first())
                 .is_some();
             if !has_line0 {
-                state.set_status("Yaka kesiminde henüz başlangıç çizgisi yok.", true);
+                state.set_status(
+                    tr_en(
+                        "Yaka kesiminde henüz başlangıç çizgisi yok.",
+                        "Neckline has no start line yet.",
+                    ),
+                    true,
+                );
             } else if self.working_point != self.orig_point {
                 if self.working_point.offsets.is_empty() {
                     self.working_point.offsets.push(PointOffset::default());
                 }
-                undo.push("Yaka kesim özellikleri", doc);
+                undo.push(tr_en("Yaka kesim özellikleri", "Neckline properties"), doc);
                 if self.working_point.punkt_tag_id <= 0 {
                     self.working_point.punkt_tag_id = doc.next_point_tag_id();
                 }
@@ -3991,7 +4340,13 @@ impl NecklinePropsDialogState {
                 if mirrored {
                     sync_mirrored_right_lines(doc, elem_idx);
                 }
-                state.set_status("Yaka kesim özellikleri güncellendi.", false);
+                state.set_status(
+                    tr_en(
+                        "Yaka kesim özellikleri güncellendi.",
+                        "Neckline properties updated.",
+                    ),
+                    false,
+                );
             }
         }
 
@@ -4092,7 +4447,8 @@ impl RefLineSelectDialogState {
         show_modal_backdrop(ctx, "ref_line_select_backdrop", false);
         let def_pos = centered_modal_pos(ctx, vec2(360.0, 290.0));
 
-        egui::Window::new("Referans çizgisi seçimi")
+        let ref_dlg_title = tr_en("Referans çizgisi seçimi", "Select reference line");
+        egui::Window::new(ref_dlg_title)
             .id(egui::Id::new("ref_line_select_modal"))
             .title_bar(false)
             .collapsible(false)
@@ -4108,14 +4464,17 @@ impl RefLineSelectDialogState {
             )
             .show(ctx, |ui| {
                 ui.set_min_width(340.0);
-                if paint_win32_dialog_titlebar(ui, "Referans çizgisi seçimi", "ref_line_close_x") {
+                if paint_win32_dialog_titlebar(ui, ref_dlg_title, "ref_line_close_x") {
                     close = true;
                 }
                 Frame::NONE
                     .fill(colors::CHROME_BG)
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.label("Özellikler hangi çizgiden alınsın?");
+                        ui.label(tr_en(
+                            "Özellikler hangi çizgiden alınsın?",
+                            "Copy properties from which line?",
+                        ));
                         ui.add_space(6.0);
 
                         Frame::NONE
@@ -4130,15 +4489,26 @@ impl RefLineSelectDialogState {
                                     .show(ui, |ui| {
                                         for (i, line) in el.lines(side).iter().enumerate() {
                                             let is_sel = self.selected_source_idx == i;
-                                            let fn_lbl = line.function.label_tr();
-                                            let row_txt = format!(
-                                                "No. {:>2}  |  Boy: {:>4}, En: {:>4}  |  {:<12}  {}",
-                                                i + 1,
-                                                line.rows,
-                                                line.stitches,
-                                                if fn_lbl.is_empty() { "-" } else { fn_lbl },
-                                                line.comment,
-                                            );
+                                            let fn_lbl = line_function_label(line.function);
+                                            let row_txt = if is_en() {
+                                                format!(
+                                                    "No. {:>2}  |  H: {:>4}, W: {:>4}  |  {:<12}  {}",
+                                                    i + 1,
+                                                    line.rows,
+                                                    line.stitches,
+                                                    if fn_lbl.is_empty() { "-" } else { fn_lbl },
+                                                    line.comment,
+                                                )
+                                            } else {
+                                                format!(
+                                                    "No. {:>2}  |  Boy: {:>4}, En: {:>4}  |  {:<12}  {}",
+                                                    i + 1,
+                                                    line.rows,
+                                                    line.stitches,
+                                                    if fn_lbl.is_empty() { "-" } else { fn_lbl },
+                                                    line.comment,
+                                                )
+                                            };
                                             let resp = ui.selectable_label(is_sel, row_txt);
                                             if resp.clicked() {
                                                 self.selected_source_idx = i;
@@ -4154,10 +4524,10 @@ impl RefLineSelectDialogState {
 
                         ui.add_space(8.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if win32_button(ui, "İptal et", vec2(74.0, 23.0), true).clicked() {
+                            if win32_button(ui, tr_en("İptal et", "Cancel"), vec2(74.0, 23.0), true).clicked() {
                                 close = true;
                             }
-                            let ok_btn = egui::Button::new("Tamam")
+                            let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                                 .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
                                 .corner_radius(CornerRadius::ZERO);
@@ -4199,7 +4569,13 @@ impl RefLineSelectDialogState {
                     })
                     .unwrap_or_default();
                 if !effective_targets.is_empty() {
-                    undo.push("Referans çizgi özelliklerini al", doc);
+                    undo.push(
+                        tr_en(
+                            "Referans çizgi özelliklerini al",
+                            "Copy reference line properties",
+                        ),
+                        doc,
+                    );
                     if let Some(el) = doc.elements.get_mut(elem_idx) {
                         let lines = el.lines_mut(side);
                         for &r in &effective_targets {
@@ -4223,10 +4599,17 @@ impl RefLineSelectDialogState {
                         sync_mirrored_right_lines(doc, elem_idx);
                     }
                     state.set_status(
-                        format!(
-                            "Çizgi {} özellikleri seçili satırlara aktarıldı.",
-                            self.selected_source_idx + 1
-                        ),
+                        if is_en() {
+                            format!(
+                                "Properties from line {} applied to selected rows.",
+                                self.selected_source_idx + 1
+                            )
+                        } else {
+                            format!(
+                                "Çizgi {} özellikleri seçili satırlara aktarıldı.",
+                                self.selected_source_idx + 1
+                            )
+                        },
                         false,
                     );
                 }
@@ -4299,9 +4682,13 @@ fn attach_line_props_window_owner(props_title: &str, always_on_top: bool) -> boo
             let found = &mut *(lparam as *mut Found<'_>);
             if title == found.props_title {
                 found.props_hwnd = hwnd;
-            } else if title.starts_with("Çizgi editörü") {
+            } else if title.starts_with("Çizgi editörü") || title.starts_with("Line editor") {
                 found.curve_hwnd = hwnd;
-            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+            } else if title.contains("Kalıp Editörü")
+                || title.contains("Shape Editor")
+                || title.contains("Pattern Editor")
+                || found.main_hwnd == 0
+            {
                 found.main_hwnd = hwnd;
             }
         }
@@ -4392,9 +4779,13 @@ fn handoff_focus_from_line_props(props_title: &str) {
             let found = &mut *(lparam as *mut Found<'_>);
             if title == found.props_title {
                 found.props_hwnd = hwnd;
-            } else if title.starts_with("Çizgi editörü") {
+            } else if title.starts_with("Çizgi editörü") || title.starts_with("Line editor") {
                 found.curve_hwnd = hwnd;
-            } else if title.contains("Kalıp Editörü") || found.main_hwnd == 0 {
+            } else if title.contains("Kalıp Editörü")
+                || title.contains("Shape Editor")
+                || title.contains("Pattern Editor")
+                || found.main_hwnd == 0
+            {
                 found.main_hwnd = hwnd;
             }
         }

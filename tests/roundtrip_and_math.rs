@@ -917,6 +917,7 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
         m1_prompt_last_date: None,
         m1_prompt_skip_version: None,
         ui_theme: stoll_kalip_editoru::catalog::UiTheme::Modern,
+        language: stoll_kalip_editoru::i18n::LangPreference::En,
     };
     let ini_path = src_dir.join("settings.ini");
     settings.save_to_path(&ini_path).unwrap();
@@ -3022,6 +3023,194 @@ fn test_from_scratch_pattern_matches_460_stoll_corpus_schema_1to1() {
                 "{sec} must contain at least one [ModuleArt] child, found: {}",
                 &next_sec[..next_sec.len().min(40)]
             );
+        }
+    }
+}
+
+#[test]
+fn test_for_all_structures_full_needle_curve_widths() {
+    use stoll_kalip_editoru::math::{
+        apply_curve_to_line, extract_curve_module_widths, generate_curve_steps,
+        recalc_line_from_stitches_and_rows, resolve_curve_module_widths, CurveGenParams,
+    };
+    use stoll_kalip_editoru::model::{
+        CurveForm, FadeOutProps, FormHeader, LineFunction, LineSegment, ModuleAssignment,
+        NarrowingProps, WideningProps,
+    };
+
+    let hdr = FormHeader::default();
+    // 1. Narrowing with FuerAlleStrickarten = 1 (Full needle = width 1) while Single jersey (0) = width 6
+    let mut line = LineSegment {
+        rows: 472,
+        stitches: 52,
+        function: LineFunction::Narrowing,
+        narrowing: Some(NarrowingProps {
+            for_all_structures: 1,
+            modules: vec![
+                ModuleAssignment { module_art_id: 0, width: 6, ..Default::default() },
+                ModuleAssignment { module_art_id: 1, width: 1, ..Default::default() },
+            ],
+            ..Default::default()
+        }),
+        widening: Some(WideningProps {
+            for_all_structures: 1,
+            modules: vec![
+                ModuleAssignment { module_art_id: 0, width: 4, ..Default::default() },
+                ModuleAssignment { module_art_id: 1, width: 2, ..Default::default() },
+            ],
+            ..Default::default()
+        }),
+        fade_out: Some(FadeOutProps {
+            for_all_structures: 1,
+            modules: vec![
+                ModuleAssignment { module_art_id: 0, width: 6, ..Default::default() },
+                ModuleAssignment { module_art_id: 1, width: 1, ..Default::default() },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    assert_eq!(extract_curve_module_widths(&line), (1, 0, 1));
+    assert_eq!(resolve_curve_module_widths(&line, 6, 1, 0), (1, 0, 1));
+
+    // Attach J-curve with width 1 and resize in main grid -> must stay 1, never revert to 6
+    let steps = generate_curve_steps(&CurveGenParams {
+        curve_form: CurveForm::JCurve,
+        total_dx: 52,
+        total_dy: 472,
+        step_x: 1,
+        narrowing_width: 1,
+        fade_out_width: 1,
+        ..Default::default()
+    });
+    apply_curve_to_line(&mut line, &hdr, CurveForm::JCurve, steps);
+    line.rows = 480;
+    recalc_line_from_stitches_and_rows(&mut line, &hdr);
+    let csteps = &line.curve.as_ref().unwrap().steps;
+    assert!(!csteps.is_empty());
+    assert!(csteps.iter().all(|s| s.narrowing_width == 1), "narrowing_width reverted: {csteps:?}");
+    assert!(csteps.iter().all(|s| s.fade_out_width == 1), "fade_out_width reverted: {csteps:?}");
+
+    // 2. Widening with FuerAlleStrickarten = 1 (width 2 vs single jersey width 4)
+    line.function = LineFunction::Widening;
+    assert_eq!(extract_curve_module_widths(&line), (0, 2, 1));
+}
+
+#[test]
+fn test_unmirrored_tiktak_closing_line_closes_independently_per_side() {
+    use stoll_kalip_editoru::math::{add_element, auto_sync_closing_line_for_side};
+    use stoll_kalip_editoru::model::{ElementType, FormDocument, LineSegment, LineSide};
+
+    let mut doc = FormDocument::new_default_template();
+    let idx = add_element(&mut doc, ElementType::Gore, None);
+    let el = &mut doc.elements[idx];
+    el.mirrored = false;
+    el.offset_x_stitches = 119.0;
+    el.left_lines = vec![
+        LineSegment { index: 1, tag_id: 1, rows: 1, stitches: 0, ..Default::default() },
+        LineSegment { index: 2, tag_id: 2, rows: 24, stitches: 41, ..Default::default() },
+        LineSegment { index: 3, tag_id: 3, rows: 2, stitches: 0, ..Default::default() },
+        LineSegment { index: 4, tag_id: 4, rows: 0, stitches: 0, default_widening: 1, ..Default::default() },
+    ];
+    el.right_lines = vec![
+        LineSegment { index: 1, tag_id: 5, rows: 24, stitches: -41, ..Default::default() },
+        LineSegment { index: 2, tag_id: 6, rows: 2, stitches: 0, ..Default::default() },
+        LineSegment { index: 3, tag_id: 7, rows: 0, stitches: 0, default_widening: 1, ..Default::default() },
+    ];
+
+    auto_sync_closing_line_for_side(&mut doc, idx, LineSide::Left);
+    auto_sync_closing_line_for_side(&mut doc, idx, LineSide::Right);
+
+    assert_eq!(doc.elements[idx].left_lines[3].stitches, -41);
+    assert_eq!(doc.elements[idx].right_lines[2].stitches, 41);
+}
+
+#[test]
+fn test_curve_row_multiple_and_formula_matrix_exact_closure() {
+    use stoll_kalip_editoru::math::{
+        curve_steps_sum_slice, generate_curve_steps_with_row_multiple, CourseParityMode,
+        CurveGenParams, CurveStepDrive,
+    };
+    use stoll_kalip_editoru::model::CurveForm;
+
+    // Exact regression reported by user: 472 x 52 J-curve with May Katı = 3, Min May = 3
+    let exact_params = CurveGenParams {
+        curve_form: CurveForm::JCurve,
+        total_dx: 52,
+        total_dy: 472,
+        step_x: 1,
+        step_y: 8,
+        narrowing_width: 1,
+        widening_width: 1,
+        fade_out_width: 0,
+        parity_mode: CourseParityMode::Any,
+        step_drive: CurveStepDrive::ByWidth,
+        reverse_j: false,
+        min_step_height: 3,
+        j_depth: 0,
+        control_points: Vec::new(),
+    };
+    let (steps, rem) = generate_curve_steps_with_row_multiple(&exact_params, 3);
+    assert_eq!(rem, 1);
+    assert_eq!(curve_steps_sum_slice(&steps), (52, 472));
+
+    // Broad matrix across forms, row multiples, min heights, drives, and dimensions
+    let dims = [
+        (52, 472),
+        (-52, 472),
+        (20, 50),
+        (34, 438),
+        (48, 558),
+        (28, 90),
+        (17, 103),
+        (7, 5),
+        (15, 2),
+        (40, 121),
+    ];
+    let forms = [
+        (CurveForm::Line, false),
+        (CurveForm::JCurve, false),
+        (CurveForm::JCurve, true),
+        (CurveForm::SCurve, false),
+        (CurveForm::Step, false),
+    ];
+    for &(dx, dy) in &dims {
+        for &(form, rev_j) in &forms {
+            for &mult in &[1, 2, 3, 4, 5, 6, 7] {
+                for &min_h in &[0, 2, 3] {
+                    for &drive in &[CurveStepDrive::ByWidth, CurveStepDrive::ByHeight] {
+                        let parity = if mult == 2 {
+                            CourseParityMode::EvenCourses
+                        } else {
+                            CourseParityMode::Any
+                        };
+                        let params = CurveGenParams {
+                            curve_form: form,
+                            total_dx: dx,
+                            total_dy: dy,
+                            step_x: 1,
+                            step_y: 6,
+                            narrowing_width: 1,
+                            widening_width: 1,
+                            fade_out_width: 0,
+                            parity_mode: parity,
+                            step_drive: drive,
+                            reverse_j: rev_j,
+                            min_step_height: min_h,
+                            j_depth: 0,
+                            control_points: Vec::new(),
+                        };
+                        let (st, _) = generate_curve_steps_with_row_multiple(&params, mult);
+                        let (sx, sy) = curve_steps_sum_slice(&st);
+                        assert_eq!(
+                            (sx, sy),
+                            (dx, dy),
+                            "Mismatch for dx={dx}, dy={dy}, form={form:?}, rev_j={rev_j}, mult={mult}, min_h={min_h}, drive={drive:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod i18n;
 pub mod io;
 pub mod m1_integration;
 pub mod math;

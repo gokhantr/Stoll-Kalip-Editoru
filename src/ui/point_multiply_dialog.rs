@@ -1,5 +1,6 @@
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui};
 
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::math::{
     mm_to_rows, mm_to_stitches, rows_to_mm, stitches_to_mm, sync_mirrored_right_lines,
 };
@@ -29,9 +30,9 @@ pub enum MultiplyDirection {
 impl MultiplyDirection {
     fn label_tr(self) -> &'static str {
         match self {
-            Self::Forward => "+ İleri (Artan)",
-            Self::Backward => "- Geri (Azalan)",
-            Self::Symmetric => "± Simetrik",
+            Self::Forward => tr_en("+ İleri (Artan)", "+ Forward (Ascending)"),
+            Self::Backward => tr_en("- Geri (Azalan)", "- Backward (Descending)"),
+            Self::Symmetric => tr_en("± Simetrik", "± Symmetric"),
         }
     }
 }
@@ -98,8 +99,8 @@ impl PointMultiplyDialogState {
         }
 
         let use_mm = doc.header.input_format == InputFormat::Mm;
-        let unit_x = if use_mm { "mm" } else { "iğne" };
-        let unit_y = if use_mm { "mm" } else { "may" };
+        let unit_x = if use_mm { "mm" } else { tr_en("iğne", "st") };
+        let unit_y = if use_mm { "mm" } else { tr_en("may", "rows") };
 
         // Read source marker snapshot
         let source_entry = doc
@@ -118,14 +119,14 @@ impl PointMultiplyDialogState {
             .unwrap_or((0, 0));
 
         let side_label = match req.side {
-            LineSide::Left => "Sol işaretler",
-            LineSide::Right => "Sağ işaretler",
+            LineSide::Left => tr_en("Sol işaretler", "Left markers"),
+            LineSide::Right => tr_en("Sağ işaretler", "Right markers"),
         };
         let elem_name = doc
             .elements
             .get(req.elem_idx)
             .map(|e| e.name.as_str())
-            .unwrap_or("Eleman");
+            .unwrap_or_else(|| tr_en("Eleman", "Element"));
 
         // Parse spacing in stitches/rows
         let (dx_st, dy_st) = self.parse_deltas_in_stitches(doc, use_mm);
@@ -136,9 +137,10 @@ impl PointMultiplyDialogState {
         let mut commit = false;
 
         show_modal_backdrop(ctx, "point_multiply_backdrop", false);
-        let def_pos = centered_modal_pos(ctx, vec2(430.0, 420.0));
+        let def_pos = centered_modal_pos(ctx, vec2(450.0, 420.0));
+        let dlg_title = tr_en("İşaretleme noktalarını çoğalt", "Multiply marking points");
 
-        egui::Window::new("İşaretleme noktalarını çoğalt")
+        egui::Window::new(dlg_title)
             .id(egui::Id::new("point_multiply_modal"))
             .title_bar(false)
             .collapsible(false)
@@ -153,8 +155,8 @@ impl PointMultiplyDialogState {
                     .inner_margin(Margin::ZERO),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(420.0);
-                if paint_win32_modal_titlebar(ui, "İşaretleme noktalarını çoğalt", "pm_close_x") {
+                ui.set_min_width(440.0);
+                if paint_win32_modal_titlebar(ui, dlg_title, "pm_close_x") {
                     close = true;
                 }
                 Frame::NONE
@@ -168,13 +170,13 @@ impl PointMultiplyDialogState {
                             Stroke::new(1.0_f32, colors::BORDER_MID);
 
                         // Source info box
-                        win32_group_box(ui, "Kaynak işaret bilgisi", |ui| {
+                        win32_group_box(ui, tr_en("Kaynak işaret bilgisi", "Source marker info"), |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Eleman:").font(bold_font(11.0)));
+                                ui.label(egui::RichText::new(tr_en("Eleman:", "Element:")).font(bold_font(11.0)));
                                 ui.label(format!("{} ({})", elem_name, side_label));
                             });
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Kaynak No.:").font(bold_font(11.0)));
+                                ui.label(egui::RichText::new(tr_en("Kaynak No.:", "Source No.:")).font(bold_font(11.0)));
                                 let func_lbl = source_entry
                                     .as_ref()
                                     .map(|p| marker_function_label_tr(p.punkt_art_tag_id))
@@ -194,13 +196,13 @@ impl PointMultiplyDialogState {
                         ui.add_space(4.0);
 
                         // Parameters box (`DIALOG 4277`: Mesafe ↔, Mesafe ↕, Toplam sayı)
-                        win32_group_box(ui, "Çoğaltma parametreleri", |ui| {
+                        win32_group_box(ui, tr_en("Çoğaltma parametreleri", "Multiply parameters"), |ui| {
                             egui::Grid::new("point_multiply_params_grid")
                                 .num_columns(3)
                                 .spacing(vec2(8.0, 5.0))
                                 .show(ui, |ui| {
                                     // Toplam sayı / Adet (`15744`)
-                                    ui.label("Toplam sayı (Adet):");
+                                    ui.label(tr_en("Toplam sayı (Adet):", "Total count:"));
                                     let count_opts = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 50];
                                     let combo_resp = egui::ComboBox::from_id_salt("pm_count_combo")
                                         .width(84.0)
@@ -237,7 +239,7 @@ impl PointMultiplyDialogState {
                                         let (ir, _) =
                                             ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                                         paint_icon(ui.painter(), ir, IconKind::HorizontalArrow, true);
-                                        ui.label(format!("Mesafe ({unit_x}):"));
+                                        ui.label(format!("{} ({unit_x}):", tr_en("Mesafe", "Distance")));
                                     });
                                     win32_input_frame(true).show(ui, |ui| {
                                         ui.add(
@@ -248,8 +250,9 @@ impl PointMultiplyDialogState {
                                     });
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "~ {} iğne ({:.1} mm)",
+                                            "~ {} {} ({:.1} mm)",
                                             dx_st,
+                                            tr_en("iğne", "st"),
                                             stitches_to_mm(dx_st, &doc.header)
                                         ))
                                         .font(regular_font(10.5))
@@ -263,7 +266,7 @@ impl PointMultiplyDialogState {
                                         let (ir, _) =
                                             ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                                         paint_icon(ui.painter(), ir, IconKind::VerticalArrow, true);
-                                        ui.label(format!("Mesafe ({unit_y}):"));
+                                        ui.label(format!("{} ({unit_y}):", tr_en("Mesafe", "Distance")));
                                     });
                                     win32_input_frame(true).show(ui, |ui| {
                                         ui.add(
@@ -274,8 +277,9 @@ impl PointMultiplyDialogState {
                                     });
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "~ {} may ({:.1} mm)",
+                                            "~ {} {} ({:.1} mm)",
                                             dy_st,
+                                            tr_en("may", "rows"),
                                             rows_to_mm(dy_st, &doc.header)
                                         ))
                                         .font(regular_font(10.5))
@@ -284,14 +288,14 @@ impl PointMultiplyDialogState {
                                     ui.end_row();
 
                                     // Yön
-                                    ui.label("Yön / Dağılım:");
+                                    ui.label(tr_en("Yön / Dağılım:", "Direction:"));
                                     let dir_opts = [
                                         MultiplyDirection::Forward,
                                         MultiplyDirection::Backward,
                                         MultiplyDirection::Symmetric,
                                     ];
                                     let combo_resp = egui::ComboBox::from_id_salt("pm_dir_combo")
-                                        .width(136.0)
+                                        .width(160.0)
                                         .selected_text(self.direction.label_tr())
                                         .show_ui(ui, |ui| {
                                             for &d in &dir_opts {
@@ -311,18 +315,23 @@ impl PointMultiplyDialogState {
 
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                win32_checkbox(ui, &mut self.keep_source, "Kaynak noktayı koru");
+                                win32_checkbox(ui, &mut self.keep_source, tr_en("Kaynak noktayı koru", "Keep source point"));
                                 ui.add_space(12.0);
-                                win32_checkbox(ui, &mut self.group_generated, "Aynı gruba ata");
+                                win32_checkbox(ui, &mut self.group_generated, tr_en("Aynı gruba ata", "Assign to same group"));
                             });
                         });
 
                         ui.add_space(4.0);
 
                         // Live Preview List of generated [Punkt] coordinates
+                        let preview_title = if is_en() {
+                            format!("Preview ({} points will be created)", preview_coords.len())
+                        } else {
+                            format!("Önizleme ({} nokta oluşturulacak)", preview_coords.len())
+                        };
                         win32_group_box(
                             ui,
-                            &format!("Önizleme ({} nokta oluşturulacak)", preview_coords.len()),
+                            &preview_title,
                             |ui| {
                                 Frame::NONE
                                     .fill(colors::INPUT_BG)
@@ -341,10 +350,10 @@ impl PointMultiplyDialogState {
                                                     .show(ui, |ui| {
                                                         for hdr in [
                                                             "No.",
-                                                            "En (iğne)",
-                                                            "Boy (may)",
-                                                            "En (mm)",
-                                                            "Boy (mm)",
+                                                            tr_en("En (iğne)", "Width (st)"),
+                                                            tr_en("Boy (may)", "Height (rows)"),
+                                                            tr_en("En (mm)", "Width (mm)"),
+                                                            tr_en("Boy (mm)", "Height (mm)"),
                                                         ] {
                                                             ui.label(
                                                                 egui::RichText::new(hdr)
@@ -411,14 +420,14 @@ impl PointMultiplyDialogState {
 
                         // Footer buttons (`Tamam`, `İptal et`)
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let cancel_btn = egui::Button::new("İptal et")
+                            let cancel_btn = egui::Button::new(tr_en("İptal et", "Cancel"))
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                                 .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
                                 .corner_radius(CornerRadius::ZERO);
                             if ui.add_sized(vec2(78.0, 23.0), cancel_btn).clicked() {
                                 close = true;
                             }
-                            let ok_btn = egui::Button::new("Tamam")
+                            let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                                 .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
                                 .corner_radius(CornerRadius::ZERO);
@@ -525,7 +534,7 @@ impl PointMultiplyDialogState {
         if coords.is_empty() {
             return;
         }
-        undo.push("İşaretleme noktalarını çoğalt", doc);
+        undo.push(tr_en("İşaretleme noktalarını çoğalt", "Multiply marking points"), doc);
 
         let Some(el) = doc.elements.get_mut(req.elem_idx) else {
             return;
@@ -641,7 +650,11 @@ impl PointMultiplyDialogState {
 
         doc.dirty = true;
         state.set_status(
-            format!("{} işaretleme noktası oluşturuldu.", coords.len()),
+            if is_en() {
+                format!("{} marking points created.", coords.len())
+            } else {
+                format!("{} işaretleme noktası oluşturuldu.", coords.len())
+            },
             false,
         );
     }

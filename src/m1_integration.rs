@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{is_en, tr_en};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M1EditorStatus {
     OriginalStoll,
@@ -19,9 +21,16 @@ pub struct M1Installation {
 impl M1Installation {
     pub fn status_label_tr(&self) -> &'static str {
         match self.status {
-            M1EditorStatus::OriginalStoll => "Orijinal Stoll Editörü",
-            M1EditorStatus::OurEditorCurrent => "Stoll Kalıp Editörü (Aktif)",
-            M1EditorStatus::OurEditorDifferentVersion => "Stoll Kalıp Editörü (Eski/Farklı kopya)",
+            M1EditorStatus::OriginalStoll => {
+                tr_en("Orijinal Stoll Editörü", "Original Stoll Editor")
+            }
+            M1EditorStatus::OurEditorCurrent => {
+                tr_en("Stoll Kalıp Editörü (Aktif)", "Stoll Shape Editor (Active)")
+            }
+            M1EditorStatus::OurEditorDifferentVersion => tr_en(
+                "Stoll Kalıp Editörü (Eski/Farklı kopya)",
+                "Stoll Shape Editor (Old/Different copy)",
+            ),
         }
     }
 }
@@ -165,14 +174,27 @@ pub fn execute_m1_install_direct(bin_dir: &Path, source_exe: &Path) -> Result<()
     let tmp_old = bin_dir.join("vecformeditor_old_tmp.exe");
     let _ = std::fs::remove_file(&tmp_old);
     if !source_exe.is_file() {
-        return Err(format!("Kaynak dosya bulunamadı: {}", source_exe.display()));
+        return Err(if is_en() {
+            format!("Source file not found: {}", source_exe.display())
+        } else {
+            format!("Kaynak dosya bulunamadı: {}", source_exe.display())
+        });
     }
     if target_exe == source_exe {
-        return Err("Zaten M1plus içindeki kopya üzerinden çalışıyorsunuz.".to_string());
+        return Err(tr_en(
+            "Zaten M1plus içindeki kopya üzerinden çalışıyorsunuz.",
+            "You are already running from the copy inside M1plus.",
+        )
+        .to_string());
     }
     if !backup_exe.is_file() && target_exe.is_file() && !binary_contains_our_marker(&target_exe) {
-        std::fs::copy(&target_exe, &backup_exe)
-            .map_err(|e| format!("Orijinal yedeklenemedi ({}): {e}", backup_exe.display()))?;
+        std::fs::copy(&target_exe, &backup_exe).map_err(|e| {
+            if is_en() {
+                format!("Failed to back up original ({}): {e}", backup_exe.display())
+            } else {
+                format!("Orijinal yedeklenemedi ({}): {e}", backup_exe.display())
+            }
+        })?;
     }
     if std::fs::copy(source_exe, &target_exe).is_err() {
         let renamed = std::fs::rename(&target_exe, &tmp_old).is_ok();
@@ -180,7 +202,11 @@ pub fn execute_m1_install_direct(bin_dir: &Path, source_exe: &Path) -> Result<()
             if renamed {
                 let _ = std::fs::rename(&tmp_old, &target_exe);
             }
-            return Err(format!("Kopyalama başarısız ({}): {e}", target_exe.display()));
+            return Err(if is_en() {
+                format!("Copy failed ({}): {e}", target_exe.display())
+            } else {
+                format!("Kopyalama başarısız ({}): {e}", target_exe.display())
+            });
         }
     }
     Ok(())
@@ -192,16 +218,29 @@ pub fn execute_m1_restore_direct(bin_dir: &Path) -> Result<(), String> {
     let tmp_old = bin_dir.join("vecformeditor_old_tmp.exe");
     let _ = std::fs::remove_file(&tmp_old);
     if !backup_exe.is_file() {
-        return Err("Orijinal yedek (vecformeditor_orj.exe) bulunamadı.".to_string());
+        return Err(tr_en(
+            "Orijinal yedek (vecformeditor_orj.exe) bulunamadı.",
+            "Original backup (vecformeditor_orj.exe) not found.",
+        )
+        .to_string());
     }
     // On Windows, a running `.exe` cannot be overwritten directly, but it CAN be renamed
     // on NTFS so the original `vecformeditor_orj.exe` can be restored immediately.
     if std::fs::copy(&backup_exe, &target_exe).is_err() {
-        std::fs::rename(&target_exe, &tmp_old)
-            .map_err(|e| format!("Çalışan dosya yeniden adlandırılamadı: {e}"))?;
+        std::fs::rename(&target_exe, &tmp_old).map_err(|e| {
+            if is_en() {
+                format!("Could not rename running file: {e}")
+            } else {
+                format!("Çalışan dosya yeniden adlandırılamadı: {e}")
+            }
+        })?;
         if let Err(e) = std::fs::copy(&backup_exe, &target_exe) {
             let _ = std::fs::rename(&tmp_old, &target_exe);
-            return Err(format!("Orijinal editör geri yüklenemedi: {e}"));
+            return Err(if is_en() {
+                format!("Failed to restore original editor: {e}")
+            } else {
+                format!("Orijinal editör geri yüklenemedi: {e}")
+            });
         }
     }
     let _ = std::fs::remove_file(&backup_exe);
@@ -217,14 +256,22 @@ pub fn execute_m1_update_only_if_ours(bin_dir: &Path, source_exe: &Path) -> Resu
     let tmp_old = bin_dir.join("vecformeditor_old_tmp.exe");
     let _ = std::fs::remove_file(&tmp_old);
     if !source_exe.is_file() {
-        return Err(format!("Kaynak dosya bulunamadı: {}", source_exe.display()));
+        return Err(if is_en() {
+            format!("Source file not found: {}", source_exe.display())
+        } else {
+            format!("Kaynak dosya bulunamadı: {}", source_exe.display())
+        });
     }
     if target_exe == source_exe {
         return Ok(());
     }
     let is_ours = backup_exe.is_file() || binary_contains_our_marker(&target_exe);
     if !is_ours {
-        return Err("Orijinal Stoll editörüne güncelleme sırasında dokunulmaz.".to_string());
+        return Err(tr_en(
+            "Orijinal Stoll editörüne güncelleme sırasında dokunulmaz.",
+            "Original Stoll editor is never modified during updates.",
+        )
+        .to_string());
     }
     if std::fs::copy(source_exe, &target_exe).is_err() {
         let renamed = std::fs::rename(&target_exe, &tmp_old).is_ok();
@@ -232,7 +279,11 @@ pub fn execute_m1_update_only_if_ours(bin_dir: &Path, source_exe: &Path) -> Resu
             if renamed {
                 let _ = std::fs::rename(&tmp_old, &target_exe);
             }
-            return Err(format!("Kopyalama başarısız ({}): {e}", target_exe.display()));
+            return Err(if is_en() {
+                format!("Copy failed ({}): {e}", target_exe.display())
+            } else {
+                format!("Kopyalama başarısız ({}): {e}", target_exe.display())
+            });
         }
     }
     Ok(())
@@ -272,8 +323,13 @@ pub fn execute_self_update_replace(
     reopen_file: Option<&Path>,
 ) -> Result<(), String> {
     wait_for_pid_exit(old_pid, 10_000);
-    let self_exe =
-        std::env::current_exe().map_err(|e| format!("Geçici güncelleme yolu alınamadı: {e}"))?;
+    let self_exe = std::env::current_exe().map_err(|e| {
+        if is_en() {
+            format!("Could not get temporary updater path: {e}")
+        } else {
+            format!("Geçici güncelleme yolu alınamadı: {e}")
+        }
+    })?;
 
     // Safety guard: NEVER overwrite an original Stoll binary!
     let parent_backup = target_exe
@@ -281,7 +337,11 @@ pub fn execute_self_update_replace(
         .map(|p| p.join("vecformeditor_orj.exe"))
         .is_some_and(|b| b.is_file());
     if target_exe.is_file() && !parent_backup && !binary_contains_our_marker(target_exe) {
-        return Err("Hedef dosya Stoll Kalıp Editörü değil; güvenlik nedeniyle iptal edildi.".to_string());
+        return Err(tr_en(
+            "Hedef dosya Stoll Kalıp Editörü değil; güvenlik nedeniyle iptal edildi.",
+            "Target file is not Stoll Shape Editor; aborted for safety.",
+        )
+        .to_string());
     }
 
     let tmp_old = target_exe.with_extension("exe.old");
@@ -302,10 +362,17 @@ pub fn execute_self_update_replace(
         std::thread::sleep(std::time::Duration::from_millis(160));
     }
     if !replaced {
-        return Err(format!(
-            "Hedef dosya güncellenemedi (kilitli olabilir): {}",
-            target_exe.display()
-        ));
+        return Err(if is_en() {
+            format!(
+                "Could not update target file (may be locked): {}",
+                target_exe.display()
+            )
+        } else {
+            format!(
+                "Hedef dosya güncellenemedi (kilitli olabilir): {}",
+                target_exe.display()
+            )
+        });
     }
 
     let mut cmd = std::process::Command::new(target_exe);
@@ -434,7 +501,13 @@ fn run_self_elevated(args_str: &str) -> Result<(), String> {
     const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
     const SW_HIDE: i32 = 0;
 
-    let exe = std::env::current_exe().map_err(|e| format!("Uygulama yolu alınamadı: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| {
+        if is_en() {
+            format!("Could not resolve application path: {e}")
+        } else {
+            format!("Uygulama yolu alınamadı: {e}")
+        }
+    })?;
     let to_w = |s: &str| -> Vec<u16> { s.encode_utf16().chain(core::iter::once(0)).collect() };
     let verb_w = to_w("runas");
     let file_w = to_w(&exe.to_string_lossy());
@@ -460,7 +533,11 @@ fn run_self_elevated(args_str: &str) -> Result<(), String> {
 
     let ok = unsafe { ShellExecuteExW(&mut sei) };
     if ok == 0 || sei.h_process.is_null() {
-        return Err("Yönetici izni (UAC) onaylanmadı veya başlatılamadı.".to_string());
+        return Err(tr_en(
+            "Yönetici izni (UAC) onaylanmadı veya başlatılamadı.",
+            "Administrator permission (UAC) was declined or could not be started.",
+        )
+        .to_string());
     }
 
     unsafe {
@@ -471,27 +548,45 @@ fn run_self_elevated(args_str: &str) -> Result<(), String> {
         if exit_code == 0 {
             Ok(())
         } else {
-            Err("Yönetici işlemi başarısız oldu (M1plus açık olabilir).".to_string())
+            Err(tr_en(
+                "Yönetici işlemi başarısız oldu (M1plus açık olabilir).",
+                "Administrator operation failed (M1plus may be running).",
+            )
+            .to_string())
         }
     }
 }
 
 #[cfg(not(windows))]
 fn run_self_elevated(_args_str: &str) -> Result<(), String> {
-    Err("Yönetici yükseltmesi yalnızca Windows'ta desteklenir.".to_string())
+    Err(tr_en(
+        "Yönetici yükseltmesi yalnızca Windows'ta desteklenir.",
+        "Administrator elevation is only supported on Windows.",
+    )
+    .to_string())
 }
 
 pub fn install_our_editor_to_m1(bin_dir: &Path) -> Result<String, String> {
     if is_running_inside_m1_bin() {
-        return Err(
-            "Şu an M1plus içindeki vecformeditor.exe kopyasından çalışıyorsunuz; güncellemek için masaüstü/indirilen Stoll_Kalip_Editoru.exe dosyasını açın."
-                .to_string(),
-        );
+        return Err(tr_en(
+            "Şu an M1plus içindeki vecformeditor.exe kopyasından çalışıyorsunuz; güncellemek için masaüstü/indirilen Stoll_Kalip_Editoru.exe dosyasını açın.",
+            "You are currently running from vecformeditor.exe inside M1plus; open the desktop/downloaded Stoll_Kalip_Editoru.exe to update.",
+        )
+        .to_string());
     }
-    let source_exe =
-        std::env::current_exe().map_err(|e| format!("Uygulama yolu alınamadı: {e}"))?;
+    let source_exe = std::env::current_exe().map_err(|e| {
+        if is_en() {
+            format!("Could not resolve application path: {e}")
+        } else {
+            format!("Uygulama yolu alınamadı: {e}")
+        }
+    })?;
+    let ok_msg = tr_en(
+        "Stoll Kalıp Editörü, M1plus varsayılan editörü olarak ayarlandı.",
+        "Stoll Shape Editor has been set as the default M1plus editor.",
+    );
     match execute_m1_install_direct(bin_dir, &source_exe) {
-        Ok(()) => Ok("Stoll Kalıp Editörü, M1plus varsayılan editörü olarak ayarlandı.".to_string()),
+        Ok(()) => Ok(ok_msg.to_string()),
         Err(_) => {
             let bin_str = bin_dir.to_string_lossy();
             let src_str = source_exe.to_string_lossy();
@@ -501,19 +596,23 @@ pub fn install_our_editor_to_m1(bin_dir: &Path) -> Result<String, String> {
                 src_str.trim_end_matches('\\')
             );
             run_self_elevated(&args)?;
-            Ok("Stoll Kalıp Editörü, M1plus varsayılan editörü olarak ayarlandı.".to_string())
+            Ok(ok_msg.to_string())
         }
     }
 }
 
 pub fn restore_original_m1_editor(bin_dir: &Path) -> Result<String, String> {
+    let ok_msg = tr_en(
+        "Orijinal Stoll M1plus editörü (vecformeditor.exe) geri yüklendi.",
+        "Original Stoll M1plus editor (vecformeditor.exe) has been restored.",
+    );
     match execute_m1_restore_direct(bin_dir) {
-        Ok(()) => Ok("Orijinal Stoll M1plus editörü (vecformeditor.exe) geri yüklendi.".to_string()),
+        Ok(()) => Ok(ok_msg.to_string()),
         Err(_) => {
             let bin_str = bin_dir.to_string_lossy();
             let args = format!("--m1-restore \"{}\"", bin_str.trim_end_matches('\\'));
             run_self_elevated(&args)?;
-            Ok("Orijinal Stoll M1plus editörü (vecformeditor.exe) geri yüklendi.".to_string())
+            Ok(ok_msg.to_string())
         }
     }
 }
@@ -573,14 +672,22 @@ pub fn launch_elevated_detached(exe_path: &Path, args_str: &str) -> Result<(), S
     };
 
     if unsafe { ShellExecuteExW(&mut sei) } == 0 {
-        return Err("Yönetici izni (UAC) onaylanmadı veya başlatılamadı.".to_string());
+        return Err(tr_en(
+            "Yönetici izni (UAC) onaylanmadı veya başlatılamadı.",
+            "Administrator permission (UAC) was declined or could not be started.",
+        )
+        .to_string());
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
 pub fn launch_elevated_detached(_exe_path: &Path, _args_str: &str) -> Result<(), String> {
-    Err("Yönetici yükseltmesi yalnızca Windows'ta desteklenir.".to_string())
+    Err(tr_en(
+        "Yönetici yükseltmesi yalnızca Windows'ta desteklenir.",
+        "Administrator elevation is only supported on Windows.",
+    )
+    .to_string())
 }
 
 /// Update any M1plus `bin\vecformeditor.exe` copies that ALREADY have our editor installed.

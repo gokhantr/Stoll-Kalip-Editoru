@@ -3,6 +3,7 @@ use egui::{
     Rect, Sense, Stroke, StrokeKind, Ui,
 };
 
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::math::{
     auto_detect_line_function_in_context, auto_sync_closing_line_for_side,
     element_distance_from_top, evaluate_row_errors, mm_to_rows, mm_to_stitches,
@@ -84,7 +85,7 @@ fn resolve_axis_locked_delta(
 ) -> (egui::Vec2, &'static str) {
     if free_2d {
         *locked_axis = None;
-        return (delta_px, " [Serbest]");
+        return (delta_px, tr_en(" [Serbest]", " [Free]"));
     }
     let ax = delta_px.x.abs();
     let ay = delta_px.y.abs();
@@ -105,8 +106,8 @@ fn resolve_axis_locked_delta(
         }
     });
     match active {
-        DragAxis::Horizontal => (egui::vec2(delta_px.x, 0.0), " [Yatay Kilit]"),
-        DragAxis::Vertical => (egui::vec2(0.0, delta_px.y), " [Dikey Kilit]"),
+        DragAxis::Horizontal => (egui::vec2(delta_px.x, 0.0), tr_en(" [Yatay Kilit]", " [Horiz Lock]")),
+        DragAxis::Vertical => (egui::vec2(0.0, delta_px.y), tr_en(" [Dikey Kilit]", " [Vert Lock]")),
     }
 }
 
@@ -586,7 +587,7 @@ impl CadCanvasState {
                                     || (el.offset_y_mm - new_y_mm).abs() > 1e-6));
                         if changed {
                             if !mv.undo_pushed {
-                                undo.push("Eleman taşı", doc);
+                                undo.push(tr_en("Eleman taşı", "Move element"), doc);
                                 mv.undo_pushed = true;
                             }
                             if let Some(el_mut) = doc.elements.get_mut(mv.elem_idx) {
@@ -840,7 +841,7 @@ impl CadCanvasState {
                                     || (y_moved && (el.offset_y_mm - new_y_mm).abs() > 1e-6)));
                         if changed {
                             if !mv.undo_pushed {
-                                undo.push("Eleman taşı", doc);
+                                undo.push(tr_en("Eleman taşı", "Move element"), doc);
                                 mv.undo_pushed = true;
                             }
                             if let Some(el_mut) = doc.elements.get_mut(mv.elem_idx) {
@@ -857,20 +858,33 @@ impl CadCanvasState {
 
                     if let Some(el) = doc.elements.get(mv.elem_idx) {
                         let (dist_top_rows, _) = element_distance_from_top(doc, mv.elem_idx);
+                        let rows_u = tr_en("may", "rows");
                         let y_lbl = match el.y_ref_line {
-                            YReferenceLine::EndLine => format!("Bitiş çizgisi: {:.0} may", dist_top_rows),
-                            YReferenceLine::BaseLine => format!("Zemin çizgi: {:.0} may", el.offset_y_rows),
+                            YReferenceLine::EndLine => {
+                                format!("{}: {:.0} {rows_u}", tr_en("Bitiş çizgisi", "End line"), dist_top_rows)
+                            }
+                            YReferenceLine::BaseLine => {
+                                format!("{}: {:.0} {rows_u}", tr_en("Zemin çizgi", "Base line"), el.offset_y_rows)
+                            }
                         };
-                        active_drag_pill = Some((
-                            cur_pos,
+                        let pill_txt = if is_en() {
+                            format!(
+                                "Move Element {}{} | Center axis: {:.0} sts | {}",
+                                mv.elem_idx + 1,
+                                lock_hint,
+                                el.offset_x_stitches,
+                                y_lbl
+                            )
+                        } else {
                             format!(
                                 "Eleman {} Taşı{} | Orta eksen: {:.0} iğne | {}",
                                 mv.elem_idx + 1,
                                 lock_hint,
                                 el.offset_x_stitches,
                                 y_lbl
-                            ),
-                        ));
+                            )
+                        };
+                        active_drag_pill = Some((cur_pos, pill_txt));
                     }
                 }
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -948,7 +962,7 @@ impl CadCanvasState {
                         && !(is_orig_closing && new_rows == 0);
                     if effective_change {
                         if !ds.undo_pushed {
-                            undo.push("Nokta sürükle", doc);
+                            undo.push(tr_en("Nokta sürükle", "Drag vertex"), doc);
                             ds.undo_pushed = true;
                         }
                         let is_mm_doc =
@@ -1024,15 +1038,37 @@ impl CadCanvasState {
                         let w_cm = stitches_to_mm(line.stitches, &header_copy) / 10.0;
                         let h_cm = rows_to_mm(line.rows, &header_copy) / 10.0;
                         pill_label = Some(if show_cm_drag {
+                            if is_en() {
+                                format!(
+                                    "Row {}{}{} | Height: {} rows ({:.1} cm) | Width: {:+} sts ({:+.1} cm)",
+                                    ds.line_idx + 1,
+                                    func_part,
+                                    lock_hint,
+                                    line.rows,
+                                    h_cm,
+                                    line.stitches,
+                                    w_cm
+                                )
+                            } else {
+                                format!(
+                                    "Satır {}{}{} | Boy: {} may ({:.1} cm) | En: {:+} iğne ({:+.1} cm)",
+                                    ds.line_idx + 1,
+                                    func_part,
+                                    lock_hint,
+                                    line.rows,
+                                    h_cm,
+                                    line.stitches,
+                                    w_cm
+                                )
+                            }
+                        } else if is_en() {
                             format!(
-                                "Satır {}{}{} | Boy: {} may ({:.1} cm) | En: {:+} iğne ({:+.1} cm)",
+                                "Row {}{}{} | Height: {} rows | Width: {:+} sts",
                                 ds.line_idx + 1,
                                 func_part,
                                 lock_hint,
                                 line.rows,
-                                h_cm,
-                                line.stitches,
-                                w_cm
+                                line.stitches
                             )
                         } else {
                             format!(
@@ -1479,14 +1515,27 @@ impl CadCanvasState {
             let dist_cm = (dmx * dmx + dmy * dmy).sqrt() / 10.0;
             let show_cm = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
             let lbl = if show_cm {
-                format!(
-                    "Ölçüm: dX={} iğne ({:.1} cm) | dY={} may ({:.1} cm) | L={:.1} cm",
-                    dst,
-                    dmx / 10.0,
-                    drw,
-                    dmy / 10.0,
-                    dist_cm
-                )
+                if is_en() {
+                    format!(
+                        "Measure: dX={} sts ({:.1} cm) | dY={} rows ({:.1} cm) | L={:.1} cm",
+                        dst,
+                        dmx / 10.0,
+                        drw,
+                        dmy / 10.0,
+                        dist_cm
+                    )
+                } else {
+                    format!(
+                        "Ölçüm: dX={} iğne ({:.1} cm) | dY={} may ({:.1} cm) | L={:.1} cm",
+                        dst,
+                        dmx / 10.0,
+                        drw,
+                        dmy / 10.0,
+                        dist_cm
+                    )
+                }
+            } else if is_en() {
+                format!("Measure: dX={} sts | dY={} rows", dst, drw)
             } else {
                 format!("Ölçüm: dX={} iğne | dY={} may", dst, drw)
             };
@@ -1556,23 +1605,32 @@ impl CadCanvasState {
                 .map(|el| {
                     let (dist_top, _) = element_distance_from_top(doc, mv.elem_idx);
                     let y_val = match el.y_ref_line {
-                        YReferenceLine::EndLine => format!("Bitiş:{:.0}", dist_top),
-                        YReferenceLine::BaseLine => format!("Zemin:{:.0}", el.offset_y_rows),
+                        YReferenceLine::EndLine => format!("{}:{:.0}", tr_en("Bitiş", "End"), dist_top),
+                        YReferenceLine::BaseLine => format!("{}:{:.0}", tr_en("Zemin", "Base"), el.offset_y_rows),
                     };
                     format!("  [X:{:.0} | {}]", el.offset_x_stitches, y_val)
                 })
                 .unwrap_or_default();
-            child.label(
-                egui::RichText::new(format!(
+            let banner_txt = if is_en() {
+                format!(
+                    "Move: Element {} — Drag / Arrow keys (Shift: ±10){}",
+                    mv.elem_idx + 1,
+                    pos_hint
+                )
+            } else {
+                format!(
                     "Taşıma: Eleman {} — Sürükle / Ok tuşları (Shift: ±10){}",
                     mv.elem_idx + 1,
                     pos_hint
-                ))
-                .font(bold_font(10.5))
-                .color(colors::TEXT_BLACK),
+                )
+            };
+            child.label(
+                egui::RichText::new(banner_txt)
+                    .font(bold_font(10.5))
+                    .color(colors::TEXT_BLACK),
             );
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Bitir").clicked() {
+                if ui.small_button(tr_en("Bitir", "Done")).clicked() {
                     finish_move = true;
                 }
             });
@@ -1588,7 +1646,13 @@ impl CadCanvasState {
                 if ei >= 1 && ei < doc.elements.len() {
                     let el_name = doc.elements[ei].name.clone();
                     let lbl = if el_name.is_empty() {
-                        format!("Eleman {} — Taşı (Yatay / Dikey)", ei + 1)
+                        if is_en() {
+                            format!("Element {} — Move (Horiz / Vert)", ei + 1)
+                        } else {
+                            format!("Eleman {} — Taşı (Yatay / Dikey)", ei + 1)
+                        }
+                    } else if is_en() {
+                        format!("Element {} ({}) — Move (Horiz / Vert)", ei + 1, el_name)
                     } else {
                         format!("Eleman {} ({}) — Taşı (Yatay / Dikey)", ei + 1, el_name)
                     };
@@ -1613,27 +1677,48 @@ impl CadCanvasState {
                     ui.separator();
                 }
             }
-            if self.moving_elem.is_some() && ui.button("Taşımayı bitir (Esc)").clicked() {
+            if self.moving_elem.is_some()
+                && ui
+                    .button(tr_en("Taşımayı bitir (Esc)", "Finish moving (Esc)"))
+                    .clicked()
+            {
                 self.moving_elem = None;
                 ui.close_menu();
             }
-            if ui.button("Sığdır (Görünümü Sıfırla)").clicked() {
+            if ui
+                .button(tr_en("Sığdır (Görünümü Sıfırla)", "Fit (Reset View)"))
+                .clicked()
+            {
                 self.reset_view();
                 ui.close_menu();
             }
             if (self.measure_world.is_some() || self.crosshair_world.is_some())
-                && ui.button("Ölçümü / Artı cetvelini temizle").clicked()
+                && ui
+                    .button(tr_en(
+                        "Ölçümü / Artı cetvelini temizle",
+                        "Clear measurement / crosshair ruler",
+                    ))
+                    .clicked()
             {
                 self.measure_world = None;
                 self.crosshair_world = None;
                 ui.close_menu();
             }
             ui.separator();
-            ui.checkbox(&mut self.show_grid, "Izgara");
-            ui.checkbox(&mut state.show_dimensions, "Ölçüler (İğne + cm)");
-            ui.checkbox(&mut self.show_line_numbers, "Çizgi numaraları");
-            ui.checkbox(&mut self.show_markers, "İşaretler");
-            ui.checkbox(&mut self.show_mirror_axis, "Orta eksen (X=0)");
+            ui.checkbox(&mut self.show_grid, tr_en("Izgara", "Grid"));
+            ui.checkbox(
+                &mut state.show_dimensions,
+                tr_en("Ölçüler (İğne + cm)", "Dimensions (Stitches + cm)"),
+            );
+            ui.checkbox(
+                &mut self.show_line_numbers,
+                tr_en("Çizgi numaraları", "Line numbers"),
+            );
+            ui.checkbox(&mut self.show_markers, tr_en("İşaretler", "Markers"));
+            ui.checkbox(
+                &mut self.show_mirror_axis,
+                tr_en("Orta eksen (X=0)", "Center axis (X=0)"),
+            );
         });
 
         doc_mutated
@@ -1667,7 +1752,7 @@ impl CadCanvasState {
             .show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                if hud_chip_button(ui, "Sığdır", false).clicked() {
+                if hud_chip_button(ui, tr_en("Sığdır", "Fit"), false).clicked() {
                     self.reset_view();
                 }
 
@@ -1679,10 +1764,10 @@ impl CadCanvasState {
 
                 ui.separator();
 
-                if hud_chip_button(ui, "Izgara", self.show_grid).clicked() {
+                if hud_chip_button(ui, tr_en("Izgara", "Grid"), self.show_grid).clicked() {
                     self.show_grid = !self.show_grid;
                 }
-                if hud_chip_button(ui, "Ölçüler", state.show_dimensions).clicked() {
+                if hud_chip_button(ui, tr_en("Ölçüler", "Dims"), state.show_dimensions).clicked() {
                     state.show_dimensions = !state.show_dimensions;
                 }
             });
@@ -1760,7 +1845,13 @@ fn paint_cad_dimensions(
         painter.line_segment([pos2(bl.x, y_dim - 5.0), pos2(bl.x, y_dim + 5.0)], dim_stroke);
         painter.line_segment([pos2(br.x, y_dim - 5.0), pos2(br.x, y_dim + 5.0)], dim_stroke);
         let w_lbl = if show_cm {
-            format!("Başlangıç Eni: {} iğne | {:.1} cm", bot_w_st, bot_w_mm / 10.0)
+            if is_en() {
+                format!("Start Width: {} sts | {:.1} cm", bot_w_st, bot_w_mm / 10.0)
+            } else {
+                format!("Başlangıç Eni: {} iğne | {:.1} cm", bot_w_st, bot_w_mm / 10.0)
+            }
+        } else if is_en() {
+            format!("Start Width: {} sts", bot_w_st)
         } else {
             format!("Başlangıç Eni: {} iğne", bot_w_st)
         };
@@ -1790,7 +1881,13 @@ fn paint_cad_dimensions(
             painter.line_segment([pos2(tl.x, y_top_dim - 4.0), pos2(tl.x, y_top_dim + 4.0)], dim_stroke);
             painter.line_segment([pos2(tr.x, y_top_dim - 4.0), pos2(tr.x, y_top_dim + 4.0)], dim_stroke);
             let lbl = if show_cm {
-                format!("Bitiş Eni: {} iğne | {:.1} cm", top_w_st, top_w_mm / 10.0)
+                if is_en() {
+                    format!("End Width: {} sts | {:.1} cm", top_w_st, top_w_mm / 10.0)
+                } else {
+                    format!("Bitiş Eni: {} iğne | {:.1} cm", top_w_st, top_w_mm / 10.0)
+                }
+            } else if is_en() {
+                format!("End Width: {} sts", top_w_st)
             } else {
                 format!("Bitiş Eni: {} iğne", top_w_st)
             };
@@ -1821,7 +1918,13 @@ fn paint_cad_dimensions(
         painter.line_segment([pos2(x_dim - 5.0, rt.y), pos2(x_dim + 5.0, rt.y)], dim_stroke);
         painter.line_segment([pos2(x_dim - 5.0, rb.y), pos2(x_dim + 5.0, rb.y)], dim_stroke);
         let h_lbl = if show_cm {
-            format!("Toplam Boy: {} may\n{:.1} cm", total_h_rows, total_h_cm)
+            if is_en() {
+                format!("Total Height: {} rows\n{:.1} cm", total_h_rows, total_h_cm)
+            } else {
+                format!("Toplam Boy: {} may\n{:.1} cm", total_h_rows, total_h_cm)
+            }
+        } else if is_en() {
+            format!("Total Height: {} rows", total_h_rows)
         } else {
             format!("Toplam Boy: {} may", total_h_rows)
         };
@@ -2006,7 +2109,13 @@ fn paint_inside_crosshair_ruler(
     let show_cm_xhair = doc.header.density_x > 0.0 && doc.header.density_y > 0.0;
     let width_st = mm_to_stitches(width_mm, &doc.header);
     let w_lbl = if show_cm_xhair {
-        format!("En: {} iğne ({:.1} cm)", width_st, width_mm / 10.0)
+        if is_en() {
+            format!("Width: {} sts ({:.1} cm)", width_st, width_mm / 10.0)
+        } else {
+            format!("En: {} iğne ({:.1} cm)", width_st, width_mm / 10.0)
+        }
+    } else if is_en() {
+        format!("Width: {} sts", width_st)
     } else {
         format!("En: {} iğne", width_st)
     };
@@ -2015,7 +2124,13 @@ fn paint_inside_crosshair_ruler(
     let height_mm = (y_top - y_bot).abs();
     let height_rows = mm_to_rows(height_mm, &doc.header);
     let h_lbl = if show_cm_xhair {
-        format!("Boy: {} may ({:.1} cm)", height_rows, height_mm / 10.0)
+        if is_en() {
+            format!("Height: {} rows ({:.1} cm)", height_rows, height_mm / 10.0)
+        } else {
+            format!("Boy: {} may ({:.1} cm)", height_rows, height_mm / 10.0)
+        }
+    } else if is_en() {
+        format!("Height: {} rows", height_rows)
     } else {
         format!("Boy: {} may", height_rows)
     };

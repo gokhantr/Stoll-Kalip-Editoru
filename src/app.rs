@@ -9,6 +9,7 @@ use stoll_kalip_editoru::catalog::{
     import_settings_bundle_to_dir, monitor_work_area_for_rect, relocate_rect_into_work_area,
     StollCatalog, UserSettings, WindowPlacementPx,
 };
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::io::{import_dxf_file, load_file, prepare_and_save_doc};
 use stoll_kalip_editoru::math::{
     add_element, append_line, apply_directives_to_lines, apply_standard_preset_to_line,
@@ -163,7 +164,7 @@ fn doc_display_title(doc: &FormDocument) -> String {
     if !doc.header.name.trim().is_empty() {
         doc.header.name.clone()
     } else {
-        "Yeni".to_string()
+        tr_en("Yeni", "New").to_string()
     }
 }
 
@@ -263,6 +264,7 @@ impl KalipEditorApp {
     ) -> Self {
         configure_fonts(&cc.egui_ctx);
         let settings = UserSettings::load();
+        stoll_kalip_editoru::i18n::set_language_preference(settings.language);
         crate::ui::theme::set_classic_theme(
             settings.ui_theme == stoll_kalip_editoru::catalog::UiTheme::StollClassic,
         );
@@ -319,7 +321,11 @@ impl KalipEditorApp {
             if loaded_count >= 1 {
                 compare.active = true;
                 state.set_status(
-                    format!("Karşılaştırma modu: {loaded_count} kalıp yüklendi."),
+                    if is_en() {
+                        format!("Compare mode: {loaded_count} shapes loaded.")
+                    } else {
+                        format!("Karşılaştırma modu: {loaded_count} kalıp yüklendi.")
+                    },
                     false,
                 );
             }
@@ -333,11 +339,17 @@ impl KalipEditorApp {
                     if cut_type != catalog.active_cut_type {
                         catalog.reload_for_cut_type(cut_type);
                     }
-                    state.set_status(format!("Yüklendi: {}", path.display()), false);
+                    state.set_status(
+                        format!("{}: {}", tr_en("Yüklendi", "Loaded"), path.display()),
+                        false,
+                    );
                     loaded
                 }
                 Err(e) => {
-                    state.set_status(format!("Dosya açılamadı: {e}"), true);
+                    state.set_status(
+                        format!("{}: {e}", tr_en("Dosya açılamadı", "Could not open file")),
+                        true,
+                    );
                     make_blank_doc(&settings)
                 }
             }
@@ -482,10 +494,13 @@ impl KalipEditorApp {
                 .and_then(|n| n.to_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| p.display().to_string()),
-            None => "Yeni Kalıp".to_string(),
+            None => tr_en("Yeni Kalıp", "New Shape").to_string(),
         };
         let dirty_mark = if self.doc.dirty { "*" } else { "" };
-        format!("{file_part}{dirty_mark} — Stoll Kalıp Editörü {CURRENT_VERSION}")
+        format!(
+            "{file_part}{dirty_mark} — {} {CURRENT_VERSION}",
+            tr_en("Stoll Kalıp Editörü", "Stoll Shape Editor")
+        )
     }
 
     fn sync_window_title(&mut self, ctx: &egui::Context) {
@@ -677,7 +692,8 @@ impl KalipEditorApp {
         self.clamp_selection_after_doc_change();
         self.state.set_status(
             format!(
-                "Aktif kalıp ({}/{}): {}",
+                "{} ({}/{}): {}",
+                tr_en("Aktif kalıp", "Active shape"),
                 target_idx + 1,
                 self.open_docs.len(),
                 doc_display_title(&self.doc)
@@ -829,8 +845,10 @@ impl KalipEditorApp {
             })
             .collect();
         if dirty_indices.is_empty() {
-            self.state
-                .set_status("Kaydedilecek değişiklik yok.", false);
+            self.state.set_status(
+                tr_en("Kaydedilecek değişiklik yok.", "No changes to save."),
+                false,
+            );
             return true;
         }
         let mut saved = 0usize;
@@ -857,7 +875,11 @@ impl KalipEditorApp {
                         }
                         Err(e) => {
                             self.state.set_status(
-                                format!("Kaydetme hatası ({}): {e}", path.display()),
+                                format!(
+                                    "{} ({}): {e}",
+                                    tr_en("Kaydetme hatası", "Save error"),
+                                    path.display()
+                                ),
                                 true,
                             );
                             return false;
@@ -872,8 +894,14 @@ impl KalipEditorApp {
                 }
             }
         }
-        self.state
-            .set_status(format!("{saved} kalıp kaydedildi."), false);
+        self.state.set_status(
+            if is_en() {
+                format!("{saved} shapes saved.")
+            } else {
+                format!("{saved} kalıp kaydedildi.")
+            },
+            false,
+        );
         true
     }
 
@@ -888,7 +916,8 @@ impl KalipEditorApp {
             self.cached_geom = None;
             self.cad_canvas.clear_drag();
             self.reset_document_ui_state();
-            self.state.set_status("Kalıp kapatıldı.", false);
+            self.state
+                .set_status(tr_en("Kalıp kapatıldı.", "Shape closed."), false);
             return;
         }
         let closing = self.active_doc_idx;
@@ -918,7 +947,8 @@ impl KalipEditorApp {
         self.clamp_selection_after_doc_change();
         self.state.set_status(
             format!(
-                "Kalıp kapatıldı — Aktif ({}/{}): {}",
+                "{} ({}/{}): {}",
+                tr_en("Kalıp kapatıldı — Aktif", "Shape closed — Active"),
                 next_idx + 1,
                 self.open_docs.len(),
                 doc_display_title(&self.doc)
@@ -977,12 +1007,16 @@ impl KalipEditorApp {
                     self.sort_open_docs_by_name();
                 }
                 push_mru_file(&mut self.state.recent_files, path.clone());
-                self.state
-                    .set_status(format!("Açıldı: {}", path.display()), false);
+                self.state.set_status(
+                    format!("{}: {}", tr_en("Açıldı", "Opened"), path.display()),
+                    false,
+                );
             }
             Err(e) => {
-                self.state
-                    .set_status(format!("Dosya açma hatası: {e}"), true);
+                self.state.set_status(
+                    format!("{}: {e}", tr_en("Dosya açma hatası", "File open error")),
+                    true,
+                );
             }
         }
     }
@@ -1000,8 +1034,13 @@ impl KalipEditorApp {
         let save_as =
             force_save_as || self.doc.header.write_protected || self.doc.file_path.is_none();
         if !force_save_as && self.doc.header.write_protected {
-            self.state
-                .set_status("Salt okunur kalıp — farklı adla kaydedin.", false);
+            self.state.set_status(
+                tr_en(
+                    "Salt okunur kalıp — farklı adla kaydedin.",
+                    "Read-only shape — save with a new name.",
+                ),
+                false,
+            );
         }
 
         let target_path = if !save_as {
@@ -1024,7 +1063,7 @@ impl KalipEditorApp {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| {
                         if self.doc.header.name.is_empty() {
-                            "Yeni"
+                            tr_en("Yeni", "New")
                         } else {
                             &self.doc.header.name
                         }
@@ -1034,8 +1073,14 @@ impl KalipEditorApp {
                     stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                 let mut dialog = rfd::FileDialog::new()
                     .set_file_name(&default_name)
-                    .add_filter("Stoll İlmek Kalıbı (*.shp)", &["shp"])
-                    .add_filter("Stoll mm Kalıbı (*.shv)", &["shv"]);
+                    .add_filter(
+                        tr_en("Stoll İlmek Kalıbı (*.shp)", "Stoll Stitch Shape (*.shp)"),
+                        &["shp"],
+                    )
+                    .add_filter(
+                        tr_en("Stoll mm Kalıbı (*.shv)", "Stoll mm Shape (*.shv)"),
+                        &["shv"],
+                    );
                 if let Some(dir) = self
                     .doc
                     .file_path
@@ -1069,17 +1114,27 @@ impl KalipEditorApp {
                         .map(|i| i.message.as_str())
                         .unwrap_or("");
                     self.state.set_status(
-                        format!("Kaydedildi (uyarı var): {} — {}", path.display(), first_err),
+                        format!(
+                            "{}: {} — {}",
+                            tr_en("Kaydedildi (uyarı var)", "Saved (with warnings)"),
+                            path.display(),
+                            first_err
+                        ),
                         true,
                     );
                 } else {
-                    self.state
-                        .set_status(format!("Kaydedildi: {}", path.display()), false);
+                    self.state.set_status(
+                        format!("{}: {}", tr_en("Kaydedildi", "Saved"), path.display()),
+                        false,
+                    );
                 }
                 true
             }
             Err(e) => {
-                self.state.set_status(format!("Kaydetme hatası: {e}"), true);
+                self.state.set_status(
+                    format!("{}: {e}", tr_en("Kaydetme hatası", "Save error")),
+                    true,
+                );
                 false
             }
         }
@@ -1093,11 +1148,19 @@ impl KalipEditorApp {
             return;
         }
         let typing = ctx.wants_keyboard_input();
+        let pristine_grid_edit = self.state.editing_cell.is_some() && self.state.editing_pristine;
+        let allow_row_shortcuts = !typing || pristine_grid_edit;
         let mut switch_table_mode: Option<TableMode> = None;
+        let mut clear_pristine_edit = false;
 
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl;
             let alt = i.modifiers.alt;
+            let copy_ev = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let paste_text = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(s) => Some(s.as_str()),
+                _ => None,
+            });
 
             if ctrl && i.key_pressed(Key::W) {
                 actions.push(AppAction::CloseActiveDoc);
@@ -1113,9 +1176,11 @@ impl KalipEditorApp {
                 actions.push(AppAction::SaveAs);
             } else if alt && i.key_pressed(Key::F4) {
                 actions.push(AppAction::Exit);
-            } else if ctrl && i.key_pressed(Key::Z) && !typing {
+            } else if ctrl && i.key_pressed(Key::Z) && allow_row_shortcuts {
+                clear_pristine_edit = true;
                 actions.push(AppAction::Undo);
-            } else if ctrl && i.key_pressed(Key::Y) && !typing {
+            } else if ctrl && i.key_pressed(Key::Y) && allow_row_shortcuts {
+                clear_pristine_edit = true;
                 actions.push(AppAction::Redo);
             } else if i.key_pressed(Key::F7) {
                 switch_table_mode = Some(TableMode::LeftLines);
@@ -1131,6 +1196,43 @@ impl KalipEditorApp {
                 }
             } else if i.key_pressed(Key::F1) {
                 actions.push(AppAction::ShowHelp);
+            } else if allow_row_shortcuts && (copy_ev || (ctrl && i.key_pressed(Key::C))) {
+                clear_pristine_edit = true;
+                if self.state.table_mode.is_lines() {
+                    actions.push(AppAction::CopySelectedLines);
+                } else {
+                    actions.push(AppAction::CopySelectedMarkers);
+                }
+            } else if allow_row_shortcuts
+                && ((paste_text.is_some() && i.modifiers.shift)
+                    || (ctrl && i.modifiers.shift && i.key_pressed(Key::V)))
+            {
+                clear_pristine_edit = true;
+                if self.state.table_mode.is_lines() {
+                    actions.push(AppAction::PasteInsertLines);
+                } else {
+                    actions.push(AppAction::PasteInsertMarkers);
+                }
+            } else if allow_row_shortcuts
+                && (paste_text.is_some() || (ctrl && i.key_pressed(Key::V)))
+            {
+                let has_internal_clip = if self.state.table_mode.is_lines() {
+                    !self.state.copied_lines.is_empty()
+                } else {
+                    !self.state.copied_markers.is_empty()
+                };
+                let is_internal_paste = !typing
+                    || (has_internal_clip
+                        && (paste_text.is_none()
+                            || self.state.last_copied_clipboard_text.as_deref() == paste_text));
+                if is_internal_paste && has_internal_clip {
+                    clear_pristine_edit = true;
+                    if self.state.table_mode.is_lines() {
+                        actions.push(AppAction::PasteReplaceLines);
+                    } else {
+                        actions.push(AppAction::PasteReplaceMarkers);
+                    }
+                }
             } else if !typing && i.modifiers == Modifiers::NONE {
                 if i.key_pressed(Key::Escape) {
                     self.state.selected_rows.clear();
@@ -1149,28 +1251,15 @@ impl KalipEditorApp {
                         actions.push(AppAction::DeleteSelectedMarker);
                     }
                 }
-            } else if !typing && ctrl {
-                if i.key_pressed(Key::C) {
-                    if self.state.table_mode.is_lines() {
-                        actions.push(AppAction::CopySelectedLines);
-                    } else {
-                        actions.push(AppAction::CopySelectedMarkers);
-                    }
-                } else if i.modifiers.shift && i.key_pressed(Key::V) {
-                    if self.state.table_mode.is_lines() {
-                        actions.push(AppAction::PasteInsertLines);
-                    } else {
-                        actions.push(AppAction::PasteInsertMarkers);
-                    }
-                } else if i.key_pressed(Key::V) {
-                    if self.state.table_mode.is_lines() {
-                        actions.push(AppAction::PasteReplaceLines);
-                    } else {
-                        actions.push(AppAction::PasteReplaceMarkers);
-                    }
-                }
             }
         });
+
+        if clear_pristine_edit && pristine_grid_edit {
+            self.state.editing_cell = None;
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
+        }
 
         if let Some(tm) = switch_table_mode {
             flush_active_grid_edit(&mut self.doc, &mut self.undo, &mut self.state);
@@ -1261,13 +1350,22 @@ impl KalipEditorApp {
                     self.do_new_file();
                 }
                 AppAction::OpenShv => {
-                    self.prompt_open_dialog("Stoll mm Kalıbı (*.shv)", &["shv", "shp"]);
+                    self.prompt_open_dialog(
+                        tr_en("Stoll mm Kalıbı (*.shv)", "Stoll mm Shape (*.shv)"),
+                        &["shv", "shp"],
+                    );
                 }
                 AppAction::OpenShp => {
-                    self.prompt_open_dialog("Stoll İlmek Kalıbı (*.shp)", &["shp", "shv"]);
+                    self.prompt_open_dialog(
+                        tr_en("Stoll İlmek Kalıbı (*.shp)", "Stoll Stitch Shape (*.shp)"),
+                        &["shp", "shv"],
+                    );
                 }
                 AppAction::OpenShpx => {
-                    self.prompt_open_dialog("Stoll Kalıp (*.shp, *.shv)", &["shp", "shv"]);
+                    self.prompt_open_dialog(
+                        tr_en("Stoll Kalıp (*.shp, *.shv)", "Stoll Shape (*.shp, *.shv)"),
+                        &["shp", "shv"],
+                    );
                 }
                 AppAction::ImportDxf => {
                     if self.doc.dirty {
@@ -1281,9 +1379,15 @@ impl KalipEditorApp {
                 }
                 AppAction::OpenCompareDialog => {
                     let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
-        let mut dlg = rfd::FileDialog::new()
-                        .set_title("Karşılaştırılacak Kalıpları Seçin (.shp / .shv)")
-                        .add_filter("Stoll Kalıp (*.shp, *.shv)", &["shp", "shv"]);
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_title(tr_en(
+                            "Karşılaştırılacak Kalıpları Seçin (.shp / .shv)",
+                            "Select Shapes to Compare (.shp / .shv)",
+                        ))
+                        .add_filter(
+                            tr_en("Stoll Kalıp (*.shp, *.shv)", "Stoll Shape (*.shp, *.shv)"),
+                            &["shp", "shv"],
+                        );
                     if let Some(dir) = self.doc.file_path.as_ref().and_then(|p| p.parent()) {
                         dlg = dlg.set_directory(dir);
                     }
@@ -1317,14 +1421,26 @@ impl KalipEditorApp {
                             self.sync_compare_layers_from_open_docs();
                             self.compare.active = true;
                             if let Some(e) = last_err {
-                                self.state
-                                    .set_status(format!("Bazı dosyalar açılamadı: {e}"), true);
-                            } else if added > 0 {
                                 self.state.set_status(
                                     format!(
-                                        "Karşılaştırma modu: {added} kalıp eklendi (toplam {}).",
-                                        self.compare.layers.len()
+                                        "{}: {e}",
+                                        tr_en("Bazı dosyalar açılamadı", "Some files could not be opened")
                                     ),
+                                    true,
+                                );
+                            } else if added > 0 {
+                                self.state.set_status(
+                                    if is_en() {
+                                        format!(
+                                            "Compare mode: {added} shapes added (total {}).",
+                                            self.compare.layers.len()
+                                        )
+                                    } else {
+                                        format!(
+                                            "Karşılaştırma modu: {added} kalıp eklendi (toplam {}).",
+                                            self.compare.layers.len()
+                                        )
+                                    },
                                     false,
                                 );
                             }
@@ -1389,14 +1505,26 @@ impl KalipEditorApp {
                         self.sync_compare_layers_from_open_docs();
                         self.compare.active = true;
                         if let Some(e) = last_err {
-                            self.state
-                                .set_status(format!("Bazı dosyalar açılamadı: {e}"), true);
-                        } else if added > 0 {
                             self.state.set_status(
                                 format!(
-                                    "Karşılaştırma modu: {added} kalıp eklendi (toplam {}).",
-                                    self.compare.layers.len()
+                                    "{}: {e}",
+                                    tr_en("Bazı dosyalar açılamadı", "Some files could not be opened")
                                 ),
+                                true,
+                            );
+                        } else if added > 0 {
+                            self.state.set_status(
+                                if is_en() {
+                                    format!(
+                                        "Compare mode: {added} shapes added (total {}).",
+                                        self.compare.layers.len()
+                                    )
+                                } else {
+                                    format!(
+                                        "Karşılaştırma modu: {added} kalıp eklendi (toplam {}).",
+                                        self.compare.layers.len()
+                                    )
+                                },
                                 false,
                             );
                         }
@@ -1415,13 +1543,23 @@ impl KalipEditorApp {
                             }
                         } else {
                             self.state.set_status(
-                                format!("Standart dosya bulunamadı: {}", p.display()),
+                                format!(
+                                    "{}: {}",
+                                    tr_en("Standart dosya bulunamadı", "Standard file not found"),
+                                    p.display()
+                                ),
                                 true,
                             );
                         }
                     } else {
                         self.state.set_status(
-                            format!("Stoll ConfigData dizini bulunamadı ({kind})."),
+                            format!(
+                                "{} ({kind}).",
+                                tr_en(
+                                    "Stoll ConfigData dizini bulunamadı",
+                                    "Stoll ConfigData folder not found"
+                                )
+                            ),
                             true,
                         );
                     }
@@ -1472,10 +1610,14 @@ impl KalipEditorApp {
                 }
                 AppAction::ConvertFormat(target) => {
                     self.state.editing_cell = None;
-                    self.push_undo("Format çevrimi");
+                    self.push_undo(tr_en("Format çevrimi", "Format conversion"));
                     convert_input_format(&mut self.doc, target);
                     self.state.set_status(
-                        format!("Giriş formatı değiştirildi: {}", target.label_tr()),
+                        format!(
+                            "{}: {}",
+                            tr_en("Giriş formatı değiştirildi", "Input format changed"),
+                            target.label_tr()
+                        ),
                         false,
                     );
                 }
@@ -1487,7 +1629,7 @@ impl KalipEditorApp {
                     self.cad_canvas.clear_drag();
                     if self.undo.undo(&mut self.doc) {
                         self.clamp_selection_after_doc_change();
-                        self.state.set_status("Geri alındı", false);
+                        self.state.set_status(tr_en("Geri alındı", "Undone"), false);
                     }
                 }
                 AppAction::Redo => {
@@ -1495,7 +1637,7 @@ impl KalipEditorApp {
                     self.cad_canvas.clear_drag();
                     if self.undo.redo(&mut self.doc) {
                         self.clamp_selection_after_doc_change();
-                        self.state.set_status("İleri alındı", false);
+                        self.state.set_status(tr_en("İleri alındı", "Redone"), false);
                     }
                 }
                 AppAction::ToggleAlwaysOnTop => {
@@ -1514,16 +1656,21 @@ impl KalipEditorApp {
                 AppAction::SwapLeftRight => {
                     if !self.current_elem_mirrored() {
                         self.state.editing_cell = None;
-                        self.push_undo("Sol-Sağ değiştir");
+                        self.push_undo(tr_en("Sol-Sağ değiştir", "Swap Left-Right"));
                         if swap_left_right(&mut self.doc, self.state.selected_elem) {
-                            self.state
-                                .set_status("Sol ve sağ taraflar değiştirildi.", false);
+                            self.state.set_status(
+                                tr_en(
+                                    "Sol ve sağ taraflar değiştirildi.",
+                                    "Left and right sides swapped.",
+                                ),
+                                false,
+                            );
                         }
                     }
                 }
                 AppAction::AddElement => {
                     self.reset_element_scoped_modals();
-                    self.push_undo("Yeni eleman");
+                    self.push_undo(tr_en("Yeni eleman", "New element"));
                     let has_neckline_group = self.doc.elements.iter().any(|e| {
                         matches!(
                             e.element_type(),
@@ -1542,17 +1689,22 @@ impl KalipEditorApp {
                     self.state.selected_rows.clear();
                     self.state.focused_cell = None;
                     let lbl = if new_type == ElementType::Neckline {
-                        "Yaka Kesimi"
+                        tr_en("Yaka Kesimi", "Neckline")
                     } else {
-                        "Delik"
+                        tr_en("Delik", "Hole")
                     };
-                    self.state
-                        .set_status(format!("Yeni eleman eklendi ({lbl})."), false);
+                    self.state.set_status(
+                        format!(
+                            "{} ({lbl}).",
+                            tr_en("Yeni eleman eklendi", "New element added")
+                        ),
+                        false,
+                    );
                 }
                 AppAction::DeleteElement => {
                     if self.state.selected_elem > 0 {
                         self.reset_element_scoped_modals();
-                        self.push_undo("Elemanı sil");
+                        self.push_undo(tr_en("Elemanı sil", "Delete element"));
                         if delete_element(&mut self.doc, self.state.selected_elem).is_some() {
                             self.state.selected_elem =
                                 self.state.selected_elem.saturating_sub(1);
@@ -1567,7 +1719,8 @@ impl KalipEditorApp {
                                     self.state.focused_cell = Some((0, 2));
                                 }
                             }
-                            self.state.set_status("Eleman silindi.", false);
+                            self.state
+                                .set_status(tr_en("Eleman silindi.", "Element deleted."), false);
                         }
                     }
                 }
@@ -1785,9 +1938,9 @@ impl KalipEditorApp {
                         self.state.focused_cell = Some((pos, 3));
                         self.state.set_status(
                             if has_base {
-                                "Temel çizgi eklendi."
+                                tr_en("Temel çizgi eklendi.", "Base line added.")
                             } else {
-                                "Başlangıç çizgisi eklendi."
+                                tr_en("Başlangıç çizgisi eklendi.", "Start line added.")
                             },
                             false,
                         );
@@ -1805,9 +1958,23 @@ impl KalipEditorApp {
                     }
                     if !copied.is_empty() {
                         let n = copied.len();
+                        let clip_text: String = copied
+                            .iter()
+                            .map(|l| format!("{}\t{}", l.rows, l.stitches))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ctx.copy_text(clip_text.clone());
+                        self.state.last_copied_clipboard_text = Some(clip_text);
                         self.state.copied_lines = copied;
                         self.state.copied_lines_side = side;
-                        self.state.set_status(format!("{n} çizgi kopyalandı."), false);
+                        self.state.set_status(
+                            if is_en() {
+                                format!("{n} line(s) copied.")
+                            } else {
+                                format!("{n} çizgi kopyalandı.")
+                            },
+                            false,
+                        );
                     }
                 }
                 AppAction::PasteReplaceLines => {
@@ -1856,8 +2023,14 @@ impl KalipEditorApp {
                             self.state.selected_rows = (start_r..start_r + pasted).collect();
                             self.state.row_select_anchor = Some(start_r);
                             self.state.focused_cell = Some((start_r, 2));
-                            self.state
-                                .set_status(format!("{pasted} çizgi üzerine yapıştırıldı."), false);
+                            self.state.set_status(
+                                if is_en() {
+                                    format!("{pasted} line(s) pasted over.")
+                                } else {
+                                    format!("{pasted} çizgi üzerine yapıştırıldı.")
+                                },
+                                false,
+                            );
                         }
                     }
                 }
@@ -1904,8 +2077,14 @@ impl KalipEditorApp {
                             self.state.selected_rows = (row..row + inserted).collect();
                             self.state.row_select_anchor = Some(row);
                             self.state.focused_cell = Some((row, 2));
-                            self.state
-                                .set_status(format!("{inserted} çizgi araya eklendi (yapıştırıldı)."), false);
+                            self.state.set_status(
+                                if is_en() {
+                                    format!("{inserted} line(s) inserted (pasted).")
+                                } else {
+                                    format!("{inserted} çizgi araya eklendi (yapıştırıldı).")
+                                },
+                                false,
+                            );
                         }
                     }
                 }
@@ -1954,8 +2133,14 @@ impl KalipEditorApp {
                             self.state.selected_rows = (row..row + inserted).collect();
                             self.state.row_select_anchor = Some(row);
                             self.state.focused_cell = Some((row, 2));
-                            self.state
-                                .set_status(format!("{inserted} çizgi simetrik eklendi (yapıştırıldı)."), false);
+                            self.state.set_status(
+                                if is_en() {
+                                    format!("{inserted} line(s) inserted symmetrically.")
+                                } else {
+                                    format!("{inserted} çizgi simetrik eklendi (yapıştırıldı).")
+                                },
+                                false,
+                            );
                         }
                     }
                 }
@@ -2007,8 +2192,14 @@ impl KalipEditorApp {
                             self.state.selected_rows = (start_r..start_r + pasted).collect();
                             self.state.row_select_anchor = Some(start_r);
                             self.state.focused_cell = Some((start_r, 2));
-                            self.state
-                                .set_status(format!("{pasted} çizgi simetrik üzerine yapıştırıldı."), false);
+                            self.state.set_status(
+                                if is_en() {
+                                    format!("{pasted} line(s) pasted over symmetrically.")
+                                } else {
+                                    format!("{pasted} çizgi simetrik üzerine yapıştırıldı.")
+                                },
+                                false,
+                            );
                         }
                     }
                 }
@@ -2128,9 +2319,22 @@ impl KalipEditorApp {
                     );
                     if !copied.is_empty() {
                         let n = copied.len();
+                        let clip_text: String = copied
+                            .iter()
+                            .map(|p| format!("M:{}:{}", p.index, p.punkt_art_tag_id))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ctx.copy_text(clip_text.clone());
+                        self.state.last_copied_clipboard_text = Some(clip_text);
                         self.state.copied_markers = copied;
-                        self.state
-                            .set_status(format!("{n} işaret kopyalandı."), false);
+                        self.state.set_status(
+                            if is_en() {
+                                format!("{n} marker(s) copied.")
+                            } else {
+                                format!("{n} işaret kopyalandı.")
+                            },
+                            false,
+                        );
                     }
                 }
                 AppAction::PasteReplaceMarkers => {
@@ -2159,8 +2363,14 @@ impl KalipEditorApp {
                             self.state.row_select_anchor = Some(start_r);
                             self.state.focused_cell = Some((start_r, 1));
                         }
-                        self.state
-                            .set_status(format!("{n} işaret üzerine yapıştırıldı."), false);
+                        self.state.set_status(
+                            if is_en() {
+                                format!("{n} marker(s) pasted over.")
+                            } else {
+                                format!("{n} işaret üzerine yapıştırıldı.")
+                            },
+                            false,
+                        );
                     }
                 }
                 AppAction::PasteInsertMarkers => {
@@ -2189,8 +2399,14 @@ impl KalipEditorApp {
                             self.state.row_select_anchor = Some(row);
                             self.state.focused_cell = Some((row, 1));
                         }
-                        self.state
-                            .set_status(format!("{n} işaret araya eklendi."), false);
+                        self.state.set_status(
+                            if is_en() {
+                                format!("{n} marker(s) inserted.")
+                            } else {
+                                format!("{n} işaret araya eklendi.")
+                            },
+                            false,
+                        );
                     }
                 }
                 AppAction::OpenLineProps {
@@ -2223,9 +2439,21 @@ impl KalipEditorApp {
                             self.state.select_single_row(last);
                             self.state.focused_cell = Some((last, 3));
                         }
-                        self.state.set_status("Bitiş (kapanış) çizgisi güncellendi.", false);
+                        self.state.set_status(
+                            tr_en(
+                                "Bitiş (kapanış) çizgisi güncellendi.",
+                                "End (closing) line updated.",
+                            ),
+                            false,
+                        );
                     } else {
-                        self.state.set_status("Kalıp zaten kapalı veya boy henüz 0.", false);
+                        self.state.set_status(
+                            tr_en(
+                                "Kalıp zaten kapalı veya boy henüz 0.",
+                                "Shape is already closed or height is still 0.",
+                            ),
+                            false,
+                        );
                     }
                 }
                 AppAction::ApplyDirectivesLive => {
@@ -2242,16 +2470,26 @@ impl KalipEditorApp {
                         self.state.directive_height,
                     );
                     if modified > 0 {
-                        self.undo.push("Yönergeler", &snap);
+                        self.undo.push(tr_en("Yönergeler", "Directives"), &snap);
                         auto_sync_closing_lines(&mut self.doc);
                         self.state.set_status(
-                            format!(
-                                "Yönergeler uygulandı ({} satır — Reglan: {}, Artırma: {}, Boy: {}).",
-                                modified,
-                                self.state.directive_narrowing,
-                                self.state.directive_widening,
-                                self.state.directive_height
-                            ),
+                            if is_en() {
+                                format!(
+                                    "Directives applied ({} rows — Narrowing: {}, Widening: {}, Height: {}).",
+                                    modified,
+                                    self.state.directive_narrowing,
+                                    self.state.directive_widening,
+                                    self.state.directive_height
+                                )
+                            } else {
+                                format!(
+                                    "Yönergeler uygulandı ({} satır — Reglan: {}, Artırma: {}, Boy: {}).",
+                                    modified,
+                                    self.state.directive_narrowing,
+                                    self.state.directive_widening,
+                                    self.state.directive_height
+                                )
+                            },
                             false,
                         );
                     }
@@ -2282,11 +2520,17 @@ impl KalipEditorApp {
                             .unwrap_or_default();
                         if target_rows.is_empty() {
                             self.state.set_status(
-                                "Şablon uygulamak için temel/bitiş dışında en az bir satır seçin.",
+                                tr_en(
+                                    "Şablon uygulamak için temel/bitiş dışında en az bir satır seçin.",
+                                    "Select at least one row (other than base/end) to apply a template.",
+                                ),
                                 true,
                             );
                         } else {
-                            self.push_undo("Standart özellikler devir al");
+                            self.push_undo(tr_en(
+                                "Standart özellikler devir al",
+                                "Apply standard attributes",
+                            ));
                             let elem_idx = self.state.selected_elem;
                             if let Some(el) = self.doc.elements.get_mut(elem_idx) {
                                 let lines = el.lines_mut(side);
@@ -2308,7 +2552,11 @@ impl KalipEditorApp {
                             self.sync_current_if_mirrored();
                             auto_sync_closing_lines(&mut self.doc);
                             self.state.set_status(
-                                format!("Standart özellik uygulandı: {}", preset.display_name),
+                                format!(
+                                    "{}: {}",
+                                    tr_en("Standart özellik uygulandı", "Standard attributes applied"),
+                                    preset.display_name
+                                ),
                                 false,
                             );
                         }
@@ -2346,12 +2594,15 @@ impl KalipEditorApp {
                     if self.compare.active {
                         self.compare.apply_density(density_x, density_y);
                         self.state.set_status(
-                            "1 cm yoğunluk tüm karşılaştırma kalıplarına uygulandı.",
+                            tr_en(
+                                "1 cm yoğunluk tüm karşılaştırma kalıplarına uygulandı.",
+                                "1 cm density applied to all compared shapes.",
+                            ),
                             false,
                         );
                     } else {
                         self.state.editing_cell = None;
-                        self.push_undo("İlmek yoğunluğu");
+                        self.push_undo(tr_en("İlmek yoğunluğu", "Stitch density"));
                         if let Some(dx) = density_x {
                             self.doc.header.density_x = dx;
                         }
@@ -2361,7 +2612,10 @@ impl KalipEditorApp {
                         recalc_document_for_density_change(&mut self.doc);
                         sync_all_mirrored_elements(&mut self.doc);
                         auto_sync_closing_lines(&mut self.doc);
-                        self.state.set_status("İlmek yoğunluğu güncellendi.", false);
+                        self.state.set_status(
+                            tr_en("İlmek yoğunluğu güncellendi.", "Stitch density updated."),
+                            false,
+                        );
                     }
                 }
                 AppAction::CutTypeChanged => {
@@ -2405,7 +2659,11 @@ impl KalipEditorApp {
                     match self.state.user_settings.save() {
                         Ok(()) => self.state.set_status(
                             format!(
-                                "Varsayılan 1 cm yoğunluk kaydedildi ({:.2} x {:.2}).",
+                                "{} ({:.2} x {:.2}).",
+                                tr_en(
+                                    "Varsayılan 1 cm yoğunluk kaydedildi",
+                                    "Default 1 cm density saved"
+                                ),
                                 self.state.user_settings.default_density_x_per_cm,
                                 self.state.user_settings.default_density_y_per_cm
                             ),
@@ -2413,6 +2671,18 @@ impl KalipEditorApp {
                         ),
                         Err(e) => self.state.set_status(e, true),
                     }
+                }
+                AppAction::LanguageChanged => {
+                    stoll_kalip_editoru::i18n::set_language_preference(
+                        self.state.user_settings.language,
+                    );
+                    if let Err(e) = self.state.user_settings.save() {
+                        self.state.set_status(e, true);
+                    }
+                    self.catalog = StollCatalog::load_with_autodetect();
+                    self.catalog
+                        .reload_for_cut_type(ShapeCutType::from_id(self.doc.header.cut_type));
+                    self.last_title.clear();
                 }
                 AppAction::SaveUserSettings => {
                     self.state.user_settings.show_dimensions = self.state.show_dimensions;
@@ -2450,7 +2720,8 @@ impl KalipEditorApp {
                                 let saved_to = self.catalog.active_user_template_shp_path();
                                 self.state.set_status(
                                     format!(
-                                        "Özel şablon kaydedildi: {}",
+                                        "{}: {}",
+                                        tr_en("Özel şablon kaydedildi", "Custom template saved"),
                                         saved_to.display()
                                     ),
                                     false,
@@ -2459,8 +2730,13 @@ impl KalipEditorApp {
                             Err(e) => self.state.set_status(e, true),
                         }
                     } else {
-                        self.state
-                            .set_status("Önce şablon olarak kaydedilecek bir satır seçin.", true);
+                        self.state.set_status(
+                            tr_en(
+                                "Önce şablon olarak kaydedilecek bir satır seçin.",
+                                "Select a row to save as a template first.",
+                            ),
+                            true,
+                        );
                     }
                 }
                 AppAction::DeleteSelectedUserPreset => {
@@ -2480,7 +2756,10 @@ impl KalipEditorApp {
                                 self.state.user_settings.default_template_index =
                                     self.state.selected_preset_idx;
                                 let _ = self.state.user_settings.save();
-                                self.state.set_status("Özel şablon silindi.", false);
+                                self.state.set_status(
+                                    tr_en("Özel şablon silindi.", "Custom template deleted."),
+                                    false,
+                                );
                             }
                             Err(e) => self.state.set_status(e, true),
                         }
@@ -2491,7 +2770,13 @@ impl KalipEditorApp {
                         stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("kalipeditor_ayarlar.kalipcfg")
-                        .add_filter("Kalıp Editörü Ayarları (*.kalipcfg)", &["kalipcfg"])
+                        .add_filter(
+                            tr_en(
+                                "Kalıp Editörü Ayarları (*.kalipcfg)",
+                                "Shape Editor Settings (*.kalipcfg)",
+                            ),
+                            &["kalipcfg"],
+                        )
                         .save_file()
                     {
                         let tpl_path = self.catalog.active_user_template_shp_path();
@@ -2501,7 +2786,11 @@ impl KalipEditorApp {
                             &tpl_path,
                         ) {
                             Ok(()) => self.state.set_status(
-                                format!("Ayarlar dışa aktarıldı: {}", path.display()),
+                                format!(
+                                    "{}: {}",
+                                    tr_en("Ayarlar dışa aktarıldı", "Settings exported"),
+                                    path.display()
+                                ),
                                 false,
                             ),
                             Err(e) => self.state.set_status(e, true),
@@ -2512,7 +2801,13 @@ impl KalipEditorApp {
                     let _topmost_guard =
                         stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Kalıp Editörü Ayarları (*.kalipcfg)", &["kalipcfg"])
+                        .add_filter(
+                            tr_en(
+                                "Kalıp Editörü Ayarları (*.kalipcfg)",
+                                "Shape Editor Settings (*.kalipcfg)",
+                            ),
+                            &["kalipcfg"],
+                        )
                         .pick_file()
                     {
                         let active_tpl_dir = self
@@ -2553,9 +2848,20 @@ impl KalipEditorApp {
                                     self.state.selected_preset_idx = max_p - 1;
                                 }
                                 let msg = if tpl_imported {
-                                    format!("Ayarlar ve özel şablonlar içe aktarıldı: {}", path.display())
+                                    format!(
+                                        "{}: {}",
+                                        tr_en(
+                                            "Ayarlar ve özel şablonlar içe aktarıldı",
+                                            "Settings and custom templates imported"
+                                        ),
+                                        path.display()
+                                    )
                                 } else {
-                                    format!("Ayarlar içe aktarıldı: {}", path.display())
+                                    format!(
+                                        "{}: {}",
+                                        tr_en("Ayarlar içe aktarıldı", "Settings imported"),
+                                        path.display()
+                                    )
                                 };
                                 self.state.set_status(msg, false);
                             }
@@ -2693,13 +2999,19 @@ impl KalipEditorApp {
         }
         self.state.selected_rows.clear();
         self.state.focused_cell = None;
-        self.state.set_status("Yeni kalıp oluşturuldu.", false);
+        self.state.set_status(
+            tr_en("Yeni kalıp oluşturuldu.", "New shape created."),
+            false,
+        );
     }
 
     fn prompt_import_dxf(&mut self) {
         let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("DXF 2D Kontur (*.dxf)", &["dxf"])
+            .add_filter(
+                tr_en("DXF 2D Kontur (*.dxf)", "DXF 2D Contour (*.dxf)"),
+                &["dxf"],
+            )
             .pick_file()
         {
             match import_dxf_file(&p) {
@@ -2717,12 +3029,13 @@ impl KalipEditorApp {
                         self.sort_open_docs_by_name();
                     }
                     self.state.set_status(
-                        format!("DXF içe aktarıldı: {}", p.display()),
+                        format!("{}: {}", tr_en("DXF içe aktarıldı", "DXF imported"), p.display()),
                         false,
                     );
                 }
                 Err(e) => {
-                    self.state.set_status(format!("DXF hatası: {e}"), true);
+                    self.state
+                        .set_status(format!("{}: {e}", tr_en("DXF hatası", "DXF error")), true);
                 }
             }
         }
@@ -2732,7 +3045,13 @@ impl KalipEditorApp {
         let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
         let mut dlg = rfd::FileDialog::new()
             .add_filter(filter_label, exts)
-            .add_filter("Tüm Stoll Kalıpları (*.shp, *.shv)", &["shp", "shv"]);
+            .add_filter(
+                tr_en(
+                    "Tüm Stoll Kalıpları (*.shp, *.shv)",
+                    "All Stoll Shapes (*.shp, *.shv)",
+                ),
+                &["shp", "shv"],
+            );
         if let Some(dir) = self.doc.file_path.as_ref().and_then(|p| p.parent()) {
             dlg = dlg.set_directory(dir);
         }
@@ -2743,7 +3062,11 @@ impl KalipEditorApp {
             }
             if count > 1 {
                 self.state.set_status(
-                    format!("{count} kalıp açıldı (Pencere menüsünde veya Ctrl+Tab ile geçin)."),
+                    if is_en() {
+                        format!("{count} shapes opened (switch via Window menu or Ctrl+Tab).")
+                    } else {
+                        format!("{count} kalıp açıldı (Pencere menüsünde veya Ctrl+Tab ile geçin).")
+                    },
                     false,
                 );
             }
@@ -2752,14 +3075,14 @@ impl KalipEditorApp {
 
     fn export_lines_csv(&mut self) {
         let base_name = if self.doc.header.name.is_empty() {
-            "Yeni"
+            tr_en("Yeni", "New")
         } else {
             &self.doc.header.name
         };
         let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
         let mut csv_dlg = rfd::FileDialog::new()
             .set_file_name(&format!("{base_name}.csv"))
-            .add_filter("CSV Tablo (*.csv)", &["csv"]);
+            .add_filter(tr_en("CSV Tablo (*.csv)", "CSV Table (*.csv)"), &["csv"]);
         if let Some(dir) = self
             .doc
             .file_path
@@ -2772,9 +3095,10 @@ impl KalipEditorApp {
         let Some(path) = csv_dlg.save_file() else {
             return;
         };
-        let mut out = String::from(
+        let mut out = String::from(tr_en(
             "No;Boy;En;BoyBasamak;EnBasamak;Faktor;BoyArtaKalan;EnArtaKalan;Fonksiyon;Grup;Yorum\n",
-        );
+            "No;Height;Width;HeightStep;WidthStep;Factor;HeightRem;WidthRem;Function;Group;Comment\n",
+        ));
         if let Some(el) = self.doc.elements.get(self.state.selected_elem) {
             for l in el.lines(self.state.table_mode.side()) {
                 out.push_str(&format!(
@@ -2796,28 +3120,37 @@ impl KalipEditorApp {
             }
         }
         match std::fs::write(&path, out) {
-            Ok(()) => self
+            Ok(()) => self.state.set_status(
+                format!("{}: {}", tr_en("CSV dışa aktarıldı", "CSV exported"), path.display()),
+                false,
+            ),
+            Err(e) => self
                 .state
-                .set_status(format!("CSV dışa aktarıldı: {}", path.display()), false),
-            Err(e) => self.state.set_status(format!("CSV hatası: {e}"), true),
+                .set_status(format!("{}: {e}", tr_en("CSV hatası", "CSV error")), true),
         }
     }
 
     fn export_and_open_printable_html(&mut self) {
         let raw_name = if self.doc.header.name.is_empty() {
-            "Yeni"
+            tr_en("Yeni", "New")
         } else {
             &self.doc.header.name
         };
         let name = html_escape(raw_name);
+        let app_title = tr_en("Stoll Kalıp Editörü", "Stoll Shape Editor");
+        let dens_lbl = tr_en("İlmek Yoğunluğu", "Stitch Density");
+        let th_row = tr_en(
+            "<tr><th>No.</th><th>Boy</th><th>En</th><th>Boy Bas.</th><th>En Bas.</th><th>Faktör</th><th>Fonksiyon</th><th>Yorum</th></tr>",
+            "<tr><th>No.</th><th>Height</th><th>Width</th><th>Height St.</th><th>Width St.</th><th>Factor</th><th>Function</th><th>Comment</th></tr>",
+        );
         let mut html = format!(
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{name} - Stoll Kalıp Editörü</title>\
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{name} - {app_title}</title>\
              <style>body{{font-family:Segoe UI,sans-serif;font-size:12px;margin:20px;}}\
              table{{border-collapse:collapse;width:100%;margin-top:12px;}}\
              th,td{{border:1px solid #444;padding:4px 6px;text-align:right;}}\
              th{{background:#e8e8e8;text-align:center;}}</style></head><body>\
-             <h2>{name}</h2><p>İlmek Yoğunluğu ({:.0} mm): &harr; {:.2} | &varr; {:.2}</p>\
-             <table><tr><th>No.</th><th>Boy</th><th>En</th><th>Boy Bas.</th><th>En Bas.</th><th>Faktör</th><th>Fonksiyon</th><th>Yorum</th></tr>",
+             <h2>{name}</h2><p>{dens_lbl} ({:.0} mm): &harr; {:.2} | &varr; {:.2}</p>\
+             <table>{th_row}",
             self.doc.header.density_base_mm,
             self.doc.header.density_x,
             self.doc.header.density_y
@@ -2842,12 +3175,22 @@ impl KalipEditorApp {
         match std::fs::write(&tmp_path, html) {
             Ok(()) => {
                 stoll_kalip_editoru::updater::open_local_file(&tmp_path);
-                self.state
-                    .set_status(format!("Yazdırma raporu açıldı: {}", tmp_path.display()), false);
+                self.state.set_status(
+                    format!(
+                        "{}: {}",
+                        tr_en("Yazdırma raporu açıldı", "Print report opened"),
+                        tmp_path.display()
+                    ),
+                    false,
+                );
             }
-            Err(e) => self
-                .state
-                .set_status(format!("Yazdırma raporu oluşturulamadı: {e}"), true),
+            Err(e) => self.state.set_status(
+                format!(
+                    "{}: {e}",
+                    tr_en("Yazdırma raporu oluşturulamadı", "Could not create print report")
+                ),
+                true,
+            ),
         }
     }
 
@@ -2914,12 +3257,20 @@ impl KalipEditorApp {
                 PendingDirtyAction::ExitQueue {
                     total_dirty, step, ..
                 } => format!(
-                    "{cur_title} ({step}/{total_dirty})\nDeğişiklikler kaydedilsin mi?"
+                    "{cur_title} ({step}/{total_dirty})\n{}",
+                    tr_en("Değişiklikler kaydedilsin mi?", "Save changes?")
                 ),
                 PendingDirtyAction::CloseActiveDoc | PendingDirtyAction::Exit => {
-                    format!("{cur_title} — Değişiklikler kaydedilsin mi?")
+                    format!(
+                        "{cur_title} — {}",
+                        tr_en("Değişiklikler kaydedilsin mi?", "Save changes?")
+                    )
                 }
-                _ => "Kesim değiştirildi. Değişiklikler kaydedilsin mi?".to_string(),
+                _ => tr_en(
+                    "Kesim değiştirildi. Değişiklikler kaydedilsin mi?",
+                    "Shape was modified. Save changes?",
+                )
+                .to_string(),
             };
             let modal_w = if is_multi_exit { 430.0 } else { 370.0 };
             let modal_h = if is_multi_exit { 134.0 } else { 124.0 };
@@ -2928,7 +3279,10 @@ impl KalipEditorApp {
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("dirty_confirm_modal"),
-                "Stoll Kalıp Editörü — Kaydedilsin mi?",
+                tr_en(
+                    "Stoll Kalıp Editörü — Kaydedilsin mi?",
+                    "Stoll Shape Editor — Save Changes?",
+                ),
                 &mut open,
                 vec2(modal_w, modal_h),
                 false,
@@ -2941,16 +3295,35 @@ impl KalipEditorApp {
                     });
                     ui.add_space(14.0);
                     if is_multi_exit {
-                        let row_w = 110.0 + 74.0 + 82.0 + 70.0 + 3.0 * 6.0;
+                        let row_w = 110.0 + 74.0 + 86.0 + 70.0 + 3.0 * 6.0;
                         let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.add_space(pad);
-                            let all_resp =
-                                win32_button(ui, "Tümünü Kaydet", vec2(110.0, 24.0), true);
-                            let yes_resp = win32_button(ui, "Kaydet", vec2(74.0, 24.0), true);
-                            let no_resp = win32_button(ui, "Kaydetme", vec2(82.0, 24.0), true);
-                            let cancel_resp = win32_button(ui, "İptal", vec2(70.0, 24.0), true);
+                            let all_resp = win32_button(
+                                ui,
+                                tr_en("Tümünü Kaydet", "Save All"),
+                                vec2(110.0, 24.0),
+                                true,
+                            );
+                            let yes_resp = win32_button(
+                                ui,
+                                tr_en("Kaydet", "Save"),
+                                vec2(74.0, 24.0),
+                                true,
+                            );
+                            let no_resp = win32_button(
+                                ui,
+                                tr_en("Kaydetme", "Don't Save"),
+                                vec2(86.0, 24.0),
+                                true,
+                            );
+                            let cancel_resp = win32_button(
+                                ui,
+                                tr_en("İptal", "Cancel"),
+                                vec2(70.0, 24.0),
+                                true,
+                            );
                             if all_resp.clicked() {
                                 choice = Some(3);
                             } else if yes_resp.clicked() {
@@ -2962,14 +3335,29 @@ impl KalipEditorApp {
                             }
                         });
                     } else {
-                        let row_w = 3.0 * 78.0 + 2.0 * 8.0;
+                        let row_w = 78.0 + 86.0 + 78.0 + 2.0 * 8.0;
                         let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.add_space(pad);
-                            let yes_resp = win32_button(ui, "Kaydet", vec2(78.0, 24.0), true);
-                            let no_resp = win32_button(ui, "Kaydetme", vec2(78.0, 24.0), true);
-                            let cancel_resp = win32_button(ui, "İptal", vec2(78.0, 24.0), true);
+                            let yes_resp = win32_button(
+                                ui,
+                                tr_en("Kaydet", "Save"),
+                                vec2(78.0, 24.0),
+                                true,
+                            );
+                            let no_resp = win32_button(
+                                ui,
+                                tr_en("Kaydetme", "Don't Save"),
+                                vec2(86.0, 24.0),
+                                true,
+                            );
+                            let cancel_resp = win32_button(
+                                ui,
+                                tr_en("İptal", "Cancel"),
+                                vec2(78.0, 24.0),
+                                true,
+                            );
                             if !yes_resp.has_focus()
                                 && !no_resp.has_focus()
                                 && !cancel_resp.has_focus()
@@ -3083,19 +3471,25 @@ impl KalipEditorApp {
                                 PendingDirtyAction::NewFile => self.do_new_file(),
                                 PendingDirtyAction::OpenShv => {
                                     self.prompt_open_dialog(
-                                        "Stoll mm Kalıbı (*.shv)",
+                                        tr_en("Stoll mm Kalıbı (*.shv)", "Stoll mm Shape (*.shv)"),
                                         &["shv", "shp"],
                                     );
                                 }
                                 PendingDirtyAction::OpenShp => {
                                     self.prompt_open_dialog(
-                                        "Stoll İlmek Kalıbı (*.shp)",
+                                        tr_en(
+                                            "Stoll İlmek Kalıbı (*.shp)",
+                                            "Stoll Stitch Shape (*.shp)",
+                                        ),
                                         &["shp", "shv"],
                                     );
                                 }
                                 PendingDirtyAction::OpenShpx => {
                                     self.prompt_open_dialog(
-                                        "Stoll Kalıp (*.shp, *.shv)",
+                                        tr_en(
+                                            "Stoll Kalıp (*.shp, *.shv)",
+                                            "Stoll Shape (*.shp, *.shv)",
+                                        ),
                                         &["shp", "shv"],
                                     );
                                 }
@@ -3127,7 +3521,10 @@ impl KalipEditorApp {
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("mirror_confirm_modal"),
-                "Stoll Kalıp Editörü — Aynalama",
+                tr_en(
+                    "Stoll Kalıp Editörü — Aynalama",
+                    "Stoll Shape Editor — Mirroring",
+                ),
                 &mut open,
                 vec2(360.0, 124.0),
                 false,
@@ -3137,8 +3534,11 @@ impl KalipEditorApp {
                     ui.add_space(6.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            egui::RichText::new("Sağ taraf sol tarafın aynası ile değiştirilsin mi?")
-                                .font(bold_font(11.5)),
+                            egui::RichText::new(tr_en(
+                                "Sağ taraf sol tarafın aynası ile değiştirilsin mi?",
+                                "Replace the right side with a mirror of the left side?",
+                            ))
+                            .font(bold_font(11.5)),
                         );
                     });
                     ui.add_space(14.0);
@@ -3147,8 +3547,10 @@ impl KalipEditorApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add_space(pad);
-                        let yes_resp = win32_button(ui, "Evet", vec2(74.0, 24.0), true);
-                        let no_resp = win32_button(ui, "Hayır", vec2(74.0, 24.0), true);
+                        let yes_resp =
+                            win32_button(ui, tr_en("Evet", "Yes"), vec2(74.0, 24.0), true);
+                        let no_resp =
+                            win32_button(ui, tr_en("Hayır", "No"), vec2(74.0, 24.0), true);
                         if !yes_resp.has_focus() && !no_resp.has_focus() {
                             yes_resp.request_focus();
                         }
@@ -3184,14 +3586,20 @@ impl KalipEditorApp {
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("external_import_modal"),
-                "Harici tablodan ekle (CSV / TSV)",
+                tr_en(
+                    "Harici tablodan ekle (CSV / TSV)",
+                    "Import from external table (CSV / TSV)",
+                ),
                 &mut open,
                 vec2(430.0, 250.0),
                 true,
                 false,
                 false,
                 |ui| {
-                    ui.label("Her satır: Boy;En [;BoyBas;EnBas;Faktör;Yorum]");
+                    ui.label(tr_en(
+                        "Her satır: Boy;En [;BoyBas;EnBas;Faktör;Yorum]",
+                        "Each row: Height;Width [;HeightStep;WidthStep;Factor;Comment]",
+                    ));
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
                         ui.add_sized(
@@ -3202,11 +3610,23 @@ impl KalipEditorApp {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if win32_button(ui, "Dosyadan Yükle...", vec2(115.0, 22.0), true).clicked()
+                        if win32_button(
+                            ui,
+                            tr_en("Dosyadan Yükle...", "Load from File..."),
+                            vec2(118.0, 22.0),
+                            true,
+                        )
+                        .clicked()
                         {
                             let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
-        if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("Tablo (*.csv, *.tsv, *.txt)", &["csv", "tsv", "txt"])
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter(
+                                    tr_en(
+                                        "Tablo (*.csv, *.tsv, *.txt)",
+                                        "Table (*.csv, *.tsv, *.txt)",
+                                    ),
+                                    &["csv", "tsv", "txt"],
+                                )
                                 .pick_file()
                             {
                                 if let Ok(txt) = std::fs::read_to_string(&p) {
@@ -3214,10 +3634,24 @@ impl KalipEditorApp {
                                 }
                             }
                         }
-                        if win32_button(ui, "Çizgileri Ekle", vec2(96.0, 22.0), true).clicked() {
+                        if win32_button(
+                            ui,
+                            tr_en("Çizgileri Ekle", "Add Lines"),
+                            vec2(96.0, 22.0),
+                            true,
+                        )
+                        .clicked()
+                        {
                             do_import = true;
                         }
-                        if win32_button(ui, "İptal", vec2(68.0, 22.0), true).clicked() {
+                        if win32_button(
+                            ui,
+                            tr_en("İptal", "Cancel"),
+                            vec2(68.0, 22.0),
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.state.external_import_open = false;
                         }
                     });
@@ -3235,14 +3669,26 @@ impl KalipEditorApp {
                     false,
                 );
                 if added > 0 {
-                    self.undo.push("Harici tablo içe aktar", &snapshot);
+                    self.undo
+                        .push(tr_en("Harici tablo içe aktar", "Import external table"), &snapshot);
                     auto_sync_closing_lines(&mut self.doc);
                     self.clamp_selection_after_doc_change();
-                    self.state
-                        .set_status(format!("{added} çizgi harici tablodan eklendi."), false);
+                    self.state.set_status(
+                        if is_en() {
+                            format!("{added} line(s) added from external table.")
+                        } else {
+                            format!("{added} çizgi harici tablodan eklendi.")
+                        },
+                        false,
+                    );
                 } else {
-                    self.state
-                        .set_status("Geçerli sayısal satır bulunamadı (Boy;En).", true);
+                    self.state.set_status(
+                        tr_en(
+                            "Geçerli sayısal satır bulunamadı (Boy;En).",
+                            "No valid numeric rows found (Height;Width).",
+                        ),
+                        true,
+                    );
                 }
                 self.state.external_import_open = false;
             }
@@ -3259,7 +3705,7 @@ impl KalipEditorApp {
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("print_preview_modal"),
-                "Sayfa görünümü",
+                tr_en("Sayfa görünümü", "Print Preview"),
                 &mut open,
                 vec2(550.0, 370.0),
                 true,
@@ -3267,18 +3713,32 @@ impl KalipEditorApp {
                 false,
                 |ui| {
                     let name = if self.doc.header.name.is_empty() {
-                        "Yeni"
+                        tr_en("Yeni", "New")
                     } else {
                         &self.doc.header.name
                     };
-                    ui.label(egui::RichText::new(format!("Kalıp: {name}")).font(bold_font(12.5)));
-                    ui.label(format!(
-                        "İlmek Yoğunluğu ({:.0} mm): En {:.2}  |  Boy {:.2}   •   Eleman sayısı: {}",
-                        self.doc.header.density_base_mm,
-                        self.doc.header.density_x,
-                        self.doc.header.density_y,
-                        self.doc.elements.len()
-                    ));
+                    ui.label(
+                        egui::RichText::new(format!("{}: {name}", tr_en("Kalıp", "Shape")))
+                            .font(bold_font(12.5)),
+                    );
+                    let summary_line = if is_en() {
+                        format!(
+                            "Stitch Density ({:.0} mm): Width {:.2}  |  Height {:.2}   •   Elements: {}",
+                            self.doc.header.density_base_mm,
+                            self.doc.header.density_x,
+                            self.doc.header.density_y,
+                            self.doc.elements.len()
+                        )
+                    } else {
+                        format!(
+                            "İlmek Yoğunluğu ({:.0} mm): En {:.2}  |  Boy {:.2}   •   Eleman sayısı: {}",
+                            self.doc.header.density_base_mm,
+                            self.doc.header.density_x,
+                            self.doc.header.density_y,
+                            self.doc.elements.len()
+                        )
+                    };
+                    ui.label(summary_line);
                     ui.separator();
                     if let Some(el) = self.doc.elements.get(self.state.selected_elem) {
                         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -3288,13 +3748,13 @@ impl KalipEditorApp {
                                 .show(ui, |ui| {
                                     for h in [
                                         "No.",
-                                        "Boy",
-                                        "En",
-                                        "Bas.Y",
-                                        "Bas.X",
-                                        "Faktör",
-                                        "Fonksiyon",
-                                        "Yorum",
+                                        tr_en("Boy", "Height"),
+                                        tr_en("En", "Width"),
+                                        tr_en("Bas.Y", "Step Y"),
+                                        tr_en("Bas.X", "Step X"),
+                                        tr_en("Faktör", "Factor"),
+                                        tr_en("Fonksiyon", "Function"),
+                                        tr_en("Yorum", "Comment"),
                                     ] {
                                         ui.label(egui::RichText::new(h).font(bold_font(10.5)));
                                     }
@@ -3317,10 +3777,14 @@ impl KalipEditorApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if win32_button(ui, "Yazdır...", vec2(84.0, 22.0), true).clicked() {
+                        if win32_button(ui, tr_en("Yazdır...", "Print..."), vec2(84.0, 22.0), true)
+                            .clicked()
+                        {
                             do_print = true;
                         }
-                        if win32_button(ui, "Kapat", vec2(68.0, 22.0), true).clicked() {
+                        if win32_button(ui, tr_en("Kapat", "Close"), vec2(68.0, 22.0), true)
+                            .clicked()
+                        {
                             self.state.print_preview_open = false;
                         }
                     });
@@ -3354,7 +3818,10 @@ impl KalipEditorApp {
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("about_modal"),
-                "Stoll Kalıp Editörü — Hakkında & Güncellemeler",
+                tr_en(
+                    "Stoll Kalıp Editörü — Hakkında & Güncellemeler",
+                    "Stoll Shape Editor — About & Updates",
+                ),
                 &mut open,
                 modal_size,
                 false,
@@ -3372,22 +3839,27 @@ impl KalipEditorApp {
                             ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "Stoll Kalıp Editörü - {CURRENT_VERSION}"
+                                    "{} - {CURRENT_VERSION}",
+                                    tr_en("Stoll Kalıp Editörü", "Stoll Shape Editor")
                                 ))
                                 .font(bold_font(15.0))
                                 .color(colors::TEXT_BLACK),
                             );
                             ui.label(
-                                egui::RichText::new(
+                                egui::RichText::new(tr_en(
                                     "Stoll .shp / .shv Kalıp Editörü • Açık Kaynak (MIT)",
-                                )
+                                    "Stoll .shp / .shv Shape Editor • Open Source (MIT)",
+                                ))
                                 .font(regular_font(11.5))
                                 .color(colors::TEXT_SECONDARY),
                             );
                             ui.label(
-                                egui::RichText::new("Geliştirici: Gökhan Yücel")
-                                    .font(regular_font(11.0))
-                                    .color(colors::TEXT_SECONDARY),
+                                egui::RichText::new(tr_en(
+                                    "Geliştirici: Gökhan Yücel",
+                                    "Developer: Gökhan Yücel",
+                                ))
+                                .font(regular_font(11.0))
+                                .color(colors::TEXT_SECONDARY),
                             );
                         });
                     });
@@ -3404,9 +3876,10 @@ impl KalipEditorApp {
                             ui.set_width(ui.available_width());
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(
+                                    egui::RichText::new(tr_en(
                                         "Bu yazılım Gökhan Yücel tarafından geliştirilmiş olup, sektörün ücretsiz ve sınırsız kullanımına sunulmuştur. Aşağıdaki butonlardan yaşadığınız hataları, eksiklikleri veya gelişmesini istediğiniz özellikleri bildirebilir, yazılımı beğendiyseniz GitHub sayfasından yıldız vererek puanlayabilirsiniz.",
-                                    )
+                                        "This software was developed by Gökhan Yücel and is provided free and unrestricted for industry use. You can report bugs, missing features, or suggestions using the buttons below, and if you like the software, please star it on GitHub.",
+                                    ))
                                     .font(regular_font(11.0))
                                     .color(Color32::from_rgb(0x0C, 0x4A, 0x6E)),
                                 )
@@ -3426,25 +3899,46 @@ impl KalipEditorApp {
                             ui.set_width(ui.available_width());
                             let (title_text, desc_text, status_col) = match &status_snapshot {
                                 UpdateStatus::Idle | UpdateStatus::Checking => (
-                                    "Güncelleme Denetleniyor...".to_string(),
-                                    "GitHub üzerinden en güncel sürüm kontrol ediliyor...".to_string(),
+                                    tr_en("Güncelleme Denetleniyor...", "Checking for Updates...")
+                                        .to_string(),
+                                    tr_en(
+                                        "GitHub üzerinden en güncel sürüm kontrol ediliyor...",
+                                        "Checking GitHub for the latest release...",
+                                    )
+                                    .to_string(),
                                     colors::TEXT_SECONDARY,
                                 ),
                                 UpdateStatus::UpToDate => (
-                                    "Sürümünüz Güncel".to_string(),
-                                    format!(
-                                        "Harika! En güncel sürümü kullanıyorsunuz ({CURRENT_VERSION})."
-                                    ),
+                                    tr_en("Sürümünüz Güncel", "Up to Date").to_string(),
+                                    if is_en() {
+                                        format!("Great! You are running the latest version ({CURRENT_VERSION}).")
+                                    } else {
+                                        format!(
+                                            "Harika! En güncel sürümü kullanıyorsunuz ({CURRENT_VERSION})."
+                                        )
+                                    },
                                     colors::STATUS_OK_GREEN,
                                 ),
                                 UpdateStatus::UpdateAvailable(info) => (
-                                    format!("Yeni Sürüm Mevcut: {}!", info.tag_name),
-                                    "Yeni bir güncelleme bulundu. İndir butonuna tıklayarak en son sürüme geçebilirsiniz.".to_string(),
+                                    if is_en() {
+                                        format!("New Version Available: {}!", info.tag_name)
+                                    } else {
+                                        format!("Yeni Sürüm Mevcut: {}!", info.tag_name)
+                                    },
+                                    tr_en(
+                                        "Yeni bir güncelleme bulundu. İndir butonuna tıklayarak en son sürüme geçebilirsiniz.",
+                                        "A new update is available. Click Download to upgrade to the latest version.",
+                                    )
+                                    .to_string(),
                                     Color32::from_rgb(0x02, 0x84, 0xC7),
                                 ),
                                 UpdateStatus::Unavailable(err) => (
-                                    "Güncelleme Durumu".to_string(),
-                                    format!("Mevcut sürümünüz: {CURRENT_VERSION}. ({err})"),
+                                    tr_en("Güncelleme Durumu", "Update Status").to_string(),
+                                    if is_en() {
+                                        format!("Current version: {CURRENT_VERSION}. ({err})")
+                                    } else {
+                                        format!("Mevcut sürümünüz: {CURRENT_VERSION}. ({err})")
+                                    },
                                     colors::TEXT_SECONDARY,
                                 ),
                             };
@@ -3476,7 +3970,7 @@ impl KalipEditorApp {
                                             if let UpdateStatus::UpdateAvailable(info) = &status_snapshot {
                                                 if win32_button(
                                                     ui,
-                                                    "Tarayıcıdan",
+                                                    tr_en("Tarayıcıdan", "Browser"),
                                                     vec2(82.0, 24.0),
                                                     !su_snapshot.is_busy(),
                                                 )
@@ -3490,7 +3984,7 @@ impl KalipEditorApp {
                                                     && !su_snapshot.is_busy();
                                             if win32_button(
                                                 ui,
-                                                "Denetle",
+                                                tr_en("Denetle", "Check"),
                                                 vec2(72.0, 24.0),
                                                 can_check,
                                             )
@@ -3506,9 +4000,9 @@ impl KalipEditorApp {
                                     ui.add_space(6.0);
                                     ui.horizontal(|ui| {
                                         let btn_lbl = if su_snapshot.is_busy() {
-                                            "Güncelleniyor..."
+                                            tr_en("Güncelleniyor...", "Updating...")
                                         } else {
-                                            "Şimdi İndir ve Güncelle"
+                                            tr_en("Şimdi İndir ve Güncelle", "Download & Update Now")
                                         };
                                         let upd_btn = egui::Button::new(
                                             egui::RichText::new(btn_lbl)
@@ -3551,9 +4045,12 @@ impl KalipEditorApp {
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.label(
-                                                egui::RichText::new("Sürüm Notları:")
-                                                    .font(bold_font(10.5))
-                                                    .color(colors::TEXT_SECONDARY),
+                                                egui::RichText::new(tr_en(
+                                                    "Sürüm Notları:",
+                                                    "Release Notes:",
+                                                ))
+                                                .font(bold_font(10.5))
+                                                .color(colors::TEXT_SECONDARY),
                                             );
                                             egui::ScrollArea::vertical()
                                                 .max_height(76.0)
@@ -3578,7 +4075,7 @@ impl KalipEditorApp {
                                     if !is_ignored {
                                         if win32_button(
                                             ui,
-                                            "Bu sürümü gizle",
+                                            tr_en("Bu sürümü gizle", "Hide this version"),
                                             vec2(138.0, 22.0),
                                             true,
                                         )
@@ -3592,15 +4089,16 @@ impl KalipEditorApp {
                                         }
                                     } else {
                                         ui.label(
-                                            egui::RichText::new(
+                                            egui::RichText::new(tr_en(
                                                 "Araç çubuğu rozeti bu sürüm için gizlendi.",
-                                            )
+                                                "Toolbar badge is hidden for this version.",
+                                            ))
                                             .font(regular_font(10.5))
                                             .color(colors::TEXT_SECONDARY),
                                         );
                                         if win32_button(
                                             ui,
-                                            "Rozeti Göster",
+                                            tr_en("Rozeti Göster", "Show Badge"),
                                             vec2(96.0, 22.0),
                                             true,
                                         )
@@ -3626,7 +4124,10 @@ impl KalipEditorApp {
                     win32_checkbox(
                         ui,
                         &mut telemetry_on,
-                        "Anonim kullanım istatistiği gönder (günde 1 kez: sürüm, ülke/şehir; kişisel veri içermez)",
+                        tr_en(
+                            "Anonim kullanım istatistiği gönder (günde 1 kez: sürüm, ülke/şehir; kişisel veri içermez)",
+                            "Send anonymous usage statistics (once daily: version, country/city; no personal data)",
+                        ),
                     );
                     if telemetry_on != prev_telemetry_on {
                         self.state.user_settings.telemetry_opt_out_version = if telemetry_on {
@@ -3645,22 +4146,33 @@ impl KalipEditorApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if win32_button(ui, "GitHub", vec2(74.0, 24.0), true)
-                            .on_hover_text(
+                            .on_hover_text(tr_en(
                                 "Açılan GitHub sayfasında sağ üstteki Star (★) butonuna tıklayarak destek olabilirsiniz",
-                            )
+                                "Support the project by clicking the Star (★) button at the top right of the GitHub page",
+                            ))
                             .clicked()
                         {
                             open_url_in_browser(GITHUB_REPO_URL);
                         }
-                        if win32_button(ui, "Hata / Öneri Bildir", vec2(126.0, 24.0), true)
-                            .on_hover_text("GitHub Issues sayfasında hata veya öneri paylaşın")
-                            .clicked()
+                        if win32_button(
+                            ui,
+                            tr_en("Hata / Öneri Bildir", "Report Bug / Idea"),
+                            vec2(126.0, 24.0),
+                            true,
+                        )
+                        .on_hover_text(tr_en(
+                            "GitHub Issues sayfasında hata veya öneri paylaşın",
+                            "Report a bug or share a suggestion on GitHub Issues",
+                        ))
+                        .clicked()
                         {
                             open_url_in_browser(&format!("{GITHUB_REPO_URL}/issues"));
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if win32_button(ui, "Tamam", vec2(78.0, 24.0), true).clicked() {
+                            if win32_button(ui, tr_en("Tamam", "OK"), vec2(78.0, 24.0), true)
+                                .clicked()
+                            {
                                 self.state.about_open = false;
                             }
                         });
@@ -3695,7 +4207,10 @@ impl KalipEditorApp {
                 show_studio_modal_window(
                     ctx,
                     egui::Id::new("preset_takeover_modal"),
-                    "Stoll Kalıp Editörü — Standart Özellikler",
+                    tr_en(
+                        "Stoll Kalıp Editörü — Standart Özellikler",
+                        "Stoll Shape Editor — Standard Attributes",
+                    ),
                     &mut open,
                     vec2(430.0, 136.0),
                     false,
@@ -3704,14 +4219,20 @@ impl KalipEditorApp {
                     |ui| {
                         ui.add_space(6.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
+                            let q_txt = if is_en() {
+                                format!(
+                                    "Apply standard attributes \"{}\" to Row {}?",
+                                    preset.display_name,
+                                    req.row_idx + 1
+                                )
+                            } else {
+                                format!(
                                     "\"{}\" standart özellikleri Satır {} üzerine devralınsın mı?",
                                     preset.display_name,
                                     req.row_idx + 1
-                                ))
-                                .font(bold_font(11.5)),
-                            );
+                                )
+                            };
+                            ui.label(egui::RichText::new(q_txt).font(bold_font(11.5)));
                         });
                         ui.add_space(14.0);
                         let row_w = 78.0 + 148.0 + 74.0 + 2.0 * 8.0;
@@ -3719,14 +4240,23 @@ impl KalipEditorApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.add_space(pad);
-                            let yes_btn = egui::Button::new("Evet")
+                            let yes_btn = egui::Button::new(tr_en("Evet", "Yes"))
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                                 .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
                                 .corner_radius(CornerRadius::ZERO);
                             let yes_r = ui.add_sized(vec2(78.0, 24.0), yes_btn);
-                            let only_r =
-                                win32_button(ui, "Hayır (Yalnızca Yorum)", vec2(148.0, 24.0), true);
-                            let cancel_r = win32_button(ui, "İptal", vec2(74.0, 24.0), true);
+                            let only_r = win32_button(
+                                ui,
+                                tr_en("Hayır (Yalnızca Yorum)", "No (Comment Only)"),
+                                vec2(148.0, 24.0),
+                                true,
+                            );
+                            let cancel_r = win32_button(
+                                ui,
+                                tr_en("İptal", "Cancel"),
+                                vec2(74.0, 24.0),
+                                true,
+                            );
                             if !yes_r.has_focus() && !only_r.has_focus() && !cancel_r.has_focus() {
                                 yes_r.request_focus();
                             }
@@ -3784,16 +4314,24 @@ impl KalipEditorApp {
                             auto_sync_closing_lines(&mut self.doc);
                             self.doc.dirty = true;
                             self.state.set_status(
-                                format!(
-                                    "Satır {} için '{}' özellikleri devralındı.",
-                                    req.row_idx + 1,
-                                    preset.display_name
-                                ),
+                                if is_en() {
+                                    format!(
+                                        "Attributes '{}' applied to Row {}.",
+                                        preset.display_name,
+                                        req.row_idx + 1
+                                    )
+                                } else {
+                                    format!(
+                                        "Satır {} için '{}' özellikleri devralındı.",
+                                        req.row_idx + 1,
+                                        preset.display_name
+                                    )
+                                },
                                 false,
                             );
                         }
                         2 => {
-                            self.push_undo("Yorum değiştir");
+                            self.push_undo(tr_en("Yorum değiştir", "Edit comment"));
                             if let Some(el) = self.doc.elements.get_mut(req.elem_idx) {
                                 if let Some(target) = el.lines_mut(req.side).get_mut(req.row_idx) {
                                     target.comment = preset_name;
@@ -3804,7 +4342,11 @@ impl KalipEditorApp {
                             }
                             self.doc.dirty = true;
                             self.state.set_status(
-                                format!("Satır {} yorumu güncellendi.", req.row_idx + 1),
+                                if is_en() {
+                                    format!("Row {} comment updated.", req.row_idx + 1)
+                                } else {
+                                    format!("Satır {} yorumu güncellendi.", req.row_idx + 1)
+                                },
                                 false,
                             );
                         }
@@ -3820,11 +4362,11 @@ impl KalipEditorApp {
         if self.state.help_open {
             let mut open = self.state.help_open;
             let tabs = [
-                "Genel & Çoklu Kalıp",
-                "Tablo & Yönergeler",
-                "Çizgi Editörü & Modüller",
-                "Karşılaştırma",
-                "Kısayollar",
+                tr_en("Genel & Çoklu Kalıp", "General & Multi-Shape"),
+                tr_en("Tablo & Yönergeler", "Table & Directives"),
+                tr_en("Çizgi Editörü & Modüller", "Line Editor & Modules"),
+                tr_en("Karşılaştırma", "Compare"),
+                tr_en("Kısayollar", "Shortcuts"),
             ];
             if self.state.help_active_tab >= tabs.len() {
                 self.state.help_active_tab = 0;
@@ -3833,7 +4375,10 @@ impl KalipEditorApp {
             show_studio_modal_window(
                 ctx,
                 egui::Id::new("help_modal"),
-                "Stoll Kalıp Editörü — Yardım ve Kullanım Kılavuzu (F1)",
+                tr_en(
+                    "Stoll Kalıp Editörü — Yardım ve Kullanım Kılavuzu (F1)",
+                    "Stoll Shape Editor — Help & User Guide (F1)",
+                ),
                 &mut open,
                 vec2(660.0, 470.0),
                 false,
@@ -3888,143 +4433,286 @@ impl KalipEditorApp {
                                 0 => {
                                     help_section(
                                         ui,
-                                        "Dosya Formatları & Uyumluluk",
-                                        &[
-                                            "Orijinal Stoll M1plus .shp (İlmek/May) ve .shv (mm) kalıplarını kayıpsız (OLE2/CFB) açar ve kaydeder.",
-                                            "DXF kontur içe aktarma, harici tablo (.csv/.tsv) alma ve CSV / yazdırılabilir HTML dışa aktarma destekler.",
-                                            "Ayarlar -> M1plus Entegrasyonu ile kurulu M1plus sürümünde varsayılan kalıp editörü olarak atanabilir (orijinal editör yedeklenir).",
-                                        ],
+                                        tr_en(
+                                            "Dosya Formatları & Uyumluluk",
+                                            "File Formats & Compatibility",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Opens and saves original Stoll M1plus .shp (Stitches/Rows) and .shv (mm) shapes losslessly (OLE2/CFB).",
+                                                "Supports DXF contour import, external table (.csv/.tsv) import, and CSV / printable HTML export.",
+                                                "In Settings -> M1plus Integration, you can assign this editor as the default shape editor in M1plus (original editor is backed up).",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Orijinal Stoll M1plus .shp (İlmek/May) ve .shv (mm) kalıplarını kayıpsız (OLE2/CFB) açar ve kaydeder.",
+                                                "DXF kontur içe aktarma, harici tablo (.csv/.tsv) alma ve CSV / yazdırılabilir HTML dışa aktarma destekler.",
+                                                "Ayarlar -> M1plus Entegrasyonu ile kurulu M1plus sürümünde varsayılan kalıp editörü olarak atanabilir (orijinal editör yedeklenir).",
+                                            ]
+                                        },
                                     );
                                     help_section(
                                         ui,
-                                        "Çoklu Kalıp & Pencere Menüsü",
-                                        &[
-                                            "Dosya -> Aç penceresinde birden fazla kalıp seçebilir veya Windows Gezgini'nde çoklu dosya seçip sağ tık -> Aç ile tek editörde açabilirsiniz.",
-                                            "Açık tüm kalıplar üstteki Pencere menüsünde numaralı listelenir; her kalıp kendi Geri Al/İleri Al geçmişini ve seçimini izole tutar.",
-                                            "Ctrl+Tab / Ctrl+Shift+Tab ile açık kalıplar arasında hızla geçiş yapılır; Ctrl+Shift+S tüm değiştirilmiş kalıpları tek seferde kaydeder.",
-                                            "Kaydedilmemiş birden fazla kalıp varken çıkıldığında her biri sırayla sorulur veya 'Tümünü Kaydet' ile tek tıkla kaydedilir.",
-                                        ],
+                                        tr_en(
+                                            "Çoklu Kalıp & Pencere Menüsü",
+                                            "Multi-Shape & Window Menu",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Select multiple shapes in File -> Open, or select multiple files in Windows Explorer and open them in a single editor.",
+                                                "All open shapes are listed in the Window menu; each shape keeps its own isolated Undo/Redo history and selection.",
+                                                "Use Ctrl+Tab / Ctrl+Shift+Tab to switch open shapes quickly; Ctrl+Shift+S saves all modified shapes at once.",
+                                                "When exiting with multiple unsaved shapes, each is prompted in turn or you can click 'Save All' in one click.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Dosya -> Aç penceresinde birden fazla kalıp seçebilir veya Windows Gezgini'nde çoklu dosya seçip sağ tık -> Aç ile tek editörde açabilirsiniz.",
+                                                "Açık tüm kalıplar üstteki Pencere menüsünde numaralı listelenir; her kalıp kendi Geri Al/İleri Al geçmişini ve seçimini izole tutar.",
+                                                "Ctrl+Tab / Ctrl+Shift+Tab ile açık kalıplar arasında hızla geçiş yapılır; Ctrl+Shift+S tüm değiştirilmiş kalıpları tek seferde kaydeder.",
+                                                "Kaydedilmemiş birden fazla kalıp varken çıkıldığında her biri sırayla sorulur veya 'Tümünü Kaydet' ile tek tıkla kaydedilir.",
+                                            ]
+                                        },
                                     );
                                     help_section(
                                         ui,
-                                        "Şablonlar (Stoll & Kendinin / Özel)",
-                                        &[
-                                            "M1plus kuruluysa aktif sürümün ConfigData\\defaultform.shp ve defaultform_user.shp dosyalarıyla birebir senkron çalışır (tüm sürümler otomatik tanınır).",
-                                            "Ayarlar'dan seçili satırı doğrudan kendi özel şablonunuz olarak kaydedebilir veya silebilirsiniz.",
-                                        ],
+                                        tr_en(
+                                            "Şablonlar (Stoll & Kendinin / Özel)",
+                                            "Templates (Stoll & Own / Custom)",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "When M1plus is installed, stays in sync with ConfigData\\defaultform.shp and defaultform_user.shp (all versions auto-detected).",
+                                                "From Settings, you can save the selected row directly as your own custom template or delete it.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "M1plus kuruluysa aktif sürümün ConfigData\\defaultform.shp ve defaultform_user.shp dosyalarıyla birebir senkron çalışır (tüm sürümler otomatik tanınır).",
+                                                "Ayarlar'dan seçili satırı doğrudan kendi özel şablonunuz olarak kaydedebilir veya silebilirsiniz.",
+                                            ]
+                                        },
                                     );
                                 }
                                 1 => {
                                     help_section(
                                         ui,
-                                        "Tablo Düzenleme & Birimler",
-                                        &[
-                                            "Üst araç çubuğundaki '1 cm Yoğunluk' (En × Boy) değiştiğinde cm görünümleri ve orantılı dönüşümler anında güncellenir.",
-                                            "Tablo başlığından 'İğne / May' veya 'cm' görünümü arasında anında geçiş yapılabilir.",
-                                            "Çizgiler-Giriş menüsünden 'Sağa + / Sola -' veya 'Arttır + / Reglan -' işaret kuralı seçilebilir (kalıcı olarak hatırlanır).",
-                                            "'Detaylar' açıldığında Boy Basamak, En Basamak, Faktör, Boy/En Arta kalan ve Grup sütunları orijinal Stoll hesabıyla salt-okunur görüntülenir.",
-                                        ],
+                                        tr_en(
+                                            "Tablo Düzenleme & Birimler",
+                                            "Table Editing & Units",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Changing '1 cm Density' (Width × Height) on the top toolbar immediately updates cm views and proportional conversions.",
+                                                "Toggle between 'Sts / Rows' and 'cm' directly in the table header.",
+                                                "Choose '+: To the right / -: To the left' or '+: Widening / -: Narrowing' sign convention from Lines-Input menu (saved persistently).",
+                                                "Enabling 'Details' displays Height Step, Width Step, Factor, Height/Width Remainder and Group columns matching Stoll calculation.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Üst araç çubuğundaki '1 cm Yoğunluk' (En × Boy) değiştiğinde cm görünümleri ve orantılı dönüşümler anında güncellenir.",
+                                                "Tablo başlığından 'İğne / May' veya 'cm' görünümü arasında anında geçiş yapılabilir.",
+                                                "Çizgiler-Giriş menüsünden 'Sağa + / Sola -' veya 'Arttır + / Reglan -' işaret kuralı seçilebilir (kalıcı olarak hatırlanır).",
+                                                "'Detaylar' açıldığında Boy Basamak, En Basamak, Faktör, Boy/En Arta kalan ve Grup sütunları orijinal Stoll hesabıyla salt-okunur görüntülenir.",
+                                            ]
+                                        },
                                     );
                                     help_section(
                                         ui,
-                                        "Yorum Sütunu Asansörü & Standart Özellik Devralma",
-                                        &[
-                                            "Yorum hücresinin sol kısmına tıklayarak serbest yorum metni yazabilirsiniz.",
-                                            "Sağdaki '▾' asansörüne tıklandığında aktif şablon (Stoll veya Kendinin/Özel) listesi açılır ve satıra uyan şablon işaretli görünür.",
-                                            "Listeden şablon seçildiğinde 'Standart özellikler devralınsın mı?' onayı çıkar: Evet tüm örgü modüllerini + yorumu uygular, Hayır yalnızca yorumu değiştirir.",
-                                        ],
+                                        tr_en(
+                                            "Yorum Sütunu Asansörü & Standart Özellik Devralma",
+                                            "Comment Column Dropdown & Standard Attributes",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Click the left side of the Comment cell to enter free-form comment text.",
+                                                "Click the '▾' dropdown on the right to open the active template list (Stoll or Own/Custom) with the matching template checked.",
+                                                "Selecting a template prompts 'Apply standard attributes?': Yes applies all knitting modules + comment, No changes only the comment.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Yorum hücresinin sol kısmına tıklayarak serbest yorum metni yazabilirsiniz.",
+                                                "Sağdaki '▾' asansörüne tıklandığında aktif şablon (Stoll veya Kendinin/Özel) listesi açılır ve satıra uyan şablon işaretli görünür.",
+                                                "Listeden şablon seçildiğinde 'Standart özellikler devralınsın mı?' onayı çıkar: Evet tüm örgü modüllerini + yorumu uygular, Hayır yalnızca yorumu değiştirir.",
+                                            ]
+                                        },
                                     );
                                     help_section(
                                         ui,
-                                        "Yönergeler (Reglan, Artırma, Boy) & Elemanlar",
-                                        &[
-                                            "Üst özet şeridindeki Reglan, Artırma ve Boy asansörleri değiştirildiğinde seçili satır(lar)ın basamaklamasına anında uygulanır (Ctrl+Z ile geri alınabilir).",
-                                            "Sol alttaki Elemanlar şeridinden Ana Kesim, Yaka Kesimi, Kol Oyuntusu, Tiktak, Pens ve İşaretleme elemanları eklenebilir; göz ikonu tüm elemanları birlikte gösterir.",
-                                            "Aynalama açıkken Sol çizgilerde yapılan her değişiklik Sağ çizgilere otomatik yansıtılır.",
-                                        ],
+                                        tr_en(
+                                            "Yönergeler (Reglan, Artırma, Boy) & Elemanlar",
+                                            "Directives (Narrowing, Widening, Height) & Elements",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Changing Narrowing, Widening or Height dropdowns in the top summary strip immediately applies to selected row(s) stepping (undoable via Ctrl+Z).",
+                                                "Use the Elements strip at bottom-left to add Basic shape, Neckline, Hole, Gore, Dart and Marking elements; the eye icon shows all elements together.",
+                                                "When Mirroring is enabled, every change to Left lines is automatically mirrored to Right lines.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Üst özet şeridindeki Reglan, Artırma ve Boy asansörleri değiştirildiğinde seçili satır(lar)ın basamaklamasına anında uygulanır (Ctrl+Z ile geri alınabilir).",
+                                                "Sol alttaki Elemanlar şeridinden Ana Kesim, Yaka Kesimi, Kol Oyuntusu, Tiktak, Pens ve İşaretleme elemanları eklenebilir; göz ikonu tüm elemanları birlikte gösterir.",
+                                                "Aynalama açıkken Sol çizgilerde yapılan her değişiklik Sağ çizgilere otomatik yansıtılır.",
+                                            ]
+                                        },
                                     );
                                 }
                                 2 => {
                                     help_section(
                                         ui,
-                                        "Çizgi Editörü (Kavis & Eğri Tasarımı)",
-                                        &[
-                                            "Tablodaki Kavis sütununa tıklayarak bağımsız Çizgi Editörü penceresini açabilirsiniz (her zaman Kalıp Editörü üzerinde durur).",
-                                            "Düz çizgi, Basamak, J-eğrisi, Ters J ve S-eğrisi otomatik kapalı adım tabloları üretir; 'Çift May', 'Tek Sistem', 'Min May' ve 'Kavis derinliği' desteklenir.",
-                                            "Sağdaki canlı grafikte sağ tıkla kontrol noktası ekleyip sürükleyerek özel kavis çizebilir, .FormCurve dosyası yükleyip kaydedebilirsiniz.",
-                                        ],
+                                        tr_en(
+                                            "Çizgi Editörü (Kavis & Eğri Tasarımı)",
+                                            "Line Editor (Curve & Step Design)",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Click the Curve column in the table to open the floating Line Editor window (stays on top of the Shape Editor).",
+                                                "Line, Step, J-curve, Reverse J and S-curve generate closed step tables automatically; supports 'Even rows', 'Single system', 'Min rows' and 'Curve depth'.",
+                                                "Right-click the live graph on the right to add/drag control points for custom curves, and load/save .FormCurve files.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Tablodaki Kavis sütununa tıklayarak bağımsız Çizgi Editörü penceresini açabilirsiniz (her zaman Kalıp Editörü üzerinde durur).",
+                                                "Düz çizgi, Basamak, J-eğrisi, Ters J ve S-eğrisi otomatik kapalı adım tabloları üretir; 'Çift May', 'Tek Sistem', 'Min May' ve 'Kavis derinliği' desteklenir.",
+                                                "Sağdaki canlı grafikte sağ tıkla kontrol noktası ekleyip sürükleyerek özel kavis çizebilir, .FormCurve dosyası yükleyip kaydedebilirsiniz.",
+                                            ]
+                                        },
                                     );
                                     help_section(
                                         ui,
-                                        "Çizgi Özellikleri & M1plus'tan Modül Sürükle-Bırak",
-                                        &[
-                                            "Fonksiyon hücresine veya Çizgi Editörü içindeki özellik butonuna tıklayarak 8 sekmeli (Genel, Reglan, Artırma, Remayözleme, Kenar düzeltme, Başlama, Bitiş, Bağlantılar) pencereyi açabilirsiniz.",
-                                            "Stoll M1plus Modül Gezgini'nden herhangi bir modülü sürükleyip 6 modül sekmesinin tamamında soldaki 'Modül düzeni' örgü türü satırlarına veya sağdaki 'Modül:' asansörüne bırakabilirsiniz.",
-                                            "Stoll veritabanı dışındaki desen içi yerel modüller de adıyla otomatik tanınır ve .shp dosyasına kaydedilir.",
-                                        ],
+                                        tr_en(
+                                            "Çizgi Özellikleri & M1plus'tan Modül Sürükle-Bırak",
+                                            "Line Properties & Drag-and-Drop from M1plus",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Click a Function cell or the properties button in Line Editor to open the 8-tab window (General, Narrowing, Widening, Bind-off, Fade-out, Start, End, Connections).",
+                                                "Drag any module from Stoll M1plus Module Explorer and drop it onto structure rows in 'Module arrangement' or the 'Module:' dropdown across all 6 module tabs.",
+                                                "Pattern-local modules outside the Stoll database are also recognized automatically by name and saved into the .shp file.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Fonksiyon hücresine veya Çizgi Editörü içindeki özellik butonuna tıklayarak 8 sekmeli (Genel, Reglan, Artırma, Remayözleme, Kenar düzeltme, Başlama, Bitiş, Bağlantılar) pencereyi açabilirsiniz.",
+                                                "Stoll M1plus Modül Gezgini'nden herhangi bir modülü sürükleyip 6 modül sekmesinin tamamında soldaki 'Modül düzeni' örgü türü satırlarına veya sağdaki 'Modül:' asansörüne bırakabilirsiniz.",
+                                                "Stoll veritabanı dışındaki desen içi yerel modüller de adıyla otomatik tanınır ve .shp dosyasına kaydedilir.",
+                                            ]
+                                        },
                                     );
                                 }
                                 3 => {
                                     help_section(
                                         ui,
-                                        "Kalıp Karşılaştırma (Hayalet Modu)",
-                                        &[
-                                            "Araç çubuğundaki 'Karşılaştır' butonuyla açık tüm kalıpları veya birden fazla .shp/.shv dosyasını üst üste bindirerek inceleyebilirsiniz.",
-                                            "Sağdaki listede herhangi bir kalıp kartına (veya Baz radyosuna) tıklayarak o kalıbı Baz yapabilirsiniz: Baz net düz çizgi, diğerleri otomatik hayalet (kesikli) olur.",
-                                            "Hizalama (Alt Orta / Üst Orta), Fark Modu (Baz'a Göre / Önceki Bedene Göre serileme sıçraması) ve Eleman filtresi (Tümü veya sadece Yaka Kesimi vb.) anlık çalışır.",
-                                            "Karşılaştırmada üst yoğunluğu geçici olarak değiştirip gerçek kalıplara zarar vermeden test edebilir, 'Editöre Dön' ile seçili Baz kalıbı doğrudan düzenlemeye geçebilirsiniz.",
-                                        ],
+                                        tr_en(
+                                            "Kalıp Karşılaştırma (Hayalet Modu)",
+                                            "Shape Comparison (Ghost Mode)",
+                                        ),
+                                        if is_en() {
+                                            &[
+                                                "Click 'Compare' on the toolbar to overlay all open shapes or multiple .shp/.shv files on top of each other.",
+                                                "Click any shape card (or Base radio) on the right list to set it as Base: Base is drawn solid, others automatically become dashed ghosts.",
+                                                "Alignment (Bottom Center / Top Center), Delta Mode (vs. Base / vs. Previous Size grading jump) and Element filter (All or Neckline only, etc.) update live.",
+                                                "Temporarily adjust density in Compare mode without modifying the real shapes, and click 'Back to Editor' to edit the selected Base shape directly.",
+                                            ]
+                                        } else {
+                                            &[
+                                                "Araç çubuğundaki 'Karşılaştır' butonuyla açık tüm kalıpları veya birden fazla .shp/.shv dosyasını üst üste bindirerek inceleyebilirsiniz.",
+                                                "Sağdaki listede herhangi bir kalıp kartına (veya Baz radyosuna) tıklayarak o kalıbı Baz yapabilirsiniz: Baz net düz çizgi, diğerleri otomatik hayalet (kesikli) olur.",
+                                                "Hizalama (Alt Orta / Üst Orta), Fark Modu (Baz'a Göre / Önceki Bedene Göre serileme sıçraması) ve Eleman filtresi (Tümü veya sadece Yaka Kesimi vb.) anlık çalışır.",
+                                                "Karşılaştırmada üst yoğunluğu geçici olarak değiştirip gerçek kalıplara zarar vermeden test edebilir, 'Editöre Dön' ile seçili Baz kalıbı doğrudan düzenlemeye geçebilirsiniz.",
+                                            ]
+                                        },
                                     );
                                 }
                                 _ => {
                                     // Tab 4: Kısayollar (Clean 2-column table)
-                                    let groups: &[(&str, &[(&str, &str)])] = &[
-                                        (
-                                            "Dosya & Çoklu Kalıp",
-                                            &[
-                                                ("Ctrl + N", "Yeni boş kalıp aç"),
-                                                ("Ctrl + O", "Kalıp aç (çoklu seçim destekli)"),
-                                                ("Ctrl + S", "Aktif kalıbı kaydet"),
-                                                ("Ctrl + Shift + S", "Açık tüm değiştirilmiş kalıpları kaydet"),
-                                                ("F12", "Farklı adla kaydet"),
-                                                ("Ctrl + Tab", "Sonraki açık kalıba geç"),
-                                                ("Ctrl + Shift + Tab", "Önceki açık kalıba geç"),
-                                                ("Ctrl + W", "Aktif kalıbı kapat"),
-                                                ("Alt + F4", "Uygulamadan çık"),
-                                            ],
-                                        ),
-                                        (
-                                            "Tablo & Düzenleme",
-                                            &[
-                                                ("Ctrl + Z / Ctrl + Y", "Geri al / İleri al (kalıp bazlı izole)"),
-                                                ("Insert", "Seçili satırın önüne yeni satır/işaret ekle"),
-                                                ("Delete", "Seçili satır(lar)ı sil"),
-                                                ("Ctrl + C", "Seçili satır(lar)ı kopyala"),
-                                                ("Ctrl + V", "Kopyalanan satırları üzerine yapıştır"),
-                                                ("Ctrl + Shift + V", "Kopyalanan satırları araya ekle + yapıştır"),
-                                                ("Esc", "Seçimi kaldır / aktif düzenlemeyi iptal et"),
-                                            ],
-                                        ),
-                                        (
-                                            "Görünüm & Fare",
-                                            &[
-                                                ("F1", "Bu Yardım ve Kısayollar penceresini aç"),
-                                                ("F7 / F8", "Sol / Sağ çizgiler tablosuna geç"),
-                                                ("F9 / F10", "Sol / Sağ işaretler tablosuna geç"),
-                                                ("Fare Tekerleği", "2D tuvalde yakınlaştır / uzaklaştır; açılır listelerde hızlı gezin"),
-                                                ("Shift + Tık / Ctrl + Tık", "Tabloda aralık veya çoklu satır seçimi"),
-                                                ("Dosya Sürükle-Bırak", "Tek dosya: aç | Çoklu dosya: Karşılaştırma modunda aç"),
-                                            ],
-                                        ),
-                                    ];
-                                    for (g_title, rows) in groups {
+                                    let groups: &[(&str, &[(&str, &str)])] = if is_en() {
+                                        &[
+                                            (
+                                                "File & Multi-Shape",
+                                                &[
+                                                    ("Ctrl + N", "Create new blank shape"),
+                                                    ("Ctrl + O", "Open shape(s) (multi-select supported)"),
+                                                    ("Ctrl + S", "Save active shape"),
+                                                    ("Ctrl + Shift + S", "Save all modified open shapes"),
+                                                    ("F12", "Save As"),
+                                                    ("Ctrl + Tab", "Switch to next open shape"),
+                                                    ("Ctrl + Shift + Tab", "Switch to previous open shape"),
+                                                    ("Ctrl + W", "Close active shape"),
+                                                    ("Alt + F4", "Exit application"),
+                                                ],
+                                            ),
+                                            (
+                                                "Table & Editing",
+                                                &[
+                                                    ("Ctrl + Z / Ctrl + Y", "Undo / Redo (isolated per shape)"),
+                                                    ("Insert", "Insert new row/marker before selected"),
+                                                    ("Delete", "Delete selected row(s)"),
+                                                    ("Ctrl + C", "Copy selected row(s)"),
+                                                    ("Ctrl + V", "Paste overwrite copied rows"),
+                                                    ("Ctrl + Shift + V", "Insert + paste copied rows"),
+                                                    ("Esc", "Clear selection / cancel active edit"),
+                                                ],
+                                            ),
+                                            (
+                                                "View & Mouse",
+                                                &[
+                                                    ("F1", "Open this Help & Shortcuts window"),
+                                                    ("F7 / F8", "Switch to Left / Right lines table"),
+                                                    ("F9 / F10", "Switch to Left / Right markers table"),
+                                                    ("Mouse Wheel", "Zoom in / out on 2D canvas; cycle dropdowns"),
+                                                    ("Shift + Click / Ctrl + Click", "Range or multi-row selection in table"),
+                                                    ("File Drag & Drop", "Single file: open | Multiple files: open in Compare mode"),
+                                                ],
+                                            ),
+                                        ]
+                                    } else {
+                                        &[
+                                            (
+                                                "Dosya & Çoklu Kalıp",
+                                                &[
+                                                    ("Ctrl + N", "Yeni boş kalıp aç"),
+                                                    ("Ctrl + O", "Kalıp aç (çoklu seçim destekli)"),
+                                                    ("Ctrl + S", "Aktif kalıbı kaydet"),
+                                                    ("Ctrl + Shift + S", "Açık tüm değiştirilmiş kalıpları kaydet"),
+                                                    ("F12", "Farklı adla kaydet"),
+                                                    ("Ctrl + Tab", "Sonraki açık kalıba geç"),
+                                                    ("Ctrl + Shift + Tab", "Önceki açık kalıba geç"),
+                                                    ("Ctrl + W", "Aktif kalıbı kapat"),
+                                                    ("Alt + F4", "Uygulamadan çık"),
+                                                ],
+                                            ),
+                                            (
+                                                "Tablo & Düzenleme",
+                                                &[
+                                                    ("Ctrl + Z / Ctrl + Y", "Geri al / İleri al (kalıp bazlı izole)"),
+                                                    ("Insert", "Seçili satırın önüne yeni satır/işaret ekle"),
+                                                    ("Delete", "Seçili satır(lar)ı sil"),
+                                                    ("Ctrl + C", "Seçili satır(lar)ı kopyala"),
+                                                    ("Ctrl + V", "Kopyalanan satırları üzerine yapıştır"),
+                                                    ("Ctrl + Shift + V", "Kopyalanan satırları araya ekle + yapıştır"),
+                                                    ("Esc", "Seçimi kaldır / aktif düzenlemeyi iptal et"),
+                                                ],
+                                            ),
+                                            (
+                                                "Görünüm & Fare",
+                                                &[
+                                                    ("F1", "Bu Yardım ve Kısayollar penceresini aç"),
+                                                    ("F7 / F8", "Sol / Sağ çizgiler tablosuna geç"),
+                                                    ("F9 / F10", "Sol / Sağ işaretler tablosuna geç"),
+                                                    ("Fare Tekerleği", "2D tuvalde yakınlaştır / uzaklaştır; açılır listelerde hızlı gezin"),
+                                                    ("Shift + Tık / Ctrl + Tık", "Tabloda aralık veya çoklu satır seçimi"),
+                                                    ("Dosya Sürükle-Bırak", "Tek dosya: aç | Çoklu dosya: Karşılaştırma modunda aç"),
+                                                ],
+                                            ),
+                                        ]
+                                    };
+                                    for (g_idx, (g_title, rows)) in groups.iter().enumerate() {
                                         ui.label(
                                             egui::RichText::new(*g_title)
                                                 .font(bold_font(11.5))
                                                 .color(colors::WIN_BLUE),
                                         );
                                         ui.add_space(2.0);
-                                        egui::Grid::new(("help_sc_grid", *g_title))
+                                        egui::Grid::new(("help_sc_grid", g_idx))
                                             .num_columns(2)
                                             .spacing([14.0, 3.0])
                                             .striped(true)
@@ -4052,12 +4740,17 @@ impl KalipEditorApp {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(format!("Stoll Kalıp Editörü v{CURRENT_VERSION}"))
-                                .font(regular_font(10.0))
-                                .color(colors::TEXT_SECONDARY),
+                            egui::RichText::new(format!(
+                                "{} v{CURRENT_VERSION}",
+                                tr_en("Stoll Kalıp Editörü", "Stoll Shape Editor")
+                            ))
+                            .font(regular_font(10.0))
+                            .color(colors::TEXT_SECONDARY),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if win32_button(ui, "Kapat", vec2(78.0, 24.0), true).clicked() {
+                            if win32_button(ui, tr_en("Kapat", "Close"), vec2(78.0, 24.0), true)
+                                .clicked()
+                            {
                                 self.state.help_open = false;
                             }
                         });
@@ -4128,13 +4821,13 @@ impl KalipEditorApp {
                 }
                 show_modal_backdrop(ctx, "update_prompt_backdrop", false);
                 let mut trigger_update = false;
-                egui::Window::new("Yeni Güncelleme Mevcut")
+                egui::Window::new(tr_en("Yeni Güncelleme Mevcut", "New Update Available"))
                     .id(egui::Id::new("startup_update_prompt_modal"))
                     .open(&mut open)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .fixed_size(vec2(450.0, 238.0))
+                    .fixed_size(vec2(480.0, 292.0))
                     .frame(
                         Frame::window(&ctx.style())
                             .fill(chrome_bg())
@@ -4142,24 +4835,29 @@ impl KalipEditorApp {
                             .inner_margin(Margin::same(14)),
                     )
                     .show(ctx, |ui| {
+                        let rel_hdr = if is_en() {
+                            format!("Stoll Shape Editor {} has been released!", rel.tag_name)
+                        } else {
+                            format!("Stoll Kalıp Editörü {} sürümü yayınlandı!", rel.tag_name)
+                        };
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Stoll Kalıp Editörü {} sürümü yayınlandı!",
-                                rel.tag_name
-                            ))
-                            .font(bold_font(12.5))
-                            .color(Color32::from_rgb(0x02, 0x84, 0xC7)),
+                            egui::RichText::new(rel_hdr)
+                                .font(bold_font(12.5))
+                                .color(Color32::from_rgb(0x02, 0x84, 0xC7)),
                         );
                         ui.add_space(4.0);
+                        let rel_sub = if is_en() {
+                            format!("Current version: {CURRENT_VERSION}. You can download and update automatically (original Stoll files are never touched).")
+                        } else {
+                            format!("Mevcut sürümünüz: {CURRENT_VERSION}. İndirip otomatik güncelleyebilirsiniz (orijinal Stoll dosyalarına dokunulmaz).")
+                        };
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Mevcut sürümünüz: {CURRENT_VERSION}. İndirip otomatik güncelleyebilirsiniz (orijinal Stoll dosyalarına dokunulmaz)."
-                            ))
-                            .font(regular_font(10.5))
-                            .color(colors::TEXT_BLACK),
+                            egui::RichText::new(rel_sub)
+                                .font(regular_font(10.5))
+                                .color(colors::TEXT_BLACK),
                         );
 
-                        let summary = format_release_notes_summary(&rel.body_notes, 8, 500);
+                        let summary = format_release_notes_summary(&rel.body_notes, 25, 2500);
                         if !summary.is_empty() {
                             ui.add_space(6.0);
                             Frame::NONE
@@ -4170,7 +4868,7 @@ impl KalipEditorApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     egui::ScrollArea::vertical()
-                                        .max_height(82.0)
+                                        .max_height(132.0)
                                         .show(ui, |ui| {
                                             ui.label(
                                                 egui::RichText::new(summary)
@@ -4197,9 +4895,9 @@ impl KalipEditorApp {
                                 ui.add_space(left_pad);
                             }
                             let btn_lbl = if busy {
-                                "Güncelleniyor..."
+                                tr_en("Güncelleniyor...", "Updating...")
                             } else {
-                                "Şimdi İndir ve Güncelle"
+                                tr_en("Şimdi İndir ve Güncelle", "Download & Update Now")
                             };
                             let upd_btn = egui::Button::new(
                                 egui::RichText::new(btn_lbl)
@@ -4217,12 +4915,24 @@ impl KalipEditorApp {
                             if ui.add_enabled(!busy, upd_btn).clicked() {
                                 trigger_update = true;
                             }
-                            if win32_button(ui, "Daha Sonra", vec2(96.0, 26.0), !busy).clicked() {
+                            if win32_button(
+                                ui,
+                                tr_en("Daha Sonra", "Later"),
+                                vec2(96.0, 26.0),
+                                !busy,
+                            )
+                            .clicked()
+                            {
                                 self.update_prompt_open = false;
                             }
                             if show_browser_btn {
-                                if win32_button(ui, "Tarayıcıdan İndir", vec2(118.0, 26.0), true)
-                                    .clicked()
+                                if win32_button(
+                                    ui,
+                                    tr_en("Tarayıcıdan İndir", "Download in Browser"),
+                                    vec2(126.0, 26.0),
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     open_url_in_browser(&rel.download_url);
                                 }
@@ -4258,111 +4968,139 @@ impl KalipEditorApp {
                 .map(|i| i.version_label.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            egui::Window::new("M1plus Varsayılan Kalıp Editörü")
-                .id(egui::Id::new("m1_integration_prompt_modal"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .fixed_size(vec2(450.0, 178.0))
-                .frame(
-                    Frame::window(&ctx.style())
-                        .fill(chrome_bg())
-                        .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
-                        .inner_margin(Margin::same(14)),
-                )
-                .show(ctx, |ui| {
-                    let only_updates = self
-                        .m1_prompt_targets
-                        .iter()
-                        .all(|i| i.status == M1EditorStatus::OurEditorDifferentVersion);
-                    let heading = if only_updates {
-                        format!(
-                            "M1plus ({vers}) içindeki editör kopyası eski sürüm."
-                        )
+            egui::Window::new(tr_en(
+                "M1plus Varsayılan Kalıp Editörü",
+                "M1plus Default Shape Editor",
+            ))
+            .id(egui::Id::new("m1_integration_prompt_modal"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size(vec2(450.0, 178.0))
+            .frame(
+                Frame::window(&ctx.style())
+                    .fill(chrome_bg())
+                    .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
+                    .inner_margin(Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                let only_updates = self
+                    .m1_prompt_targets
+                    .iter()
+                    .all(|i| i.status == M1EditorStatus::OurEditorDifferentVersion);
+                let heading = if only_updates {
+                    if is_en() {
+                        format!("The editor copy inside M1plus ({vers}) is an older version.")
                     } else {
-                        format!(
-                            "Bilgisayarınızda Stoll M1plus ({vers}) tespit edildi."
-                        )
-                    };
-                    let body = if only_updates {
-                        format!(
-                            "M1plus içindeki kopya yeni sürüme ({CURRENT_VERSION}) güncellensin mi?\nOrijinal vecformeditor_orj.exe yedeğiniz korunacaktır."
-                        )
+                        format!("M1plus ({vers}) içindeki editör kopyası eski sürüm.")
+                    }
+                } else if is_en() {
+                    format!("Stoll M1plus ({vers}) detected on your computer.")
+                } else {
+                    format!("Bilgisayarınızda Stoll M1plus ({vers}) tespit edildi.")
+                };
+                let body = if only_updates {
+                    if is_en() {
+                        format!("Update the copy inside M1plus to the new version ({CURRENT_VERSION})?\nYour original vecformeditor_orj.exe backup will be preserved.")
                     } else {
-                        "M1plus içinde K tuşuna basıldığında Stoll Kalıp Editörü'nün açılmasını ister misiniz?\nOrijinal vecformeditor.exe dosyası vecformeditor_orj.exe olarak yedeklenir; istediğiniz zaman Ayarlar'dan eski editöre geri dönebilirsiniz.".to_string()
-                    };
-                    let ok_lbl = if only_updates {
-                        "Evet, Güncelle"
-                    } else {
-                        "Evet, Varsayılan Yap"
-                    };
+                        format!("M1plus içindeki kopya yeni sürüme ({CURRENT_VERSION}) güncellensin mi?\nOrijinal vecformeditor_orj.exe yedeğiniz korunacaktır.")
+                    }
+                } else {
+                    tr_en(
+                        "M1plus içinde K tuşuna basıldığında Stoll Kalıp Editörü'nün açılmasını ister misiniz?\nOrijinal vecformeditor.exe dosyası vecformeditor_orj.exe olarak yedeklenir; istediğiniz zaman Ayarlar'dan eski editöre geri dönebilirsiniz.",
+                        "Would you like Stoll Shape Editor to open when pressing K inside M1plus?\nThe original vecformeditor.exe is backed up as vecformeditor_orj.exe; you can restore the original editor anytime from Settings.",
+                    )
+                    .to_string()
+                };
+                let ok_lbl = if only_updates {
+                    tr_en("Evet, Güncelle", "Yes, Update")
+                } else {
+                    tr_en("Evet, Varsayılan Yap", "Yes, Set Default")
+                };
 
-                    ui.label(
-                        egui::RichText::new(heading)
-                            .font(bold_font(12.5))
+                ui.label(
+                    egui::RichText::new(heading)
+                        .font(bold_font(12.5))
+                        .color(colors::TEXT_BLACK),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(body)
+                            .font(regular_font(11.0))
                             .color(colors::TEXT_BLACK),
-                    );
-                    ui.add_space(6.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(body)
-                                .font(regular_font(11.0))
-                                .color(colors::TEXT_BLACK),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let total_btn_w = if only_updates {
+                        146.0 + 8.0 + 96.0
+                    } else {
+                        146.0 + 8.0 + 96.0 + 8.0 + 118.0
+                    };
+                    let left_pad = ((ui.available_width() - total_btn_w) * 0.5).max(0.0);
+                    if left_pad > 0.0 {
+                        ui.add_space(left_pad);
+                    }
+                    if win32_button(ui, ok_lbl, vec2(146.0, 26.0), true).clicked() {
+                        let mut last_err: Option<String> = None;
+                        let mut ok_count = 0usize;
+                        for inst in &self.m1_prompt_targets {
+                            match install_our_editor_to_m1(&inst.bin_dir) {
+                                Ok(_) => ok_count += 1,
+                                Err(e) => last_err = Some(e),
+                            }
+                        }
+                        if let Some(err) = last_err {
+                            self.state.set_status(err, true);
+                        } else if ok_count > 0 {
+                            self.state.set_status(
+                                if is_en() {
+                                    format!("Default shape editor set for M1plus ({vers}).")
+                                } else {
+                                    format!(
+                                        "M1plus ({vers}) için varsayılan kalıp editörü ayarlandı."
+                                    )
+                                },
+                                false,
+                            );
+                        }
+                        ctx.data_mut(|d| {
+                            d.remove::<Vec<M1Installation>>(
+                                egui::Id::new("settings_m1_installs_cache"),
+                            );
+                        });
+                        self.state.m1_prompt_open = false;
+                    }
+                    if win32_button(
+                        ui,
+                        tr_en("Şimdi Değil", "Not Now"),
+                        vec2(96.0, 26.0),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.state.m1_prompt_open = false;
+                    }
+                    if !only_updates
+                        && win32_button(
+                            ui,
+                            tr_en("Bir Daha Sorma", "Don't Ask Again"),
+                            vec2(118.0, 26.0),
+                            true,
                         )
-                        .wrap(),
-                    );
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let total_btn_w = if only_updates {
-                            146.0 + 8.0 + 96.0
-                        } else {
-                            146.0 + 8.0 + 96.0 + 8.0 + 118.0
-                        };
-                        let left_pad = ((ui.available_width() - total_btn_w) * 0.5).max(0.0);
-                        if left_pad > 0.0 {
-                            ui.add_space(left_pad);
-                        }
-                        if win32_button(ui, ok_lbl, vec2(146.0, 26.0), true)
-                            .clicked()
-                        {
-                            let mut last_err: Option<String> = None;
-                            let mut ok_count = 0usize;
-                            for inst in &self.m1_prompt_targets {
-                                match install_our_editor_to_m1(&inst.bin_dir) {
-                                    Ok(_) => ok_count += 1,
-                                    Err(e) => last_err = Some(e),
-                                }
-                            }
-                            if let Some(err) = last_err {
-                                self.state.set_status(err, true);
-                            } else if ok_count > 0 {
-                                self.state.set_status(
-                                    format!("M1plus ({vers}) için varsayılan kalıp editörü ayarlandı."),
-                                    false,
-                                );
-                            }
-                            ctx.data_mut(|d| {
-                                d.remove::<Vec<M1Installation>>(
-                                    egui::Id::new("settings_m1_installs_cache"),
-                                );
-                            });
-                            self.state.m1_prompt_open = false;
-                        }
-                        if win32_button(ui, "Şimdi Değil", vec2(96.0, 26.0), true).clicked() {
-                            self.state.m1_prompt_open = false;
-                        }
-                        if !only_updates
-                            && win32_button(ui, "Bir Daha Sorma", vec2(118.0, 26.0), true).clicked()
-                        {
-                            self.state.user_settings.m1_prompt_skip_version =
-                                Some(CURRENT_VERSION.to_string());
-                            let _ = self.state.user_settings.save();
-                            self.state.m1_prompt_open = false;
-                        }
-                    });
+                        .clicked()
+                    {
+                        self.state.user_settings.m1_prompt_skip_version =
+                            Some(CURRENT_VERSION.to_string());
+                        let _ = self.state.user_settings.save();
+                        self.state.m1_prompt_open = false;
+                    }
                 });
+            });
             if !open {
                 self.state.m1_prompt_open = false;
             }
@@ -4378,9 +5116,10 @@ fn show_self_update_status_ui(
     if unsaved_warn {
         ui.add_space(4.0);
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr_en(
                 "Kaydedilmemiş kalıp değişikliğiniz var. Önce kaydedin (Ctrl+S), sonra güncelleyin.",
-            )
+                "You have unsaved shape changes. Save first (Ctrl+S), then update.",
+            ))
             .font(bold_font(10.5))
             .color(colors::STATUS_ERR_RED),
         );
@@ -4395,8 +5134,14 @@ fn show_self_update_status_ui(
                 let tot_mb = tot as f64 / (1024.0 * 1024.0);
                 (
                     f,
-                    format!("İndiriliyor: {mb:.1} / {tot_mb:.1} MB (%{:.0})", f * 100.0),
+                    if is_en() {
+                        format!("Downloading: {mb:.1} / {tot_mb:.1} MB ({:.0}%)", f * 100.0)
+                    } else {
+                        format!("İndiriliyor: {mb:.1} / {tot_mb:.1} MB (%{:.0})", f * 100.0)
+                    },
                 )
+            } else if is_en() {
+                (0.0, format!("Downloading: {mb:.1} MB..."))
             } else {
                 (0.0, format!("İndiriliyor: {mb:.1} MB..."))
             };
@@ -4406,7 +5151,10 @@ fn show_self_update_status_ui(
             ui.add_space(6.0);
             ui.add(
                 egui::ProgressBar::new(0.92)
-                    .text("ZIP paketi açılıyor ve doğrulanıyor...")
+                    .text(tr_en(
+                        "ZIP paketi açılıyor ve doğrulanıyor...",
+                        "Extracting and verifying ZIP package...",
+                    ))
                     .desired_height(16.0),
             );
         }
@@ -4414,24 +5162,33 @@ fn show_self_update_status_ui(
             ui.add_space(6.0);
             ui.add(
                 egui::ProgressBar::new(0.98)
-                    .text("Güncelleniyor ve yeniden başlatılıyor...")
+                    .text(tr_en(
+                        "Güncelleniyor ve yeniden başlatılıyor...",
+                        "Updating and restarting...",
+                    ))
                     .desired_height(16.0),
             );
         }
         SelfUpdateState::Restarting => {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Yeni sürüm başlatılıyor...")
-                    .font(bold_font(10.5))
-                    .color(colors::STATUS_OK_GREEN),
+                egui::RichText::new(tr_en(
+                    "Yeni sürüm başlatılıyor...",
+                    "Launching new version...",
+                ))
+                .font(bold_font(10.5))
+                .color(colors::STATUS_OK_GREEN),
             );
         }
         SelfUpdateState::Error(err) => {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(format!("Güncelleme hatası: {err}"))
-                    .font(regular_font(10.5))
-                    .color(colors::STATUS_ERR_RED),
+                egui::RichText::new(format!(
+                    "{}: {err}",
+                    tr_en("Güncelleme hatası", "Update error")
+                ))
+                .font(regular_font(10.5))
+                .color(colors::STATUS_ERR_RED),
             );
         }
     }
@@ -4448,7 +5205,10 @@ impl KalipEditorApp {
         if any_dirty {
             self.update_unsaved_warn = true;
             self.state.set_status(
-                "Güncellemeden önce kaydedilmemiş kalıplarınızı kaydedin (Ctrl+S).",
+                tr_en(
+                    "Güncellemeden önce kaydedilmemiş kalıplarınızı kaydedin (Ctrl+S).",
+                    "Save your unsaved shapes before updating (Ctrl+S).",
+                ),
                 true,
             );
             return;
@@ -4789,7 +5549,7 @@ impl eframe::App for KalipEditorApp {
                         let (msg, col) = match &self.state.status_message {
                             Some((m, true)) => (m.as_str(), colors::STATUS_ERR_RED),
                             Some((m, false)) => (m.as_str(), colors::TEXT_BLACK),
-                            None => ("Hazır", colors::TEXT_SECONDARY),
+                            None => (tr_en("Hazır", "Ready"), colors::TEXT_SECONDARY),
                         };
                         ui.label(egui::RichText::new(msg).font(regular_font(10.5)).color(col));
 
@@ -4798,35 +5558,63 @@ impl eframe::App for KalipEditorApp {
                                 if let Some((lbl, el_cnt, w_st, w_cm, h_r, h_cm)) =
                                     self.compare.base_status_summary()
                                 {
-                                    ui.label(
-                                        egui::RichText::new(format!(
+                                    let cmp_txt = if is_en() {
+                                        format!(
+                                            "Base: {lbl} ({el_cnt} elem)  |  Width: {w_st} sts ({w_cm:.1} cm)  |  Height: {h_r} rows ({h_cm:.1} cm)"
+                                        )
+                                    } else {
+                                        format!(
                                             "Baz: {lbl} ({el_cnt} eleman)  |  En: {w_st} iğne ({w_cm:.1} cm)  |  Boy: {h_r} may ({h_cm:.1} cm)"
-                                        ))
-                                        .font(regular_font(10.5))
-                                        .color(colors::TEXT_SECONDARY),
+                                        )
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(cmp_txt)
+                                            .font(regular_font(10.5))
+                                            .color(colors::TEXT_SECONDARY),
                                     );
                                 }
                             } else if let Some(eg) = geom.elements.get(self.state.selected_elem) {
+                                let sts_u = tr_en("iğne", "sts");
+                                let rows_u = tr_en("may", "rows");
                                 let w_str = if self.doc.header.density_x > 0.0 {
-                                    format!("{} iğne ({:.1} cm)", eg.max_width_stitches, eg.max_width_mm / 10.0)
+                                    format!(
+                                        "{} {sts_u} ({:.1} cm)",
+                                        eg.max_width_stitches,
+                                        eg.max_width_mm / 10.0
+                                    )
                                 } else {
-                                    format!("{} iğne", eg.max_width_stitches)
+                                    format!("{} {sts_u}", eg.max_width_stitches)
                                 };
                                 let h_str = if self.doc.header.density_y > 0.0 {
-                                    format!("{} may ({:.1} cm)", eg.total_height_rows, eg.total_height_mm / 10.0)
+                                    format!(
+                                        "{} {rows_u} ({:.1} cm)",
+                                        eg.total_height_rows,
+                                        eg.total_height_mm / 10.0
+                                    )
                                 } else {
-                                    format!("{} may", eg.total_height_rows)
+                                    format!("{} {rows_u}", eg.total_height_rows)
                                 };
-                                ui.label(
-                                    egui::RichText::new(format!(
+                                let st_txt = if is_en() {
+                                    format!(
+                                        "Element {}/{}  |  Width: {}  |  Height: {}",
+                                        self.state.selected_elem + 1,
+                                        self.doc.elements.len(),
+                                        w_str,
+                                        h_str,
+                                    )
+                                } else {
+                                    format!(
                                         "Eleman {}/{}  |  En: {}  |  Boy: {}",
                                         self.state.selected_elem + 1,
                                         self.doc.elements.len(),
                                         w_str,
                                         h_str,
-                                    ))
-                                    .font(regular_font(10.5))
-                                    .color(colors::TEXT_SECONDARY),
+                                    )
+                                };
+                                ui.label(
+                                    egui::RichText::new(st_txt)
+                                        .font(regular_font(10.5))
+                                        .color(colors::TEXT_SECONDARY),
                                 );
                             }
                         });

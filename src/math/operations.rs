@@ -1476,7 +1476,20 @@ fn closing_targets_for_side(
     let lines = el.lines(side);
     let sum_others_st: i32 = lines[..prefix_end].iter().map(|l| l.stitches).sum();
     let sum_others_mm: f64 = lines[..prefix_end].iter().map(|l| l.width_mm).sum();
-    if el.mirrored || el.right_lines.is_empty() {
+    let independent_halves = el.mirrored
+        || el.right_lines.is_empty()
+        || matches!(
+            el.element_type(),
+            ElementType::Gore
+                | ElementType::Hole
+                | ElementType::Opening
+                | ElementType::Dart
+                | ElementType::HoleMarking
+                | ElementType::OpeningMarking
+        )
+        || (el.element_type() != ElementType::BasicShape
+            && (el.offset_x_stitches.abs() > 1e-6 || el.offset_x_mm.abs() > 1e-6));
+    if independent_halves {
         (-sum_others_st, round2(-sum_others_mm))
     } else {
         let opp_side = match side {
@@ -1793,7 +1806,7 @@ pub fn auto_sync_closing_lines(doc: &mut FormDocument) -> bool {
     any_changed
 }
 
-fn set_active_module_width_on_list(
+pub fn set_active_module_width_on_list(
     modules: &mut Vec<ModuleAssignment>,
     for_all_structures: i64,
     width: i32,

@@ -1,5 +1,6 @@
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Ui};
 
+use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::io::prepare_and_save_doc;
 use stoll_kalip_editoru::math::{
     auto_sync_closing_lines, convert_input_format, mm_to_rows, mm_to_stitches,
@@ -71,9 +72,9 @@ impl FormatConvertDialogState {
         }
 
         let title = if self.save_as_after {
-            "Yeniden hesapla ve adıyla kayıt et"
+            tr_en("Yeniden hesapla ve adıyla kayıt et", "Recalculate and Save As")
         } else {
-            "Çevrim ve giriş formatı"
+            tr_en("Çevrim ve giriş formatı", "Conversion and Input Format")
         };
 
         let preview_header = self.build_preview_header(&doc.header);
@@ -83,7 +84,7 @@ impl FormatConvertDialogState {
         let mut commit = false;
 
         show_modal_backdrop(ctx, "format_convert_backdrop", false);
-        let def_pos = centered_modal_pos(ctx, vec2(520.0, 420.0));
+        let def_pos = centered_modal_pos(ctx, vec2(548.0, 420.0));
 
         egui::Window::new(title)
             .id(egui::Id::new("format_convert_modal"))
@@ -100,7 +101,7 @@ impl FormatConvertDialogState {
                     .inner_margin(Margin::ZERO),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(516.0);
+                ui.set_min_width(544.0);
                 if paint_win32_fc_titlebar(ui, title) {
                     close = true;
                 }
@@ -114,17 +115,17 @@ impl FormatConvertDialogState {
                             Stroke::new(1.0_f32, colors::BORDER_MID);
 
                         // Format selection
-                        win32_group_box(ui, "Giriş formatı çevrimi", |ui| {
+                        win32_group_box(ui, tr_en("Giriş formatı çevrimi", "Input format conversion"), |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Mevcut format:").font(bold_font(11.0)),
+                                    egui::RichText::new(tr_en("Mevcut format:", "Current format:")).font(bold_font(11.0)),
                                 );
-                                ui.label(doc.header.input_format.label_tr());
+                                ui.label(input_format_label(doc.header.input_format));
                                 ui.add_space(16.0);
                                 ui.label(egui::RichText::new("=>").font(bold_font(12.0)));
                                 ui.add_space(6.0);
                                 ui.label(
-                                    egui::RichText::new("Hedef format:").font(bold_font(11.0)),
+                                    egui::RichText::new(tr_en("Hedef format:", "Target format:")).font(bold_font(11.0)),
                                 );
                                 let fmt_opts = [
                                     InputFormat::Steps,
@@ -161,16 +162,16 @@ impl FormatConvertDialogState {
                                         .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
                                         .corner_radius(CornerRadius::ZERO)
                                 };
-                                if ui.add(mk_btn("İlmekler => Basamaklar")).clicked() {
+                                if ui.add(mk_btn(tr_en("İlmekler => Basamaklar", "Stitches => Steps"))).clicked() {
                                     self.target_format = InputFormat::Steps;
                                 }
-                                if ui.add(mk_btn("Basamaklar => İlmekler")).clicked() {
+                                if ui.add(mk_btn(tr_en("Basamaklar => İlmekler", "Steps => Stitches"))).clicked() {
                                     self.target_format = InputFormat::Stitches;
                                 }
-                                if ui.add(mk_btn("İlmekler => mm (.shv)")).clicked() {
+                                if ui.add(mk_btn(tr_en("İlmekler => mm (.shv)", "Stitches => mm (.shv)"))).clicked() {
                                     self.target_format = InputFormat::Mm;
                                 }
-                                if ui.add(mk_btn("mm => İlmekler (.shp)")).clicked() {
+                                if ui.add(mk_btn(tr_en("mm => İlmekler (.shp)", "mm => Stitches (.shp)"))).clicked() {
                                     self.target_format = InputFormat::Steps;
                                 }
                             });
@@ -179,52 +180,52 @@ impl FormatConvertDialogState {
                         ui.add_space(4.0);
 
                         // Density / Gauge recalculation settings
-                        win32_group_box(ui, "İlmek yoğunluğu ve birim", |ui| {
+                        win32_group_box(ui, tr_en("İlmek yoğunluğu ve birim", "Stitch density and unit"), |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Referans (mm):");
+                                ui.label(tr_en("Referans (mm):", "Reference (mm):"));
                                 win32_input_frame(true).show(ui, |ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.density_base_text)
-                                            .desired_width(58.0)
+                                            .desired_width(54.0)
                                             .frame(false),
                                     );
                                 });
-                                ui.add_space(8.0);
+                                ui.add_space(6.0);
                                 let (irx, _) =
                                     ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                                 paint_icon(ui.painter(), irx, IconKind::HorizontalArrow, true);
-                                ui.label("En:");
+                                ui.label(tr_en("En:", "Width:"));
                                 win32_input_frame(true).show(ui, |ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.density_x_text)
-                                            .desired_width(58.0)
+                                            .desired_width(54.0)
                                             .frame(false),
                                     );
                                 });
-                                ui.add_space(8.0);
+                                ui.add_space(6.0);
                                 let (iry, _) =
                                     ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                                 paint_icon(ui.painter(), iry, IconKind::VerticalArrow, true);
-                                ui.label("Boy:");
+                                ui.label(tr_en("Boy:", "Height:"));
                                 win32_input_frame(true).show(ui, |ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.density_y_text)
-                                            .desired_width(58.0)
+                                            .desired_width(54.0)
                                             .frame(false),
                                     );
                                 });
-                                ui.add_space(8.0);
-                                ui.label("Görüntü:");
+                                ui.add_space(6.0);
+                                ui.label(tr_en("Görüntü:", "Display:"));
                                 let unit_opts = [DisplayUnit::Mm, DisplayUnit::Cm, DisplayUnit::Inch];
                                 let combo_resp = egui::ComboBox::from_id_salt("fc_disp_unit")
                                     .width(62.0)
-                                    .selected_text(self.display_unit.label_tr())
+                                    .selected_text(display_unit_label(self.display_unit))
                                     .show_ui(ui, |ui| {
                                         for &u in &unit_opts {
                                             ui.selectable_value(
                                                 &mut self.display_unit,
                                                 u,
-                                                u.label_tr(),
+                                                display_unit_label(u),
                                             );
                                         }
                                     })
@@ -241,7 +242,10 @@ impl FormatConvertDialogState {
                             win32_checkbox(
                                 ui,
                                 &mut self.save_as_after,
-                                "Çevrim sonrası yeni dosya adıyla kaydet (.shp / .shv)",
+                                tr_en(
+                                    "Çevrim sonrası yeni dosya adıyla kaydet (.shp / .shv)",
+                                    "Save as new file after conversion (.shp / .shv)",
+                                ),
                             );
                         });
 
@@ -260,7 +264,7 @@ impl FormatConvertDialogState {
                             state.table_mode.side()
                         };
 
-                        win32_group_box(ui, "Canlı yuvarlama ve ölçü önizlemesi", |ui| {
+                        win32_group_box(ui, tr_en("Canlı yuvarlama ve ölçü önizlemesi", "Live rounding and dimension preview"), |ui| {
                             Frame::NONE
                                 .fill(colors::INPUT_BG)
                                 .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
@@ -278,12 +282,12 @@ impl FormatConvertDialogState {
                                                 .show(ui, |ui| {
                                                     for h in [
                                                         "No.",
-                                                        "Mevcut (R, N)",
-                                                        "Mevcut (mm)",
-                                                        "Yeni (R, N)",
-                                                        "Yeni (mm)",
-                                                        "Yuvarlama Fark",
-                                                        "Durum",
+                                                        tr_en("Mevcut (R, N)", "Current (R, N)"),
+                                                        tr_en("Mevcut (mm)", "Current (mm)"),
+                                                        tr_en("Yeni (R, N)", "New (R, N)"),
+                                                        tr_en("Yeni (mm)", "New (mm)"),
+                                                        tr_en("Yuvarlama Fark", "Rounding Diff"),
+                                                        tr_en("Durum", "Status"),
                                                     ] {
                                                         ui.label(
                                                             egui::RichText::new(h)
@@ -342,9 +346,9 @@ impl FormatConvertDialogState {
                                                             );
                                                             ui.label(
                                                                 egui::RichText::new(if changed {
-                                                                    "Güncellenir"
+                                                                    tr_en("Güncellenir", "Updated")
                                                                 } else {
-                                                                    "Tam eşleşme"
+                                                                    tr_en("Tam eşleşme", "Exact match")
                                                                 })
                                                                 .font(regular_font(10.5))
                                                                 .color(if changed {
@@ -366,7 +370,7 @@ impl FormatConvertDialogState {
                         ui.add_space(4.0);
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let cancel_btn = egui::Button::new("İptal")
+                            let cancel_btn = egui::Button::new(tr_en("İptal", "Cancel"))
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
                                 .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
                                 .corner_radius(CornerRadius::ZERO);
@@ -374,9 +378,9 @@ impl FormatConvertDialogState {
                                 close = true;
                             }
                             let ok_lbl = if self.save_as_after {
-                                "Çevir ve Kaydet..."
+                                tr_en("Çevir ve Kaydet...", "Convert & Save...")
                             } else {
-                                "Tamam"
+                                tr_en("Tamam", "OK")
                             };
                             let ok_btn = egui::Button::new(ok_lbl)
                                 .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
@@ -431,7 +435,7 @@ impl FormatConvertDialogState {
         state: &mut UiState,
         new_hdr: &FormHeader,
     ) {
-        undo.push("Format çevrimi", doc);
+        undo.push(tr_en("Format çevrimi", "Format conversion"), doc);
 
         let density_changed = (doc.header.density_base_mm - new_hdr.density_base_mm).abs() > 1e-6
             || (doc.header.density_x - new_hdr.density_x).abs() > 1e-6
@@ -457,7 +461,7 @@ impl FormatConvertDialogState {
             let is_mm = self.target_format == InputFormat::Mm;
             let default_ext = if is_mm { "shv" } else { "shp" };
             let base_name = if doc.header.name.trim().is_empty() {
-                "Yeni"
+                tr_en("Yeni", "New")
             } else {
                 doc.header.name.trim()
             };
@@ -468,13 +472,16 @@ impl FormatConvertDialogState {
                 .set_file_name(&default_name)
                 .add_filter(
                     if is_mm {
-                        "Stoll mm Kalıbı (*.shv)"
+                        tr_en("Stoll mm Kalıbı (*.shv)", "Stoll mm Pattern (*.shv)")
                     } else {
-                        "Stoll İlmek Kalıbı (*.shp)"
+                        tr_en("Stoll İlmek Kalıbı (*.shp)", "Stoll Stitch Pattern (*.shp)")
                     },
                     &[default_ext],
                 )
-                .add_filter("Tüm Stoll Kalıpları (*.shp, *.shv)", &["shp", "shv"]);
+                .add_filter(
+                    tr_en("Tüm Stoll Kalıpları (*.shp, *.shv)", "All Stoll Patterns (*.shp, *.shv)"),
+                    &["shp", "shv"],
+                );
             if let Some(dir) = doc
                 .file_path
                 .as_deref()
@@ -513,17 +520,32 @@ impl FormatConvertDialogState {
                             let _ = std::fs::write(mru_p, body);
                         }
                         state.set_status(
-                            format!(
-                                "Dönüştürüldü ({}) ve kaydedildi: {}",
-                                self.target_format.label_tr(),
-                                path.display()
-                            ),
+                            if is_en() {
+                                format!(
+                                    "Converted ({}) and saved: {}",
+                                    input_format_label(self.target_format),
+                                    path.display()
+                                )
+                            } else {
+                                format!(
+                                    "Dönüştürüldü ({}) ve kaydedildi: {}",
+                                    input_format_label(self.target_format),
+                                    path.display()
+                                )
+                            },
                             false,
                         );
                     }
                     Err(e) => {
                         doc.dirty = true;
-                        state.set_status(format!("Kaydetme hatası: {e}"), true);
+                        state.set_status(
+                            if is_en() {
+                                format!("Save error: {e}")
+                            } else {
+                                format!("Kaydetme hatası: {e}")
+                            },
+                            true,
+                        );
                     }
                 }
             } else {
@@ -540,10 +562,17 @@ impl FormatConvertDialogState {
                 }
                 doc.dirty = true;
                 state.set_status(
-                    format!(
-                        "Giriş formatı dönüştürüldü: {} (kayıt iptal edildi)",
-                        self.target_format.label_tr()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Input format converted: {} (save cancelled)",
+                            input_format_label(self.target_format)
+                        )
+                    } else {
+                        format!(
+                            "Giriş formatı dönüştürüldü: {} (kayıt iptal edildi)",
+                            input_format_label(self.target_format)
+                        )
+                    },
                     false,
                 );
             }
@@ -562,22 +591,46 @@ impl FormatConvertDialogState {
             }
             doc.dirty = true;
             state.set_status(
-                format!(
-                    "Giriş formatı dönüştürüldü: {}",
-                    self.target_format.label_tr()
-                ),
+                if is_en() {
+                    format!(
+                        "Input format converted: {}",
+                        input_format_label(self.target_format)
+                    )
+                } else {
+                    format!(
+                        "Giriş formatı dönüştürüldü: {}",
+                        input_format_label(self.target_format)
+                    )
+                },
                 false,
             );
         }
     }
 }
 
+fn input_format_label(fmt: InputFormat) -> &'static str {
+    match fmt {
+        InputFormat::Steps => tr_en("Basamaklar", "Steps"),
+        InputFormat::Stufung => tr_en("Basamaklar (Stufung)", "Steps (Stufung)"),
+        InputFormat::Stitches => tr_en("İlmekler", "Stitches"),
+        InputFormat::Mm => "mm",
+    }
+}
+
+fn display_unit_label(u: DisplayUnit) -> &'static str {
+    match u {
+        DisplayUnit::Mm => "mm",
+        DisplayUnit::Cm => "cm",
+        DisplayUnit::Inch => tr_en("inç", "inch"),
+    }
+}
+
 fn format_option_label(fmt: InputFormat) -> &'static str {
     match fmt {
-        InputFormat::Steps => "Basamaklar (.shp)",
-        InputFormat::Stufung => "Basamaklar / Stufung (.shp)",
-        InputFormat::Stitches => "İlmekler (.shp)",
-        InputFormat::Mm => "mm / Vektör (.shv)",
+        InputFormat::Steps => tr_en("Basamaklar (.shp)", "Steps (.shp)"),
+        InputFormat::Stufung => tr_en("Basamaklar / Stufung (.shp)", "Steps / Stufung (.shp)"),
+        InputFormat::Stitches => tr_en("İlmekler (.shp)", "Stitches (.shp)"),
+        InputFormat::Mm => tr_en("mm / Vektör (.shv)", "mm / Vector (.shv)"),
     }
 }
 
