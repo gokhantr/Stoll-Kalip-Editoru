@@ -72,6 +72,23 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 | **Taşıma & Eksen Kilidi** | Serbest nokta hareketi | Varsayılan **Eksen Kilidi** (`Shift` ile serbest) + sağ tık **Taşı** modunda yön tuşlarıyla `±1` (`Shift: ±10`) hassas taşıma |
 | **Dış Veri Aktarımı** | Yalnızca kendi formatları | `.dxf`, `.csv` / `.tsv` içe ve dışa aktarım + tam `.shp` / `.shv` uyumu |
 | **M1plus Entegrasyonu** | Yalnızca kendi editörünü açar | Sürüm-bağımsız otomatik algılama, tek tıkla varsayılan editör (`K` tuşu) ve `defaultform_user.shp` 1:1 şablon eşitleme |
+| **Doubling Kontrolü** | Sınırlı standart yerleşim | **Eşit şekilde yay**, **Rapor en katı** (`Otomatik` / `Tek` / `Çift` / `3'ün katı`), **Jakar kırma** (`1'li` / `2'li` / `3'lü`), **Yerleşimi kaydır**, **Sol/Sağ kenar boşluğu** ve mekik tokatlamasını önleyen otomatik kenar temizliği |
+| **Kalıptan NP / NPJ Açıklaması** | Sadece sayısal değer | Ön/Arka NP için ayrı açıklama kutuları (`FF - Açıklama` olarak M1plus'a aktarılır, aynı NP satırları otomatik güncellenir) |
+| **Satır Özellik Kopyalama** | Tek tek düzenleme | Yenilenen **Özellikleri Başka Çizgiden Al** penceresi: çoklu seçim, **Kenar düzeltme** sütunu ve sağ tıkta **Yapıştır / Temizle** alt menüleri |
+
+### v2.0.0 Yenilikleri (İsteğe Bağlı M1plus Eklentisi ve Kolaylıklar)
+
+- **Gelişmiş Doubling Yerleşimi:**
+  - **Eşit şekilde yay:** İkonları tek veya çift taraflı parçanın kendi alanına (orta birleşim dahil) dengeli dağıtır; tek taraflı yığılma olmaz. Kapalıyken artan boşluklar kenarlara verilir.
+  - **Rapor en katı:** Aralıkları orta birleşim dahil **Otomatik**, **Tek katı (3, 5, 7...)**, **Çift katı (2, 4, 6...)** veya **3'ün katı (3, 6, 9...)** olacak şekilde hizalar.
+  - **Jakar kırma:** Doğrudan kalıptan **Otomatik (1'li)**, **2'li (adet/2)** ve **3'lü (adet/3)** jakar seçimi.
+  - **Yerleşimi kaydır & Sol/Sağ kenar boşluğu:** İkonları iğne bazında kaydırma ve pat/bant bölgelerini korumak için sol ve sağdan ayrı boşluk bırakma.
+  - **Mekik tokatlaması için kenar temizliği:** Doubling kenarlarında şekil dışına taşan kısımlar patlatma sırasında otomatik temizlenir.
+- **Kalıptan NP / NPJ İlmek Uzunluğu Açıklaması:** Ön ve arka NP kutularına girilen açıklamalar (Türkçe karakterler otomatik uyarlanır) M1plus ilmek uzunluğu tablosuna **`FF - Açıklama`** olarak yerleşir; aynı NP değiştiğinde ilgili tüm satırlar güncellenir.
+- **Kenar Düzeltme ve Satır Özellik Kopyalama:** **Özellikleri Başka Çizgiden Al** penceresinde büyütülebilir düzen, ayarlanabilir sütunlar, `Ctrl`/sürükleme ile çoklu seçim ve sağ tıkta ikonlu **Yapıştır / Temizle** (`Fonksiyon`, `İlmek uzunluğu`, `Kenar düzeltme`, `Açıklama`, `Tümü`; `Temizle` aktif şablon ayarlarına döndürür).
+- **Ek Kolaylıklar:** Sintral çıktısında **111. satıra otomatik `C`** desteği; varsayılan editör atandığında M1plus eklentisinin birlikte etkinleşmesi ve orijinale dönüldüğünde tüm dosyaların güvenle eski hâline alınması.
+
+> **Eklenti Notu:** İsteğe bağlı M1plus eklentisi **M1plus 8.0.010** ve **M1plus 8.0.022** sürümlerini destekler. Diğer sürümlerde dosyalara dokunulmaz, bağımsız kalıp editörü özellikleri sorunsuz çalışır.
 
 #### Günlük İş Akışını Hızlandıran Diğer Detaylar
 - **M1plus Varsayılan Editör Entegrasyonu:** İlk açılış penceresinden veya **Kalıp Ayarları**'ndan tek tıkla M1plus'ın varsayılan editörü yapılabilir. Yeni bir sürüm indirildiğinde M1plus içindeki kopyayı **Kalıp Ayarları → Kopyayı Güncelle** ile kolayca güncelleyebilir; **Orijinal Stoll Editörüne Dön** butonuyla her zaman eski editöre dönebilirsiniz.
@@ -88,7 +105,7 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 - **Orijinal Stoll editörüne nasıl geri dönerim?**
   Program içinden **Kalıp Ayarları → Orijinal Stoll Editörüne Dön** butonuna tıklamanız yeterlidir. İlk kurulumda otomatik yedeklenen `vecformeditor_orj.exe` anında geri yüklenir.
 - **Hangi Stoll M1plus sürümlerini destekliyor?**
-  Sürüm bağımsızdır; bilgisayarda kurulu olan tüm M1plus sürümlerini (`7.x`, `8.0.010`, `8.0.022`, `9.x` vb.) dinamik olarak algılar ve M1plus kurulu olmayan bilgisayarlarda da bağımsız çalışır.
+  Bağımsız kalıp editörü sürüm bağımsızdır; bilgisayarda kurulu olan tüm M1plus sürümlerini (`7.x`, `8.0.010`, `8.0.022`, `9.x` vb.) dinamik olarak algılar ve M1plus kurulu olmayan bilgisayarlarda da çalışır. İsteğe bağlı M1plus eklentisi ise **M1plus 8.0.010** ve **M1plus 8.0.022** sürümlerini destekler.
 
 ### Gizlilik
 
@@ -167,6 +184,23 @@ Significant effort has gone into building this tool, and it will continue to rec
 | **Moving & Axis Lock** | Free point movement | Default horizontal/vertical **Axis Lock** (`Shift` for free) + arrow-key nudging `±1` (`Shift: ±10`) in Move mode |
 | **External Data Exchange** | Native formats only | `.dxf` and `.csv` / `.tsv` import & export plus lossless atomic `.shp` / `.shv` support |
 | **M1plus Integration** | Opens only the built-in editor | Version-independent auto-discovery, one-click default editor (`K` key) & 1:1 `defaultform_user.shp` sync |
+| **Doubling Control** | Basic standard placement | **Equal spread**, **Repeat multiple** (`Auto` / `Odd` / `Even` / `Multiple of 3`), **Jacquard split** (`1x` / `2x` / `3x`), **Shift placement**, **Left/Right edge margins**, and automatic edge cleanup to prevent yarn-carrier slap |
+| **Shape NP / NPJ Descriptions** | Numeric value only | Separate Front/Back NP description boxes (imported into M1plus as `FF - Description`; editing a shared NP updates all matching lines) |
+| **Row Property Copying** | Manual row-by-row editing | Redesigned **Copy Properties from Another Line** dialog with multi-select, **Edge correction** column, and right-click **Paste / Clear** submenus |
+
+### What's New in v2.0.0 (Optional M1plus Add-on & Workflow)
+
+- **Advanced Doubling Controls:**
+  - **Equal spread:** Evenly distributes icons across single- or double-sided shapes (including the center seam) without piling up on one side. When disabled, leftover space goes to the outer edges.
+  - **Repeat multiple:** Aligns intervals—including across the center seam—to **Auto**, **Odd (3, 5, 7...)**, **Even (2, 4, 6...)**, or **Multiple of 3 (3, 6, 9...)**.
+  - **Jacquard split:** Choose **Auto (1x)**, **2x (count/2)**, or **3x (count/3)** directly from the shape.
+  - **Shift placement & Left/Right edge margins:** Shift icons by needle count and keep side plackets/bands clear with independent left and right margins.
+  - **Automatic edge cleanup for carrier slap:** Automatically trims doubling edges extending outside the shape during explode so yarn carriers clear cleanly.
+- **Shape-Driven NP / NPJ Stitch Length Descriptions:** Front and back NP descriptions (automatically normalized for machine compatibility) are placed into M1plus as **`FF - Description`**; changing a shared NP value or name updates every row using that NP.
+- **Edge Correction & Line Property Copying:** Resizable **Copy Properties from Another Line** window with adjustable columns, `Ctrl`/drag multi-select, and right-click **Paste / Clear** submenus (`Function`, `Stitch length`, `Edge correction`, `Description`, `All`; `Clear` restores the active preset defaults).
+- **Additional Improvements:** Automatic **`C` on Sintral line 111**, plus one-click add-on activation alongside default-editor setup and safe full restore when reverting to the original Stoll editor.
+
+> **Add-on Note:** The optional M1plus add-on supports **M1plus 8.0.010** and **M1plus 8.0.022**. On other versions, M1plus files are left untouched and all standalone editor features work normally.
 
 ### Frequently Asked Questions (FAQ)
 
@@ -175,7 +209,7 @@ Significant effort has gone into building this tool, and it will continue to rec
 - **How do I restore the original Stoll editor?**
   Open **Kalıp Ayarları (Settings) → Orijinal Stoll Editörüne Dön** to immediately restore the automatically backed-up `vecformeditor_orj.exe`.
 - **Which Stoll M1plus versions are supported?**
-  It is version-independent—dynamically detecting installed M1plus versions (`7.x`, `8.0.010`, `8.0.022`, `9.x`, etc.) and also running completely standalone without M1plus.
+  The standalone editor is version-independent—dynamically detecting installed M1plus versions (`7.x`, `8.0.010`, `8.0.022`, `9.x`, etc.) and running completely standalone without M1plus. The optional M1plus add-on supports **M1plus 8.0.010** and **M1plus 8.0.022**.
 
 ### Privacy
 
