@@ -11,8 +11,7 @@ use stoll_kalip_editoru::catalog::{
 };
 use stoll_kalip_editoru::i18n::{is_en, tr_en};
 use stoll_kalip_editoru::math::{
-    apply_standard_preset_to_line, auto_sync_closing_lines, refresh_line_point_tag_ids,
-    sync_mirrored_right_lines,
+    auto_sync_closing_lines, refresh_line_point_tag_ids, sync_mirrored_right_lines,
 };
 use stoll_kalip_editoru::model::{
     ConnectPoint, FormDocument, KanteChildSlot, LineFunction, LineSegment, LineSide,
@@ -22,7 +21,8 @@ use stoll_kalip_editoru::model::{
 use crate::ui::icons::{paint_icon, IconKind};
 use crate::ui::theme::{
     bold_font, colors, combo_wheel_step, cycle_combo_on_wheel, regular_font, win32_button,
-    win32_checkbox, win32_combo_scope, win32_group_box_on, win32_numeric_text_edit, win32_radio,
+    win32_checkbox, win32_combo_scope, win32_group_box_on, win32_radio, win32_spinbox_text_edit,
+    SpinEditAction,
 };
 use crate::ui::{
     centered_modal_pos, modal_shadow, show_modal_backdrop, LinePropsRequest, UiState,
@@ -75,6 +75,7 @@ fn line_function_label(func: LineFunction) -> &'static str {
         LineFunction::FadeOut => tr_en("Kenar düzeltimi", "Fade-out"),
         LineFunction::Gore => tr_en("Tiktak", "Gore"),
         LineFunction::BaseLine => tr_en("Temel", "Base"),
+        LineFunction::ConnectionPoint => tr_en("Bağlantı", "Connection"),
         LineFunction::NarrowingMulti => tr_en("Reglan M", "Narrowing M"),
     }
 }
@@ -162,6 +163,15 @@ pub struct LinePropsDialogState {
     /// `Bitiş` (slot 1) when `Fonksiyon == Normal`. Defaults to `(true, false)` (Sol only).
     point_sides: [(bool, bool); 2],
     orig_point_sides: [(bool, bool); 2],
+    /// Cached check of whether the optional Doubling Add-on is active in M1plus.
+    doubling_addon_active: Option<bool>,
+    /// Deferred flag set when user tries to change Doubling Add-on options while inactive.
+    pending_open_addon_settings: bool,
+    /// Live text edit buffers for Front/Back NP names (kept untrimmed during typing so Space works).
+    np_front_name_buf: String,
+    np_back_name_buf: String,
+    /// Prevents repeatedly popping open Settings on every keystroke in NP name boxes when addon is inactive.
+    addon_prompted_this_row: bool,
 }
 
 impl Default for LinePropsDialogState {
@@ -193,11 +203,341 @@ impl Default for LinePropsDialogState {
             temp_bindoff_tab_unlocked: false,
             point_sides: [(true, false), (true, false)],
             orig_point_sides: [(true, false), (true, false)],
+            doubling_addon_active: None,
+            pending_open_addon_settings: false,
+            np_front_name_buf: String::new(),
+            np_back_name_buf: String::new(),
+            addon_prompted_this_row: false,
         }
     }
 }
 
 impl LinePropsDialogState {
+    fn commit_working_to_doc(
+        &mut self,
+        req: LinePropsRequest,
+        doc: &mut FormDocument,
+        undo: &mut UndoStack,
+        state: &mut UiState,
+    ) {
+        let has_local_drops = !self.pending_local_modules.is_empty();
+        let sides_changed = self.point_sides != self.orig_point_sides;
+        if !(self.working != self.original || has_local_drops || sides_changed) {
+            return;
+        }
+        let side_lbl = match req.side {
+            LineSide::Left => tr_en("Sol çizgiler", "Left lines"),
+            LineSide::Right => tr_en("Sağ çizgiler", "Right lines"),
+        };
+        undo.push(tr_en("Çizgi özellikleri", "Line properties"), doc);
+        for (guid, name) in self.pending_local_modules.drain(..) {
+            let norm = normalize_guid(&guid);
+            if !norm.is_empty()
+                && norm != ZERO_GUID
+                && !doc
+                    .header
+                    .external_local_modules
+                    .iter()
+                    .any(|m| normalize_guid(&m.guid) == norm)
+            {
+                doc.header.external_local_modules.push(
+                    stoll_kalip_editoru::model::ExternalLocalModule { guid, name },
+                );
+                doc.dirty = true;
+                self.cached_cat_choices = None;
+            }
+        }
+        // Clear orphaned custom NP tags when an NP slot has been reset (index == 0 and value == 0, or value <= 0)
+        {
+            let (vis, mut f_np, mut b_np) =
+                stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
+            let mut cleared_stale = false;
+            if (self.working.ml_np_front_index <= 0 || self.working.ml_np_front <= 0)
+                && !f_np.is_empty()
+            {
+                if self.working.ml_np_front <= 0 {
+                    f_np.clear();
+                    self.np_front_name_buf.clear();
+                    cleared_stale = true;
+                }
+            }
+            if (self.working.ml_np_back_index <= 0 || self.working.ml_np_back <= 0)
+                && !b_np.is_empty()
+            {
+                if self.working.ml_np_back <= 0 {
+                    b_np.clear();
+                    self.np_back_name_buf.clear();
+                    cleared_stale = true;
+                }
+            }
+            if cleared_stale {
+                self.working.comment = stoll_kalip_editoru::math::compose_comment_with_np_names(
+                    &vis, &f_np, &b_np,
+                );
+            }
+        }
+        // Ensure any newly created line-attached `[Punkt]` gets a unique `PunktTagId`
+        for pt in &mut self.working.points {
+            if pt.punkt_tag_id <= 0 {
+                pt.punkt_tag_id = doc.next_point_tag_id();
+            }
+        }
+        let is_mirrored_el = doc
+            .elements
+            .get(req.elem_idx)
+            .map(|e| e.mirrored)
+            .unwrap_or(false);
+        if let Some(el) = doc.elements.get_mut(req.elem_idx) {
+            if let Some(target) = el.lines_mut(req.side).get_mut(req.line_idx) {
+                *target = self.working.clone();
+                doc.dirty = true;
+            }
+            if req.side == LineSide::Left && el.mirrored {
+                sync_mirrored_right_lines(doc, req.elem_idx);
+            } else if req.side == LineSide::Right && el.mirrored {
+                // Keep mirrored Left counterpart in sync when editing Right on a mirrored element
+                // without overwriting Right's edits from stale Left data.
+                if let Some(left_line) = el.left_lines.get_mut(req.line_idx) {
+                    left_line.function = self.working.function;
+                    left_line.user_set_function = self.working.user_set_function;
+                    left_line.narrowing = self.working.narrowing.clone();
+                    left_line.widening = self.working.widening.clone();
+                    left_line.binding_off = self.working.binding_off.clone();
+                    left_line.fade_out = self.working.fade_out.clone();
+                    left_line.ml_np_front = self.working.ml_np_front;
+                    left_line.ml_np_back = self.working.ml_np_back;
+                    left_line.ml_np_front_index = self.working.ml_np_front_index;
+                    left_line.ml_np_back_index = self.working.ml_np_back_index;
+                    left_line.second_stitch_length = self.working.second_stitch_length;
+                    left_line.ml_width = self.working.ml_width;
+                    left_line.change_attrib = self.working.change_attrib;
+                    left_line.with_bind_off = self.working.with_bind_off;
+                    left_line.connection_points = self.working.connection_points.clone();
+                    if self.working.function == LineFunction::NarrowingMulti && !self.working.is_curve() {
+                        left_line.step_x = left_line.stitches;
+                        left_line.step_y = left_line.rows;
+                        left_line.step_factor = 1;
+                        left_line.rest_x = 0;
+                        left_line.rest_y = 0;
+                    }
+                    if let (Some(ref mut lc), Some(ref rc)) = (&mut left_line.curve, &self.working.curve) {
+                        for (ls, rs) in lc.steps.iter_mut().zip(rc.steps.iter()) {
+                            ls.narrowing_width = rs.narrowing_width;
+                            ls.widening_width = rs.widening_width;
+                            ls.fade_out_width = rs.fade_out_width;
+                        }
+                    }
+                    if left_line.narrowing.is_some() {
+                        left_line.ensure_child_slot(KanteChildSlot::Narrowing);
+                    }
+                    if left_line.widening.is_some() {
+                        left_line.ensure_child_slot(KanteChildSlot::Widening);
+                    }
+                    if left_line.binding_off.is_some() {
+                        left_line.ensure_child_slot(KanteChildSlot::BindingOff);
+                    }
+                    if left_line.fade_out.is_some() {
+                        left_line.ensure_child_slot(KanteChildSlot::FadeOut);
+                    }
+                    if left_line.connection_points.is_some() {
+                        left_line.ensure_child_slot(KanteChildSlot::ConnectionPoints);
+                    }
+                    let (_, f_name, b_name) =
+                        stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
+                    let (l_vis, _, _) =
+                        stoll_kalip_editoru::math::extract_np_names(&left_line.comment);
+                    left_line.comment = stoll_kalip_editoru::math::compose_comment_with_np_names(
+                        &l_vis, &f_name, &b_name,
+                    );
+                    // Sync non-Normal `[Punkt]` (e.g. V-neck / opening markers) from Right -> Left
+                    // preserving Left Normal Başlama/Bitiş points (`punkt_art_tag_id == 0`) for the
+                    // dedicated Sol/Sağ checkbox pass below and preserving existing Left `art == 3` modules.
+                    left_line.points.retain(|p| p.punkt_art_tag_id == 0);
+                    for rpt in &self.working.points {
+                        if rpt.punkt_art_tag_id != 0 {
+                            let mut lpt = rpt.clone();
+                            for off in &mut lpt.offsets {
+                                off.x = -off.x;
+                            }
+                            if lpt.punkt_art_tag_id == 3 && lpt.modules.is_empty() {
+                                if let Some(prev_l3) = self
+                                    .original
+                                    .points
+                                    .iter()
+                                    .find(|p| p.punkt_art_tag_id == 3 && !p.modules.is_empty())
+                                {
+                                    lpt.modules = prev_l3.modules.clone();
+                                }
+                            }
+                            let idx_new = left_line.points.len();
+                            left_line.points.push(lpt);
+                            left_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
+                        }
+                    }
+                    let pt_len = left_line.points.len();
+                    left_line
+                        .child_order
+                        .retain(|s| !matches!(s, KanteChildSlot::Point(idx) if *idx >= pt_len));
+                    for idx in 0..pt_len {
+                        left_line.ensure_child_slot(KanteChildSlot::Point(idx));
+                    }
+                }
+            }
+        }
+        stoll_kalip_editoru::math::sync_doubling_settings_for_line(
+            doc,
+            req.elem_idx,
+            req.side == LineSide::Right,
+            req.line_idx,
+        );
+        // If user edited a front or back NP name for a numbered NP index, sync that name to any
+        // other lines sharing the exact same (np_index, np_value) so M1plus never gets a stale name.
+        {
+            let (_, orig_f_np, orig_b_np) =
+                stoll_kalip_editoru::math::extract_np_names(&self.original.comment);
+            let (_, new_f_np, new_b_np) =
+                stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
+            let front_changed = new_f_np != orig_f_np
+                || self.working.ml_np_front_index != self.original.ml_np_front_index
+                || self.working.ml_np_front != self.original.ml_np_front;
+            if front_changed
+                && self.working.ml_np_front_index > 0
+                && self.working.ml_np_front > 0
+            {
+                stoll_kalip_editoru::math::sync_np_name_across_matching_lines(
+                    doc,
+                    self.working.ml_np_front_index,
+                    self.working.ml_np_front,
+                    &new_f_np,
+                );
+            }
+            let back_changed = new_b_np != orig_b_np
+                || self.working.ml_np_back_index != self.original.ml_np_back_index
+                || self.working.ml_np_back != self.original.ml_np_back;
+            if back_changed
+                && self.working.ml_np_back_index > 0
+                && self.working.ml_np_back > 0
+            {
+                stoll_kalip_editoru::math::sync_np_name_across_matching_lines(
+                    doc,
+                    self.working.ml_np_back_index,
+                    self.working.ml_np_back,
+                    &new_b_np,
+                );
+            }
+        }
+        // Apply per-side `Sol çizgiler` / `Sağ çizgiler` selection for Normal Başlama/Bitiş points
+        // on mirrored elements without breaking `el.mirrored`.
+        if is_mirrored_el {
+            for slot in 0..2 {
+                let slot_i32 = slot as i32;
+                let template_pt = self
+                    .working
+                    .points
+                    .iter()
+                    .find(|p| p.index == slot_i32 && p.punkt_art_tag_id == 0)
+                    .cloned();
+                if let Some(mut tpl) = template_pt {
+                    // Normalize template to Left-side coordinate convention when editing Right on a mirrored element
+                    if req.side == LineSide::Right {
+                        for off in &mut tpl.offsets {
+                            off.x = -off.x;
+                        }
+                    }
+                    let (want_l, want_r) = self.point_sides[slot];
+                    let new_r_tid = doc.next_point_tag_id();
+                    if let Some(el) = doc.elements.get_mut(req.elem_idx) {
+                        if let Some(l_line) = el.left_lines.get_mut(req.line_idx) {
+                            if want_l {
+                                if let Some(ep) = l_line
+                                    .points
+                                    .iter_mut()
+                                    .find(|p| p.index == slot_i32)
+                                {
+                                    *ep = tpl.clone();
+                                } else {
+                                    let idx_new = l_line.points.len();
+                                    l_line.points.push(tpl.clone());
+                                    l_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
+                                }
+                            } else {
+                                l_line.points.retain(|p| p.index != slot_i32);
+                            }
+                        }
+                        if let Some(r_line) = el.right_lines.get_mut(req.line_idx) {
+                            if want_r {
+                                let mut r_pt = tpl.clone();
+                                r_pt.punkt_tag_id = new_r_tid;
+                                for off in &mut r_pt.offsets {
+                                    off.x = -off.x;
+                                }
+                                if let Some(ep) = r_line
+                                    .points
+                                    .iter_mut()
+                                    .find(|p| p.index == slot_i32)
+                                {
+                                    r_pt.punkt_tag_id = ep.punkt_tag_id.max(1);
+                                    *ep = r_pt;
+                                } else {
+                                    let idx_new = r_line.points.len();
+                                    r_line.points.push(r_pt);
+                                    r_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
+                                }
+                            } else {
+                                r_line.points.retain(|p| p.index != slot_i32);
+                            }
+                        }
+                        doc.dirty = true;
+                    }
+                } else {
+                    // Explicit deletion (`İşareti Sil`): remove Normal point slot from both sides
+                    let orig_had = self
+                        .original
+                        .points
+                        .iter()
+                        .any(|p| p.index == slot_i32 && p.punkt_art_tag_id == 0);
+                    if orig_had {
+                        if let Some(el) = doc.elements.get_mut(req.elem_idx) {
+                            if let Some(l_line) = el.left_lines.get_mut(req.line_idx) {
+                                l_line
+                                    .points
+                                    .retain(|p| !(p.index == slot_i32 && p.punkt_art_tag_id == 0));
+                            }
+                            if let Some(r_line) = el.right_lines.get_mut(req.line_idx) {
+                                r_line
+                                    .points
+                                    .retain(|p| !(p.index == slot_i32 && p.punkt_art_tag_id == 0));
+                            }
+                            doc.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+        auto_sync_closing_lines(doc);
+        if let Some(refreshed) = doc
+            .elements
+            .get(req.elem_idx)
+            .and_then(|e| e.lines(req.side).get(req.line_idx))
+        {
+            self.working = refreshed.clone();
+        }
+        let (_, synced_f, synced_b) =
+            stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
+        self.np_front_name_buf = synced_f;
+        self.np_back_name_buf = synced_b;
+        self.original = self.working.clone();
+        self.orig_point_sides = self.point_sides;
+        state.set_status(
+            if is_en() {
+                format!("{side_lbl} No.: {} updated.", req.line_idx + 1)
+            } else {
+                format!("{side_lbl} No.: {} güncellendi.", req.line_idx + 1)
+            },
+            false,
+        );
+    }
+
     /// Render the 8-tab modal dialog (`Sol çizgiler No.: N` / `Sağ çizgiler No.: N`)
     /// when `state.line_props_req` is `Some`.
     pub fn show(
@@ -238,6 +578,30 @@ impl LinePropsDialogState {
         // keep the current tab when it is enabled on the new row; otherwise use `initial_tab`.
         let was_already_open = self.active_req.is_some();
         if self.active_req != Some(req) {
+            // Auto-commit unsaved edits on the previously open row before switching rows
+            if let Some(prev_req) = self.active_req {
+                let (side_tr, side_en) = if prev_req.side == LineSide::Left {
+                    ("Sol", "Left")
+                } else {
+                    ("Sağ", "Right")
+                };
+                if let Some(div_err) =
+                    stoll_kalip_editoru::doubling_addon::validate_doubling_divisibility_line(
+                        side_tr,
+                        side_en,
+                        self.working.index,
+                        &self.working,
+                    )
+                {
+                    state.blocking_warning_modal = Some((
+                        tr_en("Doubling Sayısı Uyumsuz", "Invalid Doubling Count").to_string(),
+                        div_err,
+                    ));
+                    state.line_props_req = Some(prev_req);
+                    return;
+                }
+                self.commit_working_to_doc(prev_req, doc, undo, state);
+            }
             if let Some(line) = doc
                 .elements
                 .get(req.elem_idx)
@@ -245,6 +609,11 @@ impl LinePropsDialogState {
             {
                 self.original = line.clone();
                 self.working = line.clone();
+                let (_, init_f_np, init_b_np) =
+                    stoll_kalip_editoru::math::extract_np_names(&line.comment);
+                self.np_front_name_buf = init_f_np;
+                self.np_back_name_buf = init_b_np;
+                self.addon_prompted_this_row = false;
                 self.active_req = Some(req);
                 self.temp_bindoff_tab_unlocked = false;
                 self.pending_local_modules.clear();
@@ -264,6 +633,11 @@ impl LinePropsDialogState {
                 }
                 self.point_sides = init_sides;
                 self.orig_point_sides = init_sides;
+                self.doubling_addon_active = Some(
+                    stoll_kalip_editoru::doubling_addon::cached_is_any_doubling_addon_active(
+                        state.user_settings.custom_stoll_defaultform_path.as_deref(),
+                    ),
+                );
                 let (cur_tab_enabled, _) =
                     self.tab_visual_state(self.active_tab, is_kw, is_base_line);
                 if !(was_already_open && cur_tab_enabled) {
@@ -393,6 +767,13 @@ impl LinePropsDialogState {
             }
         }
 
+        let mut doc_np_defs: Vec<(i32, i32, String)> = Vec::new();
+        for idx in 1..=250 {
+            if let Some((val, name)) = stoll_kalip_editoru::math::lookup_np_definition_in_doc(doc, idx) {
+                doc_np_defs.push((idx, val, name));
+            }
+        }
+
         let mut do_apply = false;
         let mut do_close = false;
         let mut open_window = true;
@@ -401,12 +782,14 @@ impl LinePropsDialogState {
             // Render as a dedicated OS window owned by `Çizgi editörü` so it ALWAYS opens
             // in front of `Çizgi editörü` (never hidden underneath it!).
             let vp_id = egui::ViewportId::from_hash_of("line_props_os_viewport");
-            let mut vp_builder = egui::ViewportBuilder::default()
+            let vp_builder = egui::ViewportBuilder::default()
                 .with_title(&title)
-                .with_inner_size([568.0, 598.0])
-                .with_resizable(false)
+                .with_inner_size([568.0, 560.0])
+                .with_min_inner_size([500.0, 440.0])
+                .with_resizable(true)
                 .with_minimize_button(false)
                 .with_maximize_button(false);
+            let mut vp_builder = vp_builder;
             if let Some(pos) = self.vp_open_pos {
                 vp_builder = vp_builder.with_position(pos);
             }
@@ -438,6 +821,7 @@ impl LinePropsDialogState {
                                 vp_ctx,
                                 catalog,
                                 &doc_ext_modules,
+                                &doc_np_defs,
                                 is_kw,
                                 doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                                 elem_art_id,
@@ -493,19 +877,22 @@ impl LinePropsDialogState {
                     egui::CentralPanel::default()
                         .frame(Frame::NONE.fill(colors::CHROME_BG).inner_margin(Margin::ZERO))
                         .show(vp_ctx, |ui| {
-                            self.show_dialog_body(
-                                ui,
-                                vp_ctx,
-                                catalog,
-                                &doc_ext_modules,
-                                is_kw,
-                                doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
-                                elem_art_id,
-                                is_base_line,
-                                is_closing,
-                                &mut do_apply,
-                                &mut do_close,
-                            );
+                            ui.push_id((req.elem_idx, req.side, req.line_idx), |ui| {
+                                self.show_dialog_body(
+                                    ui,
+                                    vp_ctx,
+                                    catalog,
+                                    &doc_ext_modules,
+                                    &doc_np_defs,
+                                    is_kw,
+                                    doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
+                                    elem_art_id,
+                                    is_base_line,
+                                    is_closing,
+                                    &mut do_apply,
+                                    &mut do_close,
+                                );
+                            });
                         });
                     self.show_help_popup(vp_ctx);
                 }
@@ -568,6 +955,7 @@ impl LinePropsDialogState {
                         ctx,
                         catalog,
                         &doc_ext_modules,
+                        &doc_np_defs,
                         is_kw,
                         doc.header.cut_type == ShapeCutType::KwSleeves.to_id(),
                         elem_art_id,
@@ -585,122 +973,75 @@ impl LinePropsDialogState {
             do_close = true;
         }
 
+        self.doubling_addon_active = Some(
+            stoll_kalip_editoru::doubling_addon::cached_is_any_doubling_addon_active(
+                state.user_settings.custom_stoll_defaultform_path.as_deref(),
+            ),
+        );
         self.pending_m3_hover = None;
         self.pending_m3_drop = None;
 
+        if self.pending_open_addon_settings {
+            self.pending_open_addon_settings = false;
+            state.settings_popover_open = true;
+            state.settings_active_tab = 2; // M1plus & Eklentiler
+            state.highlight_doubling_addon = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            state.set_status(
+                tr_en(
+                    "Bu ayar için önce M1plus Eklentisi'ni etkinleştirin!",
+                    "Enable the M1plus Add-on first to use this setting!",
+                ),
+                true,
+            );
+        }
+
         if do_apply {
-            let has_local_drops = !self.pending_local_modules.is_empty();
-            let sides_changed = self.point_sides != self.orig_point_sides;
-            if self.working != self.original || has_local_drops || sides_changed {
-                undo.push(tr_en("Çizgi özellikleri", "Line properties"), doc);
-                for (guid, name) in self.pending_local_modules.drain(..) {
-                    let norm = normalize_guid(&guid);
-                    if !norm.is_empty()
-                        && norm != ZERO_GUID
-                        && !doc
-                            .header
-                            .external_local_modules
-                            .iter()
-                            .any(|m| normalize_guid(&m.guid) == norm)
-                    {
-                        doc.header.external_local_modules.push(
-                            stoll_kalip_editoru::model::ExternalLocalModule { guid, name },
-                        );
-                        doc.dirty = true;
-                        self.cached_cat_choices = None;
-                    }
+            let side_tr = if req.side == LineSide::Left { "Sol" } else { "Sağ" };
+            let side_en = if req.side == LineSide::Left { "Left" } else { "Right" };
+            if let Some(div_err) = stoll_kalip_editoru::doubling_addon::validate_doubling_divisibility_line(
+                side_tr,
+                side_en,
+                self.working.index,
+                &self.working,
+            ) {
+                state.blocking_warning_modal = Some((
+                    tr_en("Doubling Sayısı Uyumsuz", "Doubling Count Mismatch").to_string(),
+                    div_err.clone(),
+                ));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                state.set_status(div_err, true);
+                do_close = false;
+            } else {
+                let (_, np_f_name, np_b_name) =
+                    stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
+                let needs_addon = self
+                    .working
+                    .narrowing
+                    .as_ref()
+                    .is_some_and(|n| (10..=177).contains(&n.stitch_count))
+                    || (stoll_kalip_editoru::math::is_doubling_line(&self.working)
+                        && self.working.fade_out.as_ref().is_some_and(|f| f.offset_x != 0))
+                    || !np_f_name.is_empty()
+                    || !np_b_name.is_empty();
+                let addon_active =
+                    stoll_kalip_editoru::doubling_addon::cached_is_any_doubling_addon_active(
+                        state.user_settings.custom_stoll_defaultform_path.as_deref(),
+                    );
+                self.doubling_addon_active = Some(addon_active);
+                self.commit_working_to_doc(req, doc, undo, state);
+                if needs_addon && !addon_active {
+                    state.settings_popover_open = true;
+                    state.settings_active_tab = 2; // M1plus & Eklentiler
+                    state.highlight_doubling_addon = true;
+                    state.set_status(
+                        tr_en(
+                            "Önce M1plus Eklentisi'ni etkinleştirin!",
+                            "Please enable the M1plus Add-on first!",
+                        ),
+                        true,
+                    );
                 }
-                // Ensure any newly created line-attached `[Punkt]` gets a unique `PunktTagId`
-                for pt in &mut self.working.points {
-                    if pt.punkt_tag_id <= 0 {
-                        pt.punkt_tag_id = doc.next_point_tag_id();
-                    }
-                }
-                let is_mirrored_el = doc
-                    .elements
-                    .get(req.elem_idx)
-                    .map(|e| e.mirrored)
-                    .unwrap_or(false);
-                if let Some(el) = doc.elements.get_mut(req.elem_idx) {
-                    if let Some(target) = el.lines_mut(req.side).get_mut(req.line_idx) {
-                        *target = self.working.clone();
-                        doc.dirty = true;
-                    }
-                    if req.side == LineSide::Left && el.mirrored {
-                        sync_mirrored_right_lines(doc, req.elem_idx);
-                    }
-                }
-                // Apply per-side `Sol çizgiler` / `Sağ çizgiler` selection for Normal Başlama/Bitiş points
-                // on mirrored elements without breaking `el.mirrored`.
-                if is_mirrored_el {
-                    for slot in 0..2 {
-                        let slot_i32 = slot as i32;
-                        let template_pt = self
-                            .working
-                            .points
-                            .iter()
-                            .find(|p| p.index == slot_i32 && p.punkt_art_tag_id == 0)
-                            .cloned();
-                        if let Some(tpl) = template_pt {
-                            let (want_l, want_r) = self.point_sides[slot];
-                            let new_r_tid = doc.next_point_tag_id();
-                            if let Some(el) = doc.elements.get_mut(req.elem_idx) {
-                                if let Some(l_line) = el.left_lines.get_mut(req.line_idx) {
-                                    if want_l {
-                                        if let Some(ep) = l_line
-                                            .points
-                                            .iter_mut()
-                                            .find(|p| p.index == slot_i32)
-                                        {
-                                            *ep = tpl.clone();
-                                        } else {
-                                            let idx_new = l_line.points.len();
-                                            l_line.points.push(tpl.clone());
-                                            l_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
-                                        }
-                                    } else {
-                                        l_line.points.retain(|p| p.index != slot_i32);
-                                    }
-                                }
-                                if let Some(r_line) = el.right_lines.get_mut(req.line_idx) {
-                                    if want_r {
-                                        let mut r_pt = tpl.clone();
-                                        r_pt.punkt_tag_id = new_r_tid;
-                                        for off in &mut r_pt.offsets {
-                                            off.x = -off.x;
-                                        }
-                                        if let Some(ep) = r_line
-                                            .points
-                                            .iter_mut()
-                                            .find(|p| p.index == slot_i32)
-                                        {
-                                            r_pt.punkt_tag_id = ep.punkt_tag_id.max(1);
-                                            *ep = r_pt;
-                                        } else {
-                                            let idx_new = r_line.points.len();
-                                            r_line.points.push(r_pt);
-                                            r_line.ensure_child_slot(KanteChildSlot::Point(idx_new));
-                                        }
-                                    } else {
-                                        r_line.points.retain(|p| p.index != slot_i32);
-                                    }
-                                }
-                                doc.dirty = true;
-                            }
-                        }
-                    }
-                }
-                auto_sync_closing_lines(doc);
-                self.original = self.working.clone();
-                self.orig_point_sides = self.point_sides;
-                state.set_status(
-                    if is_en() {
-                        format!("{side_lbl} No.: {} updated.", req.line_idx + 1)
-                    } else {
-                        format!("{side_lbl} No.: {} güncellendi.", req.line_idx + 1)
-                    },
-                    false,
-                );
             }
         }
 
@@ -725,6 +1066,7 @@ impl LinePropsDialogState {
         ctx: &egui::Context,
         catalog: &StollCatalog,
         doc_ext_modules: &[(String, String)],
+        doc_np_defs: &[(i32, i32, String)],
         is_kw: bool,
         is_kw_sleeve: bool,
         elem_art_id: i32,
@@ -766,6 +1108,7 @@ impl LinePropsDialogState {
                                 match self.active_tab {
                                     0 => self.show_tab_genel(
                                         ui,
+                                        doc_np_defs,
                                         is_kw,
                                         elem_art_id,
                                         is_base_line,
@@ -951,6 +1294,21 @@ impl LinePropsDialogState {
                 let func = self.working.function;
                 self.working.user_set_function = true;
                 self.temp_bindoff_tab_unlocked = false;
+                // Leaving Reglan M: clean up encoded doubling settings & synthetic margins
+                if prev_func == LineFunction::NarrowingMulti && func != LineFunction::NarrowingMulti
+                {
+                    stoll_kalip_editoru::math::clear_doubling_margins_always(&mut self.working);
+                    if let Some(ref mut nar) = self.working.narrowing {
+                        for m in &mut nar.modules {
+                            if m.fair_isle_status == 1 || m.fair_isle_status == 2 {
+                                m.fair_isle_status = 0;
+                            }
+                        }
+                        if (10..=177).contains(&nar.stitch_count) {
+                            nar.stitch_count = 1;
+                        }
+                    }
+                }
                 match func {
                     LineFunction::Narrowing => {
                         self.reglan_multistage = false;
@@ -969,6 +1327,12 @@ impl LinePropsDialogState {
                         let m = get_or_insert_module(&mut nar.modules, 0, false);
                         if m.fair_isle_status != 1 && m.fair_isle_status != 2 {
                             m.fair_isle_status = 1;
+                        }
+                        if self.doubling_addon_active.unwrap_or(false)
+                            && !(10..=177).contains(&nar.stitch_count)
+                        {
+                            nar.stitch_count = stoll_kalip_editoru::model::DoublingSettings::default()
+                                .encode_to_stitch_count();
                         }
                         if !self.working.is_curve() {
                             self.working.step_x = self.working.stitches;
@@ -1105,6 +1469,7 @@ impl LinePropsDialogState {
     fn show_tab_genel(
         &mut self,
         ui: &mut Ui,
+        doc_np_defs: &[(i32, i32, String)],
         is_kw: bool,
         elem_art_id: i32,
         is_base_line: bool,
@@ -1130,48 +1495,119 @@ impl LinePropsDialogState {
 
         ui.horizontal_top(|ui| {
             // Left group: `kalıb kenarında ilmek uzunluğu` (`222026.png`)
+            let addon_active = self.doubling_addon_active.unwrap_or(false);
+            let (vis_comment, _, _) =
+                stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
+            let mut np_name_changed = false;
+
             ui.vertical(|ui| {
-                ui.set_max_width(248.0);
+                ui.set_max_width(430.0);
                 win32_group_box_on(
                     ui,
                     tr_en("kalıb kenarında ilmek uzunluğu", "Stitch length at shape edge"),
                     TAB_PANE_BG,
                     |ui| {
                     egui::Grid::new("lp_genel_np_grid")
-                        .num_columns(3)
+                        .num_columns(4)
                         .spacing(vec2(8.0, 6.0))
                         .show(ui, |ui| {
                             ui.label("");
                             ui.label(tr_en("Endeks", "Index"));
                             ui.label(tr_en("Değer", "Value"));
+                            ui.label(tr_en("İlmek uzunluğu ismi", "Stitch length name"));
                             ui.end_row();
 
-                            // NP ön (0 -> >0 auto-defaults to 12.0 = 1200 per Stoll 0x1006cce0)
+                            // NP ön (auto-populate from existing NP index definition in doc, else default 12.0)
                             ui.label(tr_en("NP ön:", "NP front:"));
                             let prev_front_idx = self.working.ml_np_front_index;
                             np_index_combo(ui, "lp_np_front_idx", &mut self.working.ml_np_front_index);
-                            if prev_front_idx <= 0
+                            if self.working.ml_np_front_index != prev_front_idx
                                 && self.working.ml_np_front_index > 0
-                                && self.working.ml_np_front == 0
                             {
-                                self.working.ml_np_front = 1200;
+                                if let Some(&(_, existing_val, ref existing_name)) = doc_np_defs
+                                    .iter()
+                                    .find(|(idx, _, _)| *idx == self.working.ml_np_front_index)
+                                {
+                                    self.working.ml_np_front = existing_val;
+                                    self.np_front_name_buf = existing_name.clone();
+                                    np_name_changed = true;
+                                } else if prev_front_idx <= 0 && self.working.ml_np_front == 0 {
+                                    self.working.ml_np_front = 1200;
+                                }
                             }
                             np_tenths_edit(ui, "lp_np_front_val", &mut self.working.ml_np_front);
+                            let f_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.np_front_name_buf)
+                                    .id_salt("lp_np_front_name")
+                                    .char_limit(80)
+                                    .desired_width(155.0)
+                                    .hint_text("FF")
+                                    .font(regular_font(11.0)),
+                            );
+                            if f_resp.changed() {
+                                let ascii = stoll_kalip_editoru::math::transliterate_turkish_to_ascii(
+                                    &self.np_front_name_buf,
+                                );
+                                if ascii != self.np_front_name_buf {
+                                    self.np_front_name_buf = ascii;
+                                }
+                                np_name_changed = true;
+                                if !addon_active
+                                    && !self.addon_prompted_this_row
+                                    && !self.np_front_name_buf.trim().is_empty()
+                                {
+                                    self.addon_prompted_this_row = true;
+                                    self.pending_open_addon_settings = true;
+                                }
+                            }
                             ui.end_row();
 
-                            // NP arka (0 -> >0 auto-defaults to 12.0 = 1200 per Stoll 0x1006cd60)
+                            // NP arka (auto-populate from existing NP index definition in doc, else default 12.0)
                             ui.label(tr_en("NP arka:", "NP back:"));
                             let prev_back_idx = self.working.ml_np_back_index;
                             np_index_combo(ui, "lp_np_back_idx", &mut self.working.ml_np_back_index);
-                            if prev_back_idx <= 0
+                            if self.working.ml_np_back_index != prev_back_idx
                                 && self.working.ml_np_back_index > 0
-                                && self.working.ml_np_back == 0
                             {
-                                self.working.ml_np_back = 1200;
+                                if let Some(&(_, existing_val, ref existing_name)) = doc_np_defs
+                                    .iter()
+                                    .find(|(idx, _, _)| *idx == self.working.ml_np_back_index)
+                                {
+                                    self.working.ml_np_back = existing_val;
+                                    self.np_back_name_buf = existing_name.clone();
+                                    np_name_changed = true;
+                                } else if prev_back_idx <= 0 && self.working.ml_np_back == 0 {
+                                    self.working.ml_np_back = 1200;
+                                }
                             }
                             np_tenths_edit(ui, "lp_np_back_val", &mut self.working.ml_np_back);
+                            let b_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.np_back_name_buf)
+                                    .id_salt("lp_np_back_name")
+                                    .char_limit(80)
+                                    .desired_width(155.0)
+                                    .hint_text("FF")
+                                    .font(regular_font(11.0)),
+                            );
+                            if b_resp.changed() {
+                                let ascii = stoll_kalip_editoru::math::transliterate_turkish_to_ascii(
+                                    &self.np_back_name_buf,
+                                );
+                                if ascii != self.np_back_name_buf {
+                                    self.np_back_name_buf = ascii;
+                                }
+                                np_name_changed = true;
+                                if !addon_active
+                                    && !self.addon_prompted_this_row
+                                    && !self.np_back_name_buf.trim().is_empty()
+                                {
+                                    self.addon_prompted_this_row = true;
+                                    self.pending_open_addon_settings = true;
+                                }
+                            }
                             ui.end_row();
 
+                            ui.label("");
                             ui.label("");
                             ui.label("");
                             ui.label("");
@@ -1187,10 +1623,33 @@ impl LinePropsDialogState {
                                 0..=999,
                             );
                             ui.label("");
+                            ui.label("");
                             ui.end_row();
                         });
+                    if !addon_active {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(tr_en(
+                                    "İlmek uzunluğu isminin M1plus'a aktarılması için Ayarlar → M1plus Eklentisi'ni etkinleştirin.",
+                                    "To transfer stitch length names to M1plus, enable Settings → M1plus Add-on.",
+                                ))
+                                .font(regular_font(9.5))
+                                .color(Color32::from_rgb(0xB4, 0x53, 0x09)),
+                            )
+                            .wrap(),
+                        );
+                    }
                 });
             });
+
+            if np_name_changed {
+                self.working.comment = stoll_kalip_editoru::math::compose_comment_with_np_names(
+                    &vis_comment,
+                    &self.np_front_name_buf,
+                    &self.np_back_name_buf,
+                );
+            }
         });
 
         ui.add_space(16.0);
@@ -1237,7 +1696,8 @@ impl LinePropsDialogState {
         };
 
         let mut width = get_or_default_module(&props.modules, struct_id, for_all).width;
-        if width == 0 {
+        let explicit_narrow = has_explicit_active_module(&props.modules, struct_id, for_all);
+        if width == 0 && !explicit_narrow {
             if let Some(step_w) = self
                 .working
                 .curve
@@ -1306,8 +1766,15 @@ impl LinePropsDialogState {
         // GroupBox `Genel` (`222038.png`) with crisp vertical & horizontal dividers (`DLG-04`)
         let mut delayed_flag = self.reglan_delayed;
         let mut delayed_toggled = false;
-        let genel_top_h = if is_kw_sleeve { 64.0 } else { 44.0 };
-        let genel_bot_h = 24.0;
+        let addon_active = self.doubling_addon_active.unwrap_or(false);
+        let genel_top_h = if is_multi {
+            128.0
+        } else if is_kw_sleeve {
+            64.0
+        } else {
+            44.0
+        };
+        let genel_bot_h = if is_multi && !addon_active { 34.0 } else { 24.0 };
         win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             let group_top = ui.cursor().top();
             let avail_w = ui.available_width();
@@ -1324,7 +1791,241 @@ impl LinePropsDialogState {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_min_size(vec2(left_w, genel_top_h));
-                            if !is_multi {
+                            if is_multi {
+                                use stoll_kalip_editoru::model::{
+                                    DoublingMultiple, DoublingRacking, DoublingSettings,
+                                };
+                                let mut dbl = if !addon_active
+                                    && !(10..=177).contains(&props.stitch_count)
+                                {
+                                    DoublingSettings {
+                                        racking: DoublingRacking::Auto1,
+                                        multiple: DoublingMultiple::Auto,
+                                        center_out: false,
+                                        shift: 0,
+                                    }
+                                } else {
+                                    let mut d =
+                                        DoublingSettings::decode_from_stitch_count(props.stitch_count);
+                                    if !addon_active {
+                                        d.center_out = false;
+                                    }
+                                    d
+                                };
+                                let prev_dbl = dbl;
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(tr_en("Jakar kırma:", "Jacquard rack:"))
+                                            .font(regular_font(10.5)),
+                                    );
+                                    let rack_lbl = match dbl.racking {
+                                        DoublingRacking::Auto1 => tr_en("Otomatik (1'li)", "Auto (1)"),
+                                        DoublingRacking::Jacquard2 => tr_en("2'li (adet/2)", "2 (count/2)"),
+                                        DoublingRacking::Jacquard3 => tr_en("3'lü (adet/3)", "3 (count/3)"),
+                                    };
+                                    let rack_resp = win32_combo_scope(ui, |ui| {
+                                        egui::ComboBox::from_id_salt("lp_dbl_racking")
+                                            .width(116.0)
+                                            .selected_text(rack_lbl)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut dbl.racking,
+                                                    DoublingRacking::Auto1,
+                                                    tr_en("Otomatik (1'li)", "Auto (1)"),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut dbl.racking,
+                                                    DoublingRacking::Jacquard2,
+                                                    tr_en("2'li (adet/2)", "2 (count/2)"),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut dbl.racking,
+                                                    DoublingRacking::Jacquard3,
+                                                    tr_en("3'lü (adet/3)", "3 (count/3)"),
+                                                );
+                                            })
+                                            .response
+                                    });
+                                    cycle_combo_on_wheel(
+                                        ui,
+                                        &rack_resp,
+                                        &mut dbl.racking,
+                                        &[
+                                            DoublingRacking::Auto1,
+                                            DoublingRacking::Jacquard2,
+                                            DoublingRacking::Jacquard3,
+                                        ],
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(tr_en("Rapor en katı:", "Repeat multiple:"))
+                                            .font(regular_font(10.5)),
+                                    )
+                                    .on_hover_text(tr_en(
+                                        "İkonlar arası rapor genişliği (orta birleşim dahil): Tek katı = 3, 5, 7... | Çift katı = 2, 4, 6... | 3'ün katı = 3, 6, 9... (başlangıç iğnesi için 'Yerleşimi kaydır' kullanın).",
+                                        "Repeat gap width between icons (including center seam): Odd = 3, 5, 7... | Even = 2, 4, 6... | Multiple of 3 = 3, 6, 9... (use 'Shift placement' for starting needle).",
+                                    ));
+                                    let mult_lbl = match dbl.multiple {
+                                        DoublingMultiple::Auto => tr_en("Otomatik", "Auto"),
+                                        DoublingMultiple::Odd => tr_en("Tek katı", "Odd"),
+                                        DoublingMultiple::Even => tr_en("Çift katı", "Even"),
+                                        DoublingMultiple::Mult3 => tr_en("3'ün katı", "Multiple of 3"),
+                                    };
+                                    let mult_resp = win32_combo_scope(ui, |ui| {
+                                        egui::ComboBox::from_id_salt("lp_dbl_multiple")
+                                            .width(116.0)
+                                            .selected_text(mult_lbl)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut dbl.multiple,
+                                                    DoublingMultiple::Auto,
+                                                    tr_en("Otomatik", "Auto"),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut dbl.multiple,
+                                                    DoublingMultiple::Odd,
+                                                    tr_en("Tek katı", "Odd"),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut dbl.multiple,
+                                                    DoublingMultiple::Even,
+                                                    tr_en("Çift katı", "Even"),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut dbl.multiple,
+                                                    DoublingMultiple::Mult3,
+                                                    tr_en("3'ün katı", "Multiple of 3"),
+                                                );
+                                            })
+                                            .response
+                                    });
+                                    cycle_combo_on_wheel(
+                                        ui,
+                                        &mult_resp,
+                                        &mut dbl.multiple,
+                                        &[
+                                            DoublingMultiple::Auto,
+                                            DoublingMultiple::Odd,
+                                            DoublingMultiple::Even,
+                                            DoublingMultiple::Mult3,
+                                        ],
+                                    );
+                                });
+                                if addon_active {
+                                    win32_checkbox(
+                                        ui,
+                                        &mut dbl.center_out,
+                                        tr_en(
+                                            "Eşit şekilde yay",
+                                            "Spread evenly",
+                                        ),
+                                    )
+                                    .on_hover_text(tr_en(
+                                        "İşaretli: ikonlar alanı dengeli doldurur (örn. 4+4+4+6+4). İşaretsiz: tüm aralıklar sabit ve eşit kalır (örn. 4+4+4+4), artan iğneler yanlara pay edilir.",
+                                        "Checked: fills the span proportionally (e.g. 4+4+4+6+4). Unchecked: keeps every gap identical (e.g. 4+4+4+4) and splits leftovers to the outer edges.",
+                                    ));
+                                }
+                                let (mut margin_l, mut margin_r) = if !addon_active {
+                                    (0, 0)
+                                } else {
+                                    self.working
+                                        .fade_out
+                                        .as_ref()
+                                        .filter(|f| f.offset_x >= 0)
+                                        .map(|f| DoublingSettings::unpack_margins(f.offset_x))
+                                        .unwrap_or((0, 0))
+                                };
+                                let prev_margins = (margin_l, margin_r);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(
+                                        egui::RichText::new(tr_en(
+                                            "Yerleşimi kaydır:",
+                                            "Shift placement:",
+                                        ))
+                                        .font(regular_font(10.5)),
+                                    );
+                                    let mut shift_i32 = dbl.shift as i32;
+                                    if win32_int_edit(
+                                        ui,
+                                        "lp_dbl_shift",
+                                        &mut shift_i32,
+                                        56.0,
+                                        -3..=3,
+                                    ) {
+                                        dbl.shift = shift_i32 as i8;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(tr_en("iğne", "needles"))
+                                            .font(regular_font(10.0))
+                                            .color(colors::TEXT_SECONDARY),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let ml_lbl = ui.label(
+                                        egui::RichText::new(tr_en("Soldan:", "Left:"))
+                                            .font(regular_font(10.5)),
+                                    );
+                                    ml_lbl.on_hover_text(tr_en(
+                                        "Parçanın sol dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
+                                        "Needles left empty from the piece's left edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
+                                    ));
+                                    win32_int_edit(
+                                        ui,
+                                        "lp_dbl_margin_left",
+                                        &mut margin_l,
+                                        62.0,
+                                        0..=32767,
+                                    );
+                                    ui.add_space(4.0);
+                                    let mr_lbl = ui.label(
+                                        egui::RichText::new(tr_en("Sağdan:", "Right:"))
+                                            .font(regular_font(10.5)),
+                                    );
+                                    mr_lbl.on_hover_text(tr_en(
+                                        "Parçanın sağ dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
+                                        "Needles left empty from the piece's right edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
+                                    ));
+                                    win32_int_edit(
+                                        ui,
+                                        "lp_dbl_margin_right",
+                                        &mut margin_r,
+                                        62.0,
+                                        0..=32767,
+                                    );
+                                });
+                                if dbl != prev_dbl {
+                                    if addon_active {
+                                        props.stitch_count = dbl.encode_to_stitch_count();
+                                    } else {
+                                        self.pending_open_addon_settings = true;
+                                    }
+                                }
+                                if (margin_l, margin_r) != prev_margins {
+                                    if addon_active {
+                                        if !(10..=177).contains(&props.stitch_count) {
+                                            props.stitch_count = dbl.encode_to_stitch_count();
+                                        }
+                                        let packed = DoublingSettings::pack_margins(margin_l, margin_r);
+                                        if packed != 0 {
+                                            self.working
+                                                .fade_out
+                                                .get_or_insert_with(stoll_kalip_editoru::model::FadeOutProps::default)
+                                                .offset_x = packed;
+                                            self.working.ensure_child_slot(KanteChildSlot::FadeOut);
+                                        } else {
+                                            stoll_kalip_editoru::math::clear_doubling_margins_if_synthetic(
+                                                &mut self.working,
+                                            );
+                                        }
+                                    } else {
+                                        self.pending_open_addon_settings = true;
+                                    }
+                                }
+                            } else {
                                 ui.add_enabled_ui(false, |ui| {
                                     if win32_checkbox(
                                         ui,
@@ -1379,7 +2080,19 @@ impl LinePropsDialogState {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_min_size(vec2(left_w, genel_bot_h));
-                            if !is_multi {
+                            if is_multi && !addon_active {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(tr_en(
+                                            "Bu ayarların M1plus'ta çalışması için Ayarlar → M1plus Eklentisi'ni etkinleştirin.",
+                                            "To use these options in M1plus, enable Settings → M1plus Add-on.",
+                                        ))
+                                        .font(regular_font(9.5))
+                                        .color(Color32::from_rgb(0xB4, 0x53, 0x09)),
+                                    )
+                                    .wrap(),
+                                );
+                            } else if !is_multi {
                                 ui.add_enabled_ui(false, |ui| {
                                     win32_int_edit(
                                         ui,
@@ -1412,7 +2125,16 @@ impl LinePropsDialogState {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_min_size(vec2(right_w, genel_top_h));
-                            win32_checkbox(ui, &mut is_multi, tr_en("çok kademeli", "multistage"));
+                            if win32_checkbox(ui, &mut is_multi, tr_en("çok kademeli", "multistage"))
+                                .changed()
+                                && is_multi
+                                && addon_active
+                                && !(10..=177).contains(&props.stitch_count)
+                            {
+                                props.stitch_count =
+                                    stoll_kalip_editoru::model::DoublingSettings::default()
+                                        .encode_to_stitch_count();
+                            }
                         },
                     );
                     ui.add_space(3.0);
@@ -1457,8 +2179,14 @@ impl LinePropsDialogState {
                     self.working.rest_x = 0;
                     self.working.rest_y = 0;
                 }
-            } else if self.working.function == LineFunction::NarrowingMulti {
-                self.working.function = LineFunction::Narrowing;
+            } else {
+                stoll_kalip_editoru::math::clear_doubling_margins_always(&mut self.working);
+                if self.working.function == LineFunction::NarrowingMulti {
+                    self.working.function = LineFunction::Narrowing;
+                }
+                if (10..=177).contains(&props.stitch_count) {
+                    props.stitch_count = 1;
+                }
             }
         }
 
@@ -1598,7 +2326,7 @@ impl LinePropsDialogState {
 
         self.selected_struct[0] = cur_struct;
         props.for_all_structures = if is_multi {
-            0
+            before_props.for_all_structures
         } else {
             encode_for_all_structures(for_all_flag, cur_struct)
         };
@@ -1665,7 +2393,8 @@ impl LinePropsDialogState {
         };
         let active_id = cur_struct as i32;
         let mut width = get_or_default_module(&props.modules, active_id, for_all_flag).width;
-        if width == 0 {
+        let explicit_widen = has_explicit_active_module(&props.modules, active_id, for_all_flag);
+        if width == 0 && !explicit_widen {
             if let Some(step_w) = self
                 .working
                 .curve
@@ -1939,7 +2668,9 @@ impl LinePropsDialogState {
         let active_id = cur_struct as i32;
         let active_mod = get_or_default_module(&props.modules, active_id, for_all_flag);
         let mut width = active_mod.width;
-        if width == 0 {
+        let explicit_fadeout =
+            props.no_auto_fade_out || has_explicit_active_module(&props.modules, active_id, for_all_flag);
+        if width == 0 && !explicit_fadeout {
             if let Some(step_w) = self
                 .working
                 .curve
@@ -2003,13 +2734,34 @@ impl LinePropsDialogState {
                             let (ir, _) =
                                 ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             paint_icon(ui.painter(), ir, IconKind::HorizontalArrow, true);
-                            win32_int_edit(
-                                ui,
-                                "lp_kenar_off_x",
-                                &mut props.offset_x,
-                                46.0,
-                                -99..=99,
-                            );
+                            let packed_doubling_off = stoll_kalip_editoru::math::is_doubling_line(&self.working)
+                                && props.offset_x > 0
+                                && self.working.narrowing.as_ref().is_some_and(|n| (10..=177).contains(&n.stitch_count));
+                            if packed_doubling_off {
+                                let mut display_zero = 0i32;
+                                ui.add_enabled_ui(false, |ui| {
+                                    win32_int_edit(
+                                        ui,
+                                        "lp_kenar_off_x_locked",
+                                        &mut display_zero,
+                                        46.0,
+                                        -99..=99,
+                                    );
+                                })
+                                .response
+                                .on_disabled_hover_text(tr_en(
+                                    "Bu satırda Eksiltme M kenar boşluğu (Soldan/Sağdan) tanımlı.",
+                                    "Narrowing M edge margins (Left/Right) are active on this line.",
+                                ));
+                            } else {
+                                win32_int_edit(
+                                    ui,
+                                    "lp_kenar_off_x",
+                                    &mut props.offset_x,
+                                    46.0,
+                                    -99..=99,
+                                );
+                            }
                         });
                     });
                 });
@@ -2051,9 +2803,11 @@ impl LinePropsDialogState {
         if props != before_props {
             if props.for_all_structures != before_props.for_all_structures {
                 let active_w = get_or_default_module(&props.modules, final_id, for_all_flag).width;
-                if let Some(ref mut curve) = self.working.curve {
-                    for st in &mut curve.steps {
-                        st.fade_out_width = active_w;
+                if active_w > 0 {
+                    if let Some(ref mut curve) = self.working.curve {
+                        for st in &mut curve.steps {
+                            st.fade_out_width = active_w;
+                        }
                     }
                 }
             }
@@ -3226,6 +3980,17 @@ fn collect_category_module_choices(
     list
 }
 
+fn has_explicit_active_module(list: &[ModuleAssignment], struct_id: i32, for_all: bool) -> bool {
+    if for_all {
+        list.iter().any(|m| {
+            m.module_art_id == struct_id || m.module_art_id == 0 || m.module_art_id == -1
+        })
+    } else {
+        list.iter()
+            .any(|m| m.module_art_id == struct_id || m.module_art_id == -1)
+    }
+}
+
 fn get_or_default_module(
     list: &[ModuleAssignment],
     struct_id: i32,
@@ -3287,14 +4052,36 @@ fn win32_int_edit(
     width: f32,
     range: std::ops::RangeInclusive<i32>,
 ) -> bool {
-    if let Some(txt) = win32_numeric_text_edit(ui, id_salt, val.to_string(), width, true) {
-        if let Ok(parsed) = txt.trim().parse::<i32>() {
-            let clamped = parsed.clamp(*range.start(), *range.end());
-            if clamped != *val {
-                *val = clamped;
+    let min_v = *range.start();
+    let max_v = *range.end();
+    let eff_w = width.max(54.0);
+    let enabled = ui.is_enabled();
+    match win32_spinbox_text_edit(
+        ui,
+        id_salt,
+        val.to_string(),
+        eff_w,
+        enabled,
+        *val < max_v,
+        *val > min_v,
+    ) {
+        SpinEditAction::Commit(txt) => {
+            if let Ok(parsed) = txt.trim().parse::<i32>() {
+                let clamped = parsed.clamp(min_v, max_v);
+                if clamped != *val {
+                    *val = clamped;
+                    return true;
+                }
+            }
+        }
+        SpinEditAction::Step(delta) => {
+            let next = val.saturating_add(delta).clamp(min_v, max_v);
+            if next != *val {
+                *val = next;
                 return true;
             }
         }
+        SpinEditAction::None => {}
     }
     false
 }
@@ -3317,16 +4104,30 @@ fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
             })
             .response
     });
-    let idx_opts: Vec<i32> = (0..=20).collect();
+    let idx_opts: Vec<i32> = (0..=250).collect();
     cycle_combo_on_wheel(ui, &combo_resp, idx, &idx_opts);
 }
 
 fn np_tenths_edit(ui: &mut Ui, id_salt: &str, val_x100: &mut i32) {
     let display = format!("{:.1}", (*val_x100 as f64) / 100.0);
-    if let Some(txt) = win32_numeric_text_edit(ui, id_salt, display, 52.0, ui.is_enabled()) {
-        if let Ok(parsed) = txt.trim().replace(',', ".").parse::<f64>() {
-            *val_x100 = (parsed.clamp(0.0, 25.0) * 100.0).round() as i32;
+    match win32_spinbox_text_edit(
+        ui,
+        id_salt,
+        display,
+        64.0,
+        ui.is_enabled(),
+        *val_x100 < 2500,
+        *val_x100 > 0,
+    ) {
+        SpinEditAction::Commit(txt) => {
+            if let Ok(parsed) = txt.trim().replace(',', ".").parse::<f64>() {
+                *val_x100 = (parsed.clamp(0.0, 25.0) * 100.0).round() as i32;
+            }
         }
+        SpinEditAction::Step(delta) => {
+            *val_x100 = (*val_x100 + delta * 10).clamp(0, 2500);
+        }
+        SpinEditAction::None => {}
     }
 }
 
@@ -3723,8 +4524,7 @@ impl NecklinePropsDialogState {
             })
             .collect();
 
-        let mut close =
-            !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut close = false;
         let mut commit = false;
 
         show_modal_backdrop(ctx, "neckline_props_backdrop", false);
@@ -4399,11 +5199,304 @@ fn paint_vneck_graphic_badge(painter: &egui::Painter, rect: Rect) {
     painter.add(egui::Shape::line(pts, v_stroke));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefPasteKind {
+    All,
+    Function,
+    StitchLength,
+    FadeOut,
+    Comment,
+}
+
+fn format_fade_out_summary(line: &LineSegment) -> String {
+    let Some(fo) = line.fade_out.as_ref() else {
+        return String::new();
+    };
+    if fo.no_auto_fade_out {
+        return tr_en("Kapalı", "Off").to_string();
+    }
+    let active_mod = if (0..=12).contains(&fo.for_all_structures) {
+        fo.modules
+            .iter()
+            .find(|m| m.module_art_id == fo.for_all_structures as i32)
+    } else {
+        fo.modules.iter().find(|m| m.width > 0).or_else(|| {
+            fo.modules
+                .iter()
+                .find(|m| !m.id.is_empty() && m.id != ZERO_GUID)
+        })
+    };
+    let Some(m) = active_mod else {
+        return String::new();
+    };
+    let has_mod = !m.id.is_empty() && m.id != ZERO_GUID;
+    match (m.width > 0, has_mod) {
+        (true, true) => format!("{} ({})", m.width, tr_en("Modül", "Mod")),
+        (true, false) => m.width.to_string(),
+        (false, true) => tr_en("Modül", "Mod").to_string(),
+        (false, false) => String::new(),
+    }
+}
+
+fn apply_ref_paste_to_line(dst: &mut LineSegment, src: &LineSegment, kind: RefPasteKind) {
+    use stoll_kalip_editoru::model::KanteChildSlot;
+    match kind {
+        RefPasteKind::All => {
+            apply_ref_paste_to_line(dst, src, RefPasteKind::Function);
+            apply_ref_paste_to_line(dst, src, RefPasteKind::StitchLength);
+            apply_ref_paste_to_line(dst, src, RefPasteKind::FadeOut);
+            apply_ref_paste_to_line(dst, src, RefPasteKind::Comment);
+        }
+        RefPasteKind::Function => {
+            let src_is_doubling = stoll_kalip_editoru::math::is_doubling_line(src);
+            if stoll_kalip_editoru::math::is_doubling_line(dst) && !src_is_doubling {
+                stoll_kalip_editoru::math::clear_doubling_margins_always(dst);
+            }
+            dst.narrowing = src.narrowing.clone();
+            dst.widening = src.widening.clone();
+            dst.binding_off = src.binding_off.clone();
+            if !src.points.is_empty() {
+                dst.points = src.points.clone();
+            }
+            if src.connection_points.is_some() {
+                dst.connection_points = src.connection_points.clone();
+            }
+            dst.change_attrib = src.change_attrib;
+            // Update destination function consistently across ALL function types, while
+            // never copying `BaseLine` (Temel) onto another row.
+            if src.function == LineFunction::BaseLine {
+                if src_is_doubling {
+                    dst.function = LineFunction::NarrowingMulti;
+                    dst.user_set_function = true;
+                } else {
+                    dst.function = LineFunction::None;
+                    dst.user_set_function = false;
+                }
+            } else if src_is_doubling {
+                dst.function = LineFunction::NarrowingMulti;
+                dst.user_set_function = true;
+            } else {
+                dst.function = src.function;
+                dst.user_set_function = src.user_set_function;
+            }
+            if dst.function == LineFunction::NarrowingMulti && !dst.is_curve() {
+                dst.step_x = dst.stitches;
+                dst.step_y = dst.rows;
+                dst.step_factor = 1;
+                dst.rest_x = 0;
+                dst.rest_y = 0;
+            }
+            if dst.narrowing.is_some() {
+                dst.ensure_child_slot(KanteChildSlot::Narrowing);
+            } else {
+                dst.child_order
+                    .retain(|s| !matches!(s, KanteChildSlot::Narrowing));
+            }
+            if dst.widening.is_some() {
+                dst.ensure_child_slot(KanteChildSlot::Widening);
+            } else {
+                dst.child_order
+                    .retain(|s| !matches!(s, KanteChildSlot::Widening));
+            }
+            if dst.binding_off.is_some() {
+                dst.ensure_child_slot(KanteChildSlot::BindingOff);
+            } else {
+                dst.child_order
+                    .retain(|s| !matches!(s, KanteChildSlot::BindingOff));
+            }
+            let pt_len = dst.points.len();
+            dst.child_order
+                .retain(|s| !matches!(s, KanteChildSlot::Point(idx) if *idx >= pt_len));
+            for idx in 0..pt_len {
+                dst.ensure_child_slot(KanteChildSlot::Point(idx));
+            }
+            if dst.curve.is_some() {
+                let (nw, ww, _fw) = stoll_kalip_editoru::math::curves::extract_curve_module_widths(dst);
+                if let Some(ref mut cv) = dst.curve {
+                    for st in &mut cv.steps {
+                        match dst.function {
+                            LineFunction::Widening => {
+                                st.narrowing_width = 0;
+                                st.widening_width = ww;
+                            }
+                            LineFunction::Narrowing | LineFunction::NarrowingMulti => {
+                                st.narrowing_width = nw;
+                                st.widening_width = 0;
+                            }
+                            _ => {
+                                st.narrowing_width = 0;
+                                st.widening_width = 0;
+                            }
+                        }
+                    }
+                    if let Some(ref mut meta) = dst.curve_meta {
+                        meta.steps_hash =
+                            stoll_kalip_editoru::model::compute_curve_steps_hash(&cv.steps);
+                    }
+                }
+            }
+        }
+        RefPasteKind::StitchLength => {
+            dst.ml_np_front = src.ml_np_front;
+            dst.ml_np_back = src.ml_np_back;
+            dst.second_stitch_length = src.second_stitch_length;
+            dst.ml_npz_front = src.ml_npz_front;
+            dst.ml_npz_back = src.ml_npz_back;
+            dst.ml_np_front_index = src.ml_np_front_index;
+            dst.ml_np_back_index = src.ml_np_back_index;
+            dst.ml_width = src.ml_width;
+            let (dst_vis, _, _) = stoll_kalip_editoru::math::extract_np_names(&dst.comment);
+            let (_, src_f, src_b) = stoll_kalip_editoru::math::extract_np_names(&src.comment);
+            dst.comment =
+                stoll_kalip_editoru::math::compose_comment_with_np_names(&dst_vis, &src_f, &src_b);
+        }
+        RefPasteKind::FadeOut => {
+            dst.fade_out = src.fade_out.clone();
+            if dst.fade_out.is_some() {
+                dst.ensure_child_slot(KanteChildSlot::FadeOut);
+            } else {
+                dst.child_order
+                    .retain(|s| !matches!(s, KanteChildSlot::FadeOut));
+            }
+            stoll_kalip_editoru::math::sync_curve_fade_out_width(dst);
+        }
+        RefPasteKind::Comment => {
+            let (src_vis, _, _) = stoll_kalip_editoru::math::extract_np_names(&src.comment);
+            dst.comment =
+                stoll_kalip_editoru::math::set_visible_line_comment(&dst.comment, &src_vis);
+        }
+    }
+}
+
+fn clear_ref_props_on_line(
+    dst: &mut LineSegment,
+    kind: RefPasteKind,
+    active_tpl: Option<&stoll_kalip_editoru::catalog::StandardPreset>,
+) {
+    use stoll_kalip_editoru::model::KanteChildSlot;
+    match kind {
+        RefPasteKind::All => {
+            clear_ref_props_on_line(dst, RefPasteKind::Function, active_tpl);
+            clear_ref_props_on_line(dst, RefPasteKind::StitchLength, active_tpl);
+            clear_ref_props_on_line(dst, RefPasteKind::FadeOut, active_tpl);
+            clear_ref_props_on_line(dst, RefPasteKind::Comment, active_tpl);
+        }
+        RefPasteKind::Function => {
+            stoll_kalip_editoru::math::clear_doubling_margins_always(dst);
+            if let Some(tpl) = active_tpl {
+                apply_ref_paste_to_line(dst, &tpl.template_line, RefPasteKind::Function);
+                dst.points = tpl.template_line.points.clone();
+                let pt_len = dst.points.len();
+                dst.child_order
+                    .retain(|s| !matches!(s, KanteChildSlot::Point(idx) if *idx >= pt_len));
+                for idx in 0..pt_len {
+                    dst.ensure_child_slot(KanteChildSlot::Point(idx));
+                }
+                if !stoll_kalip_editoru::math::is_doubling_line(&tpl.template_line)
+                    && matches!(
+                        tpl.template_line.function,
+                        LineFunction::None | LineFunction::BaseLine
+                    )
+                {
+                    dst.function = LineFunction::None;
+                    dst.user_set_function = false;
+                }
+            } else {
+                dst.narrowing = None;
+                dst.widening = None;
+                dst.binding_off = None;
+                dst.points.clear();
+                dst.connection_points = None;
+                dst.change_attrib = 0;
+                dst.function = LineFunction::None;
+                dst.user_set_function = false;
+                dst.child_order.retain(|s| {
+                    !matches!(
+                        s,
+                        KanteChildSlot::Narrowing
+                            | KanteChildSlot::Widening
+                            | KanteChildSlot::BindingOff
+                            | KanteChildSlot::Point(_)
+                    )
+                });
+                if let Some(ref mut cv) = dst.curve {
+                    for st in &mut cv.steps {
+                        st.narrowing_width = 0;
+                        st.widening_width = 0;
+                    }
+                    if let Some(ref mut meta) = dst.curve_meta {
+                        meta.steps_hash =
+                            stoll_kalip_editoru::model::compute_curve_steps_hash(&cv.steps);
+                    }
+                }
+            }
+        }
+        RefPasteKind::StitchLength => {
+            if let Some(tpl) = active_tpl {
+                apply_ref_paste_to_line(dst, &tpl.template_line, RefPasteKind::StitchLength);
+            } else {
+                dst.ml_np_front = 0;
+                dst.ml_np_back = 0;
+                dst.second_stitch_length = false;
+                dst.ml_npz_front = 0;
+                dst.ml_npz_back = 0;
+                dst.ml_np_front_index = 0;
+                dst.ml_np_back_index = 0;
+                dst.ml_width = 0;
+                let (dst_vis, _, _) = stoll_kalip_editoru::math::extract_np_names(&dst.comment);
+                dst.comment =
+                    stoll_kalip_editoru::math::compose_comment_with_np_names(&dst_vis, "", "");
+            }
+        }
+        RefPasteKind::FadeOut => {
+            if let Some(tpl) = active_tpl {
+                apply_ref_paste_to_line(dst, &tpl.template_line, RefPasteKind::FadeOut);
+            } else {
+                let fo = dst.fade_out.get_or_insert_with(Default::default);
+                fo.no_auto_fade_out = false;
+                if fo.modules.is_empty() {
+                    fo.modules
+                        .push(stoll_kalip_editoru::model::ModuleAssignment::default());
+                } else {
+                    for m in &mut fo.modules {
+                        m.width = 0;
+                        m.id = ZERO_GUID.to_string();
+                    }
+                }
+                dst.ensure_child_slot(KanteChildSlot::FadeOut);
+                stoll_kalip_editoru::math::sync_curve_fade_out_width(dst);
+            }
+        }
+        RefPasteKind::Comment => {
+            let tpl_vis = active_tpl
+                .map(|tpl| {
+                    let (v, _, _) =
+                        stoll_kalip_editoru::math::extract_np_names(&tpl.template_line.comment);
+                    if v.is_empty() {
+                        tpl.display_name.clone()
+                    } else {
+                        v
+                    }
+                })
+                .unwrap_or_default();
+            dst.comment =
+                stoll_kalip_editoru::math::set_visible_line_comment(&dst.comment, &tpl_vis);
+        }
+    }
+}
+
 /// Dedicated `Referans çizgisi seçimi` modal dialog (`DIALOG 4274`, `DLG-12`):
-/// "Özellikler hangi çizgiden alınsın?" — copies module/style attributes from another line in the active element.
+/// "Özellikler hangi çizgiden alınsın?" — copies module/style attributes from another line in the active element,
+/// and supports right-click copy/paste (All / Function / NP / Edge / Comment) across single or multiple rows.
 #[derive(Debug, Clone, Default)]
 pub struct RefLineSelectDialogState {
     selected_source_idx: usize,
+    selected_rows: Vec<usize>,
+    select_anchor: Option<usize>,
+    drag_selecting: Option<usize>,
+    copied_source_idx: Option<usize>,
+    did_inline_edit: bool,
+    col_widths: Option<[f32; 7]>,
     initialized: bool,
 }
 
@@ -4415,9 +5508,11 @@ impl RefLineSelectDialogState {
         doc: &mut FormDocument,
         undo: &mut UndoStack,
         state: &mut UiState,
+        catalog: &StollCatalog,
     ) {
         if !*open {
             self.initialized = false;
+            self.drag_selecting = None;
             return;
         }
         let elem_idx = state.selected_elem;
@@ -4435,17 +5530,36 @@ impl RefLineSelectDialogState {
         }
         if !self.initialized {
             self.initialized = true;
-            self.selected_source_idx = state.primary_row().unwrap_or(0).min(line_count - 1);
-        } else if self.selected_source_idx >= line_count {
-            self.selected_source_idx = line_count - 1;
+            let init_idx = state.primary_row().unwrap_or(0).min(line_count - 1);
+            self.selected_source_idx = init_idx;
+            self.selected_rows = vec![init_idx];
+            self.select_anchor = Some(init_idx);
+            self.drag_selecting = None;
+            self.copied_source_idx = None;
+            self.did_inline_edit = false;
+        } else {
+            if self.selected_source_idx >= line_count {
+                self.selected_source_idx = line_count - 1;
+            }
+            self.selected_rows.retain(|&r| r < line_count);
+            if self.selected_rows.is_empty() {
+                self.selected_rows.push(self.selected_source_idx);
+            }
+            if self.copied_source_idx.is_some_and(|c| c >= line_count) {
+                self.copied_source_idx = None;
+            }
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.drag_selecting = None;
         }
 
-        let mut close =
-            !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut close = false;
         let mut commit = false;
+        let mut pending_paste: Option<(usize, Vec<usize>, RefPasteKind)> = None;
+        let mut pending_clear: Option<(Vec<usize>, RefPasteKind)> = None;
 
         show_modal_backdrop(ctx, "ref_line_select_backdrop", false);
-        let def_pos = centered_modal_pos(ctx, vec2(360.0, 290.0));
+        let def_pos = centered_modal_pos(ctx, vec2(740.0, 380.0));
 
         let ref_dlg_title = tr_en("Referans çizgisi seçimi", "Select reference line");
         egui::Window::new(ref_dlg_title)
@@ -4453,7 +5567,9 @@ impl RefLineSelectDialogState {
             .title_bar(false)
             .collapsible(false)
             .movable(true)
-            .resizable(false)
+            .resizable(true)
+            .default_size(vec2(740.0, 380.0))
+            .min_size(vec2(520.0, 260.0))
             .default_pos(def_pos)
             .frame(
                 Frame::NONE
@@ -4463,7 +5579,6 @@ impl RefLineSelectDialogState {
                     .inner_margin(Margin::ZERO),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(340.0);
                 if paint_win32_dialog_titlebar(ui, ref_dlg_title, "ref_line_close_x") {
                     close = true;
                 }
@@ -4471,73 +5586,785 @@ impl RefLineSelectDialogState {
                     .fill(colors::CHROME_BG)
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.label(tr_en(
-                            "Özellikler hangi çizgiden alınsın?",
-                            "Copy properties from which line?",
-                        ));
+                        ui.horizontal(|ui| {
+                            ui.label(tr_en(
+                                "Özellikler hangi çizgiden alınsın? (Sağ tık: Kopyala / Yapıştır, Ctrl/Sürükle: Çoklu seçim)",
+                                "Select line (Right-click: Copy / Paste, Ctrl/Drag: Multi-select)",
+                            ));
+                        });
                         ui.add_space(6.0);
+
+                        let avail_w = (ui.available_width() - 4.0).max(480.0);
+                        let scroll_h = (ui.available_height() - 68.0).max(80.0);
+
+                        // Resizable 7 columns: No | Boy | En | Fonksiyon | Kenar düz. | NP | Açıklama
+                        let col_widths = self.col_widths.get_or_insert_with(|| {
+                            let fixed = 34.0 + 48.0 + 48.0 + 82.0 + 76.0;
+                            let rem = (avail_w - 18.0 - fixed).max(200.0);
+                            let w_np = (rem * 0.54).max(110.0);
+                            let w_cmt = (rem - w_np).max(90.0);
+                            [34.0, 48.0, 48.0, 82.0, 76.0, w_np, w_cmt]
+                        });
+                        let total_cols_w: f32 = col_widths.iter().sum();
+                        let table_w = total_cols_w.max(avail_w - 16.0);
+                        let mut cols_x = [0.0_f32; 7];
+                        let mut acc = 0.0_f32;
+                        for (idx_c, cw) in col_widths.iter().enumerate() {
+                            cols_x[idx_c] = acc;
+                            acc += *cw;
+                        }
+                        let grid_line =
+                            Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 75));
 
                         Frame::NONE
                             .fill(colors::INPUT_BG)
                             .stroke(Stroke::new(1.0_f32, colors::BORDER_DARK))
-                            .inner_margin(Margin::same(2))
+                            .inner_margin(Margin::same(1))
                             .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
+                                egui::ScrollArea::both()
                                     .id_salt("ref_line_list_scroll")
-                                    .max_height(180.0)
+                                    .max_height(scroll_h + 24.0)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+
+                                        // Column header bar with draggable column borders
+                                        let hdr_rect = ui
+                                            .allocate_exact_size(vec2(table_w, 23.0), Sense::hover())
+                                            .0;
+                                        ui.painter().rect_filled(
+                                            hdr_rect,
+                                            CornerRadius::ZERO,
+                                            Color32::from_rgb(0xE8, 0xE8, 0xE8),
+                                        );
+                                        ui.painter().line_segment(
+                                            [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+                                            Stroke::new(
+                                                1.0_f32,
+                                                Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+                                            ),
+                                        );
+                                        let hdrs = if is_en() {
+                                            [
+                                                "No",
+                                                "Height",
+                                                "Width",
+                                                "Function",
+                                                "Edge",
+                                                "NP",
+                                                "Comment",
+                                            ]
+                                        } else {
+                                            [
+                                                "No",
+                                                "Boy",
+                                                "En",
+                                                "Fonksiyon",
+                                                "Kenar düz.",
+                                                "NP",
+                                                "Açıklama",
+                                            ]
+                                        };
+                                        for (idx_c, htxt) in hdrs.iter().enumerate() {
+                                            let x = hdr_rect.left() + cols_x[idx_c];
+                                            let cw = col_widths[idx_c];
+                                            if idx_c > 0 {
+                                                ui.painter().line_segment(
+                                                    [pos2(x, hdr_rect.top()), pos2(x, hdr_rect.bottom())],
+                                                    grid_line,
+                                                );
+                                            }
+                                            let clip = Rect::from_min_max(
+                                                pos2(x + 4.0, hdr_rect.top()),
+                                                pos2(
+                                                    (x + cw - 4.0).min(hdr_rect.right() - 2.0),
+                                                    hdr_rect.bottom(),
+                                                ),
+                                            );
+                                            ui.painter().with_clip_rect(clip).text(
+                                                pos2(clip.left(), hdr_rect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                *htxt,
+                                                bold_font(10.5),
+                                                colors::TEXT_BLACK,
+                                            );
+                                            // Draggable right-edge handle for resizing this column
+                                            let sep_x = x + cw;
+                                            let sep_rect = Rect::from_min_max(
+                                                pos2(sep_x - 3.5, hdr_rect.top()),
+                                                pos2(sep_x + 3.5, hdr_rect.bottom()),
+                                            );
+                                            let sep_resp = ui.interact(
+                                                sep_rect,
+                                                ui.id().with(("ref_col_resize", idx_c)),
+                                                Sense::drag(),
+                                            );
+                                            if sep_resp.hovered() || sep_resp.dragged() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::ResizeHorizontal,
+                                                );
+                                            }
+                                            if sep_resp.dragged() {
+                                                let min_w = if idx_c == 0 { 28.0 } else { 36.0 };
+                                                col_widths[idx_c] =
+                                                    (col_widths[idx_c] + sep_resp.drag_delta().x)
+                                                        .clamp(min_w, 600.0);
+                                            }
+                                        }
+
+                                        let mods = ui.input(|i| i.modifiers);
+                                        let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+                                        let primary_down = ui.input(|i| i.pointer.primary_down());
+
                                         for (i, line) in el.lines(side).iter().enumerate() {
-                                            let is_sel = self.selected_source_idx == i;
-                                            let fn_lbl = line_function_label(line.function);
-                                            let row_txt = if is_en() {
-                                                format!(
-                                                    "No. {:>2}  |  H: {:>4}, W: {:>4}  |  {:<12}  {}",
-                                                    i + 1,
-                                                    line.rows,
-                                                    line.stitches,
-                                                    if fn_lbl.is_empty() { "-" } else { fn_lbl },
-                                                    line.comment,
-                                                )
+                                            let is_sel = self.selected_rows.contains(&i);
+                                            let is_copied = self.copied_source_idx == Some(i);
+                                            let fn_lbl = if stoll_kalip_editoru::math::is_doubling_line(line) {
+                                                tr_en("Reglan M", "Narrowing M")
                                             } else {
-                                                format!(
-                                                    "No. {:>2}  |  Boy: {:>4}, En: {:>4}  |  {:<12}  {}",
-                                                    i + 1,
-                                                    line.rows,
-                                                    line.stitches,
-                                                    if fn_lbl.is_empty() { "-" } else { fn_lbl },
-                                                    line.comment,
-                                                )
+                                                line_function_label(line.function)
                                             };
-                                            let resp = ui.selectable_label(is_sel, row_txt);
+                                            let fn_disp = if fn_lbl.is_empty() { "-" } else { fn_lbl };
+                                            let edge_disp = format_fade_out_summary(line);
+                                            let (vis_cmt, np_f_name, np_b_name) =
+                                                stoll_kalip_editoru::math::extract_np_names(
+                                                    &line.comment,
+                                                );
+                                            let np_summary = {
+                                                let fmt_np = |idx: i32, val: i32, nm: &str| -> Option<String> {
+                                                    if val <= 0 && idx <= 0 && nm.is_empty() {
+                                                        return None;
+                                                    }
+                                                    let tag = if idx > 0 {
+                                                        format!("NP{idx}")
+                                                    } else {
+                                                        "FF".to_string()
+                                                    };
+                                                    if !nm.is_empty() {
+                                                        Some(format!("{tag} ({nm})"))
+                                                    } else if val > 0 {
+                                                        Some(format!("{tag}={:.1}", val as f64 / 100.0))
+                                                    } else {
+                                                        Some(tag)
+                                                    }
+                                                };
+                                                match (
+                                                    fmt_np(
+                                                        line.ml_np_front_index,
+                                                        line.ml_np_front,
+                                                        &np_f_name,
+                                                    ),
+                                                    fmt_np(
+                                                        line.ml_np_back_index,
+                                                        line.ml_np_back,
+                                                        &np_b_name,
+                                                    ),
+                                                ) {
+                                                    (Some(f), Some(b)) if f == b => f,
+                                                    (Some(f), Some(b)) => format!("{f} / {b}"),
+                                                    (Some(f), None) => f,
+                                                    (None, Some(b)) => b,
+                                                    (None, None) => String::new(),
+                                                }
+                                            };
+
+                                            let (row_rect, resp) = ui.allocate_exact_size(
+                                                vec2(table_w, 22.0),
+                                                Sense::click_and_drag(),
+                                            );
+                                            let bg = if is_sel {
+                                                colors::WIN_BLUE
+                                            } else if is_copied {
+                                                Color32::from_rgb(0xE8, 0xF5, 0xE9)
+                                            } else if resp.hovered() {
+                                                colors::WIN_BLUE_HOVER
+                                            } else if i % 2 == 1 {
+                                                Color32::from_rgb(0xF8, 0xF9, 0xFA)
+                                            } else {
+                                                colors::INPUT_BG
+                                            };
+                                            let fg = if is_sel {
+                                                Color32::WHITE
+                                            } else {
+                                                colors::TEXT_BLACK
+                                            };
+                                            ui.painter().rect_filled(
+                                                row_rect,
+                                                CornerRadius::ZERO,
+                                                bg,
+                                            );
+                                            if is_copied {
+                                                ui.painter().rect_stroke(
+                                                    row_rect.shrink(0.5),
+                                                    CornerRadius::ZERO,
+                                                    Stroke::new(
+                                                        1.2_f32,
+                                                        Color32::from_rgb(0x2E, 0x7D, 0x32),
+                                                    ),
+                                                    StrokeKind::Inside,
+                                                );
+                                            }
+                                            ui.painter().line_segment(
+                                                [row_rect.left_bottom(), row_rect.right_bottom()],
+                                                grid_line,
+                                            );
+
+                                            let no_s = format!("{}", i + 1);
+                                            let h_s = format!("{}", line.rows);
+                                            let w_s = format!("{}", line.stitches);
+                                            let cells: [&str; 7] = [
+                                                &no_s,
+                                                &h_s,
+                                                &w_s,
+                                                fn_disp,
+                                                &edge_disp,
+                                                &np_summary,
+                                                &vis_cmt,
+                                            ];
+                                            for (idx_c, txt) in cells.iter().enumerate() {
+                                                let x = row_rect.left() + cols_x[idx_c];
+                                                if idx_c > 0 {
+                                                    ui.painter().line_segment(
+                                                        [
+                                                            pos2(x, row_rect.top()),
+                                                            pos2(x, row_rect.bottom()),
+                                                        ],
+                                                        grid_line,
+                                                    );
+                                                }
+                                                if txt.is_empty() {
+                                                    continue;
+                                                }
+                                                let clip = Rect::from_min_max(
+                                                    pos2(x + 4.0, row_rect.top()),
+                                                    pos2(
+                                                        (x + col_widths[idx_c] - 4.0)
+                                                            .min(row_rect.right() - 2.0),
+                                                        row_rect.bottom(),
+                                                    ),
+                                                );
+                                                ui.painter().with_clip_rect(clip).text(
+                                                    pos2(clip.left(), row_rect.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    *txt,
+                                                    regular_font(11.0),
+                                                    fg,
+                                                );
+                                            }
+
+                                            // Selection: Click / Ctrl+Click / Shift+Click / Drag-range
+                                            if resp.drag_started_by(egui::PointerButton::Primary)
+                                                && !mods.ctrl
+                                                && !mods.command
+                                                && !mods.shift
+                                            {
+                                                self.drag_selecting = Some(i);
+                                                self.select_anchor = Some(i);
+                                                self.selected_source_idx = i;
+                                                self.selected_rows = vec![i];
+                                            }
+                                            if let (Some(start_i), true, Some(p)) =
+                                                (self.drag_selecting, primary_down, pointer_pos)
+                                            {
+                                                if row_rect.contains(p) {
+                                                    let lo = start_i.min(i);
+                                                    let hi = start_i.max(i);
+                                                    self.selected_rows = (lo..=hi).collect();
+                                                    self.selected_source_idx = i;
+                                                }
+                                            }
                                             if resp.clicked() {
-                                                self.selected_source_idx = i;
+                                                if mods.shift {
+                                                    let anchor = self
+                                                        .select_anchor
+                                                        .unwrap_or(self.selected_source_idx);
+                                                    let lo = anchor.min(i);
+                                                    let hi = anchor.max(i);
+                                                    self.selected_rows = (lo..=hi).collect();
+                                                    self.selected_source_idx = i;
+                                                } else if mods.ctrl || mods.command {
+                                                    if let Some(pos) = self
+                                                        .selected_rows
+                                                        .iter()
+                                                        .position(|&r| r == i)
+                                                    {
+                                                        if self.selected_rows.len() > 1 {
+                                                            self.selected_rows.remove(pos);
+                                                        }
+                                                    } else {
+                                                        self.selected_rows.push(i);
+                                                        self.selected_rows.sort_unstable();
+                                                    }
+                                                    self.selected_source_idx = i;
+                                                    self.select_anchor = Some(i);
+                                                } else {
+                                                    self.selected_rows = vec![i];
+                                                    self.selected_source_idx = i;
+                                                    self.select_anchor = Some(i);
+                                                }
                                             }
-                                            if resp.double_clicked() {
+                                            if resp.secondary_clicked()
+                                                && !self.selected_rows.contains(&i)
+                                            {
+                                                self.selected_rows = vec![i];
                                                 self.selected_source_idx = i;
-                                                commit = true;
-                                                close = true;
+                                                self.select_anchor = Some(i);
                                             }
+
+                                            // Right-click context menu: Copy, Paste -> submenu, Clear -> submenu
+                                            resp.context_menu(|ui| {
+                                                ui.set_min_width(185.0);
+                                                #[derive(Clone, Copy)]
+                                                enum MenuIcon {
+                                                    Copy,
+                                                    Paste,
+                                                    Clear,
+                                                }
+                                                let draw_menu_row = |ui: &mut egui::Ui, label: &str, icon: MenuIcon, enabled: bool| -> bool {
+                                                    let w = ui.available_width().max(168.0);
+                                                    let (rect, r) = ui.allocate_exact_size(
+                                                        vec2(w, 22.0),
+                                                        if enabled { Sense::click() } else { Sense::hover() },
+                                                    );
+                                                    if enabled && r.hovered() {
+                                                        ui.painter().rect_filled(
+                                                            rect,
+                                                            CornerRadius::same(2),
+                                                            colors::WIN_BLUE,
+                                                        );
+                                                    }
+                                                    let fg = if !enabled {
+                                                        Color32::from_rgb(0x99, 0x99, 0x99)
+                                                    } else if r.hovered() {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        colors::TEXT_BLACK
+                                                    };
+                                                    let ic_x = rect.left() + 5.0;
+                                                    let ic_y = rect.center().y - 6.0;
+                                                    match icon {
+                                                        MenuIcon::Paste => {
+                                                            let board = Rect::from_min_size(pos2(ic_x, ic_y + 1.5), vec2(9.0, 10.5));
+                                                            let clip = Rect::from_min_size(pos2(ic_x + 2.5, ic_y), vec2(4.0, 2.5));
+                                                            let board_fill = if enabled {
+                                                                Color32::from_rgb(0xD4, 0xA3, 0x59)
+                                                            } else {
+                                                                Color32::from_rgb(0xCC, 0xCC, 0xCC)
+                                                            };
+                                                            let sheet = Rect::from_min_size(pos2(ic_x + 3.5, ic_y + 4.5), vec2(7.5, 8.0));
+                                                            ui.painter().rect_filled(board, CornerRadius::same(1), board_fill);
+                                                            ui.painter().rect_stroke(board, CornerRadius::same(1), Stroke::new(0.9_f32, fg), StrokeKind::Inside);
+                                                            ui.painter().rect_filled(clip, CornerRadius::ZERO, fg);
+                                                            ui.painter().rect_filled(sheet, CornerRadius::ZERO, Color32::WHITE);
+                                                            ui.painter().rect_stroke(sheet, CornerRadius::ZERO, Stroke::new(0.9_f32, fg), StrokeKind::Inside);
+                                                            ui.painter().line_segment(
+                                                                [pos2(sheet.left() + 1.5, sheet.top() + 3.0), pos2(sheet.right() - 1.5, sheet.top() + 3.0)],
+                                                                Stroke::new(0.8_f32, Color32::from_rgb(0x44, 0x66, 0x99)),
+                                                            );
+                                                            ui.painter().line_segment(
+                                                                [pos2(sheet.left() + 1.5, sheet.top() + 5.3), pos2(sheet.right() - 2.0, sheet.top() + 5.3)],
+                                                                Stroke::new(0.8_f32, Color32::from_rgb(0x44, 0x66, 0x99)),
+                                                            );
+                                                        }
+                                                        MenuIcon::Copy => {
+                                                            let back = Rect::from_min_size(pos2(ic_x + 1.0, ic_y + 0.5), vec2(7.5, 9.0));
+                                                            let front = Rect::from_min_size(pos2(ic_x + 4.0, ic_y + 3.0), vec2(7.5, 9.0));
+                                                            ui.painter().rect_filled(back, CornerRadius::ZERO, Color32::from_rgb(0xEC, 0xF0, 0xF5));
+                                                            ui.painter().rect_stroke(back, CornerRadius::ZERO, Stroke::new(0.9_f32, fg), StrokeKind::Inside);
+                                                            ui.painter().rect_filled(front, CornerRadius::ZERO, Color32::WHITE);
+                                                            ui.painter().rect_stroke(front, CornerRadius::ZERO, Stroke::new(0.9_f32, fg), StrokeKind::Inside);
+                                                        }
+                                                        MenuIcon::Clear => {
+                                                            let x_col = if r.hovered() {
+                                                                Color32::WHITE
+                                                            } else {
+                                                                Color32::from_rgb(0xC6, 0x28, 0x28)
+                                                            };
+                                                            let p_tl = pos2(ic_x + 2.0, ic_y + 2.0);
+                                                            let p_br = pos2(ic_x + 10.5, ic_y + 10.5);
+                                                            let p_tr = pos2(ic_x + 10.5, ic_y + 2.0);
+                                                            let p_bl = pos2(ic_x + 2.0, ic_y + 10.5);
+                                                            ui.painter().line_segment([p_tl, p_br], Stroke::new(1.8_f32, x_col));
+                                                            ui.painter().line_segment([p_tr, p_bl], Stroke::new(1.8_f32, x_col));
+                                                        }
+                                                    }
+                                                    ui.painter().text(
+                                                        pos2(rect.left() + 23.0, rect.center().y),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        label,
+                                                        regular_font(11.5),
+                                                        fg,
+                                                    );
+                                                    enabled && r.clicked()
+                                                };
+
+                                                let copy_lbl = if is_en() {
+                                                    format!("Copy (Line {})", i + 1)
+                                                } else {
+                                                    format!("Kopyala (Satır {})", i + 1)
+                                                };
+                                                if draw_menu_row(ui, &copy_lbl, MenuIcon::Copy, true) {
+                                                    self.copied_source_idx = Some(i);
+                                                    ui.close_menu();
+                                                }
+                                                ui.separator();
+
+                                                let src_opt = self.copied_source_idx;
+                                                let targets = self.selected_rows.clone();
+                                                let items = [
+                                                    (tr_en("Tümü", "All"), RefPasteKind::All),
+                                                    (
+                                                        tr_en("Fonksiyon", "Function"),
+                                                        RefPasteKind::Function,
+                                                    ),
+                                                    (
+                                                        tr_en(
+                                                            "İlmek uzunluğu (NP)",
+                                                            "Stitch length (NP)",
+                                                        ),
+                                                        RefPasteKind::StitchLength,
+                                                    ),
+                                                    (
+                                                        tr_en("Kenar düzeltme", "Edge knitting"),
+                                                        RefPasteKind::FadeOut,
+                                                    ),
+                                                    (
+                                                        tr_en("Açıklama", "Comment"),
+                                                        RefPasteKind::Comment,
+                                                    ),
+                                                ];
+
+                                                let paste_menu_lbl = match src_opt {
+                                                    Some(s) => {
+                                                        if is_en() {
+                                                            format!(
+                                                                "Paste (Line {} → {})",
+                                                                s + 1,
+                                                                targets.len()
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "Yapıştır (Satır {} → {})",
+                                                                s + 1,
+                                                                targets.len()
+                                                            )
+                                                        }
+                                                    }
+                                                    None => tr_en("Yapıştır", "Paste").to_string(),
+                                                };
+                                                ui.add_enabled_ui(src_opt.is_some(), |ui| {
+                                                    ui.menu_button(&paste_menu_lbl, |ui| {
+                                                        ui.set_min_width(175.0);
+                                                        for (lbl, kind) in items {
+                                                            if draw_menu_row(ui, lbl, MenuIcon::Paste, true) {
+                                                                if let Some(s) = src_opt {
+                                                                    pending_paste = Some((
+                                                                        s,
+                                                                        targets.clone(),
+                                                                        kind,
+                                                                    ));
+                                                                }
+                                                                ui.close_menu();
+                                                            }
+                                                        }
+                                                    });
+                                                });
+
+                                                let clear_menu_lbl = if is_en() {
+                                                    format!("Clear ({} row)", targets.len())
+                                                } else {
+                                                    format!("Temizle ({} satır)", targets.len())
+                                                };
+                                                ui.menu_button(&clear_menu_lbl, |ui| {
+                                                    ui.set_min_width(175.0);
+                                                    for (lbl, kind) in items {
+                                                        if draw_menu_row(ui, lbl, MenuIcon::Clear, true) {
+                                                            pending_clear = Some((
+                                                                targets.clone(),
+                                                                kind,
+                                                            ));
+                                                            ui.close_menu();
+                                                        }
+                                                    }
+                                                });
+                                            });
                                         }
                                     });
                             });
 
                         ui.add_space(8.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if win32_button(ui, tr_en("İptal et", "Cancel"), vec2(74.0, 23.0), true).clicked() {
-                                close = true;
+                        ui.horizontal(|ui| {
+                            if let Some(c) = self.copied_source_idx {
+                                ui.label(
+                                    egui::RichText::new(if is_en() {
+                                        format!(
+                                            "Copied: Line {} (right-click target row(s) to paste)",
+                                            c + 1
+                                        )
+                                    } else {
+                                        format!(
+                                            "Kopyalanan: Satır {} (hedef satıra sağ tıklayıp yapıştırın)",
+                                            c + 1
+                                        )
+                                    })
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(0x2E, 0x7D, 0x32)),
+                                );
                             }
-                            let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
-                                .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
-                                .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
-                                .corner_radius(CornerRadius::ZERO);
-                            if ui.add_sized(vec2(74.0, 23.0), ok_btn).clicked() {
-                                commit = true;
-                                close = true;
-                            }
+                            let inline_mode = self.did_inline_edit;
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if inline_mode {
+                                        let close_btn = egui::Button::new(tr_en("Kapat", "Close"))
+                                            .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                                            .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                                            .corner_radius(CornerRadius::ZERO);
+                                        if ui.add_sized(vec2(82.0, 23.0), close_btn).clicked() {
+                                            close = true;
+                                        }
+                                    } else {
+                                        if win32_button(
+                                            ui,
+                                            tr_en("İptal et", "Cancel"),
+                                            vec2(74.0, 23.0),
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            close = true;
+                                        }
+                                        let ok_btn = egui::Button::new(tr_en("Tamam", "OK"))
+                                            .fill(Color32::from_rgb(0xE1, 0xE1, 0xE1))
+                                            .stroke(Stroke::new(1.5_f32, colors::WIN_BLUE))
+                                            .corner_radius(CornerRadius::ZERO);
+                                        if ui.add_sized(vec2(74.0, 23.0), ok_btn).clicked() {
+                                            commit = true;
+                                            close = true;
+                                        }
+                                    }
+                                },
+                            );
                         });
                     });
             });
+
+        if let Some((src_idx, target_rows, kind)) = pending_paste {
+            let source_opt = doc
+                .elements
+                .get(elem_idx)
+                .and_then(|e| e.lines(side).get(src_idx))
+                .cloned();
+            if let Some(src_line) = source_opt {
+                let effective_targets: Vec<usize> = doc
+                    .elements
+                    .get(elem_idx)
+                    .map(|el| {
+                        let closing_idx = stoll_kalip_editoru::math::closing_line_index(el, side);
+                        let max_len = el.lines(side).len();
+                        target_rows
+                            .into_iter()
+                            .filter(|&r| {
+                                r != src_idx
+                                    && r < max_len
+                                    && !el.is_base_line_row(side, r)
+                                    && closing_idx != Some(r)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if effective_targets.is_empty() {
+                    state.set_status(
+                        tr_en(
+                            "Yapıştırılacak uygun hedef satır seçili değil (Temel / Bitiş veya kaynak satır hariç).",
+                            "No valid target row selected (Base / Closing and source row are excluded).",
+                        ),
+                        true,
+                    );
+                } else {
+                    self.did_inline_edit = true;
+                    undo.push(
+                        tr_en("Çizgi özelliklerini yapıştır", "Paste line properties"),
+                        doc,
+                    );
+                    if let Some(el) = doc.elements.get_mut(elem_idx) {
+                        let lines = el.lines_mut(side);
+                        for &r in &effective_targets {
+                            if let Some(dst) = lines.get_mut(r) {
+                                apply_ref_paste_to_line(dst, &src_line, kind);
+                            }
+                        }
+                        doc.dirty = true;
+                    }
+                    if matches!(kind, RefPasteKind::All | RefPasteKind::Function)
+                        && !src_line.points.is_empty()
+                    {
+                        for &r in &effective_targets {
+                            refresh_line_point_tag_ids(doc, elem_idx, side, r);
+                        }
+                    }
+                    if doc.elements.get(elem_idx).is_some_and(|e| e.mirrored) {
+                        if side == LineSide::Right {
+                            if let Some(el) = doc.elements.get_mut(elem_idx) {
+                                for &r in &effective_targets {
+                                    if let Some(r_line) = el.right_lines.get(r).cloned() {
+                                        if let Some(l_line) = el.left_lines.get_mut(r) {
+                                            apply_ref_paste_to_line(l_line, &r_line, kind);
+                                            if matches!(
+                                                kind,
+                                                RefPasteKind::All | RefPasteKind::Function
+                                            ) {
+                                                for pt in &mut l_line.points {
+                                                    for off in &mut pt.offsets {
+                                                        off.x = -off.x;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        sync_mirrored_right_lines(doc, elem_idx);
+                    }
+                    if matches!(kind, RefPasteKind::All | RefPasteKind::Function) {
+                        for &r in &effective_targets {
+                            stoll_kalip_editoru::math::sync_doubling_settings_for_line(
+                                doc,
+                                elem_idx,
+                                side == LineSide::Right,
+                                r,
+                            );
+                        }
+                    }
+                    if let Some(lp_req) = state.line_props_req {
+                        if lp_req.elem_idx == elem_idx && effective_targets.contains(&lp_req.line_idx)
+                        {
+                            state.line_props_req = None;
+                        }
+                    }
+                    let count = effective_targets.len();
+                    state.set_status(
+                        if is_en() {
+                            format!("Pasted properties from Line {} to {} row(s).", src_idx + 1, count)
+                        } else {
+                            format!(
+                                "Satır {} özellikleri {} satıra yapıştırıldı.",
+                                src_idx + 1,
+                                count
+                            )
+                        },
+                        false,
+                    );
+                }
+            }
+        }
+
+        if let Some((target_rows, kind)) = pending_clear {
+            let active_tpl = catalog
+                .presets(state.preset_is_user)
+                .get(state.selected_preset_idx);
+            let effective_targets: Vec<usize> = doc
+                .elements
+                .get(elem_idx)
+                .map(|el| {
+                    let closing_idx = stoll_kalip_editoru::math::closing_line_index(el, side);
+                    let max_len = el.lines(side).len();
+                    target_rows
+                        .into_iter()
+                        .filter(|&r| {
+                            r < max_len
+                                && !el.is_base_line_row(side, r)
+                                && closing_idx != Some(r)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if effective_targets.is_empty() {
+                state.set_status(
+                    tr_en(
+                        "Temizlenecek uygun satır seçili değil (Temel / Bitiş satırı hariç).",
+                        "No valid row selected to clear (Base / Closing row is excluded).",
+                    ),
+                    true,
+                );
+            } else {
+                self.did_inline_edit = true;
+                undo.push(
+                    tr_en("Çizgi özelliklerini temizle", "Clear line properties"),
+                    doc,
+                );
+                if let Some(el) = doc.elements.get_mut(elem_idx) {
+                    let lines = el.lines_mut(side);
+                    for &r in &effective_targets {
+                        if let Some(dst) = lines.get_mut(r) {
+                            clear_ref_props_on_line(dst, kind, active_tpl);
+                        }
+                    }
+                    doc.dirty = true;
+                }
+                if doc.elements.get(elem_idx).is_some_and(|e| e.mirrored) {
+                    if side == LineSide::Right {
+                        if let Some(el) = doc.elements.get_mut(elem_idx) {
+                            for &r in &effective_targets {
+                                if let Some(r_line) = el.right_lines.get(r).cloned() {
+                                    if let Some(l_line) = el.left_lines.get_mut(r) {
+                                        clear_ref_props_on_line(l_line, kind, active_tpl);
+                                        if matches!(kind, RefPasteKind::All | RefPasteKind::Function)
+                                        {
+                                            l_line.points = r_line.points;
+                                            for pt in &mut l_line.points {
+                                                for off in &mut pt.offsets {
+                                                    off.x = -off.x;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if matches!(kind, RefPasteKind::All | RefPasteKind::Function) {
+                        // Clear stale Right points before sync so `sync_mirrored_right_lines`
+                        // doesn't resurrect cleared Right points as "preserved right-only slots".
+                        if let Some(el) = doc.elements.get_mut(elem_idx) {
+                            for &r in &effective_targets {
+                                let l_empty = el.left_lines.get(r).is_some_and(|l| l.points.is_empty());
+                                if l_empty {
+                                    if let Some(r_line) = el.right_lines.get_mut(r) {
+                                        r_line.points.clear();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    sync_mirrored_right_lines(doc, elem_idx);
+                }
+                if matches!(kind, RefPasteKind::All | RefPasteKind::Function) {
+                    for &r in &effective_targets {
+                        stoll_kalip_editoru::math::sync_doubling_settings_for_line(
+                            doc,
+                            elem_idx,
+                            side == LineSide::Right,
+                            r,
+                        );
+                    }
+                }
+                if let Some(lp_req) = state.line_props_req {
+                    if lp_req.elem_idx == elem_idx && effective_targets.contains(&lp_req.line_idx) {
+                        state.line_props_req = None;
+                    }
+                }
+                let count = effective_targets.len();
+                state.set_status(
+                    if is_en() {
+                        format!("Reset properties to active template on {count} row(s).")
+                    } else {
+                        format!("{count} satır aktif şablon ayarına döndürüldü.")
+                    },
+                    false,
+                );
+            }
+        }
 
         if commit {
             let source_opt = doc
@@ -4580,9 +6407,9 @@ impl RefLineSelectDialogState {
                         let lines = el.lines_mut(side);
                         for &r in &effective_targets {
                             if let Some(dst) = lines.get_mut(r) {
-                                apply_standard_preset_to_line(dst, &src_line);
-                                if state.preset_name_as_comment && !src_line.comment.is_empty() {
-                                    dst.comment = src_line.comment.clone();
+                                apply_ref_paste_to_line(dst, &src_line, RefPasteKind::All);
+                                if !state.preset_name_as_comment {
+                                    // Preserve destination visible comment if user prefers keeping original comment
                                 }
                             }
                         }
@@ -4593,10 +6420,40 @@ impl RefLineSelectDialogState {
                             refresh_line_point_tag_ids(doc, elem_idx, side, *r);
                         }
                     }
-                    if side == LineSide::Left
-                        && doc.elements.get(elem_idx).is_some_and(|e| e.mirrored)
-                    {
+                    if doc.elements.get(elem_idx).is_some_and(|e| e.mirrored) {
+                        if side == LineSide::Right {
+                            // Mirror applied properties back to Left cleanly then sync Right
+                            if let Some(el) = doc.elements.get_mut(elem_idx) {
+                                for &r in &effective_targets {
+                                    if let Some(r_line) = el.right_lines.get(r).cloned() {
+                                        if let Some(l_line) = el.left_lines.get_mut(r) {
+                                            apply_ref_paste_to_line(l_line, &r_line, RefPasteKind::All);
+                                            for pt in &mut l_line.points {
+                                                for off in &mut pt.offsets {
+                                                    off.x = -off.x;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         sync_mirrored_right_lines(doc, elem_idx);
+                    }
+                    for &r in &effective_targets {
+                        stoll_kalip_editoru::math::sync_doubling_settings_for_line(
+                            doc,
+                            elem_idx,
+                            side == LineSide::Right,
+                            r,
+                        );
+                    }
+                    // Close LinePropsDialog if open on an updated row so it doesn't hold stale data
+                    if let Some(lp_req) = state.line_props_req {
+                        if lp_req.elem_idx == elem_idx && effective_targets.contains(&lp_req.line_idx)
+                        {
+                            state.line_props_req = None;
+                        }
                     }
                     state.set_status(
                         if is_en() {

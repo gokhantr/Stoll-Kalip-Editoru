@@ -1833,7 +1833,7 @@ fn paint_cad_dimensions(
     );
 
     // 1. Başlangıç Eni (bottom width at min_y)
-    let (bot_l_mm, bot_r_mm) = horizontal_outer_span_near_y(&poly, min_y_mm + 0.5)
+    let (bot_l_mm, bot_r_mm) = horizontal_outer_span_at_boundary(&poly, min_y_mm, 1.0)
         .unwrap_or((min_x_mm, max_x_mm));
     let bot_w_mm = (bot_r_mm - bot_l_mm).abs();
     let bot_w_st = mm_to_stitches(bot_w_mm, &doc.header);
@@ -1868,7 +1868,7 @@ fn paint_cad_dimensions(
     }
 
     // 2. Bitiş Eni (top width at max_y)
-    let (top_l_mm, top_r_mm) = horizontal_outer_span_near_y(&poly, max_y_mm - 0.5)
+    let (top_l_mm, top_r_mm) = horizontal_outer_span_at_boundary(&poly, max_y_mm, -1.0)
         .unwrap_or((min_x_mm, max_x_mm));
     let top_w_mm = (top_r_mm - top_l_mm).abs();
     let top_w_st = mm_to_stitches(top_w_mm, &doc.header);
@@ -2259,6 +2259,71 @@ fn horizontal_span_at_y(x: f64, y: f64, poly: &[(f64, f64)]) -> Option<(f64, f64
         Some((xs[0], *xs.last().unwrap()))
     } else {
         None
+    }
+}
+
+fn horizontal_outer_span_at_boundary(
+    poly: &[(f64, f64)],
+    target_y: f64,
+    inward_sign: f64,
+) -> Option<(f64, f64)> {
+    let mut poly_min_y = f64::INFINITY;
+    let mut poly_max_y = f64::NEG_INFINITY;
+    for &(_, y) in poly {
+        poly_min_y = poly_min_y.min(y);
+        poly_max_y = poly_max_y.max(y);
+    }
+    let span_y = (poly_max_y - poly_min_y).max(0.0);
+    let y_tol = 1e-4_f64.max(span_y * 1e-6);
+
+    let mut exact_min = f64::INFINITY;
+    let mut exact_max = f64::NEG_INFINITY;
+    let mut count = 0usize;
+    for &(x, y) in poly {
+        if (y - target_y).abs() <= y_tol {
+            exact_min = exact_min.min(x);
+            exact_max = exact_max.max(x);
+            count += 1;
+        }
+    }
+    if count >= 2 && (exact_max - exact_min) > 1e-4 {
+        return Some((exact_min, exact_max));
+    }
+
+    let eps = (span_y * 1e-4).clamp(1e-4, 0.05);
+    horizontal_outer_span_near_y(poly, target_y + inward_sign * eps)
+}
+
+#[cfg(test)]
+mod hem_width_tests {
+    use super::*;
+
+    #[test]
+    fn doubling_1_row_diagonal_keeps_exact_hem_width() {
+        // Mirrors Yeni.shp: 200-needle hem (-333.33..+333.33 mm) at y=0,
+        // immediately followed by 1-row Doubling (width 66.67 mm, height 3.33 mm -> ±266.66 mm),
+        // then straight body up to y=403.33 mm.
+        let poly = vec![
+            (-333.33, 0.0),
+            (-266.66, 3.33),
+            (-266.66, 403.33),
+            (266.66, 403.33),
+            (266.66, 3.33),
+            (333.33, 0.0),
+        ];
+        let (bl, br) = horizontal_outer_span_at_boundary(&poly, 0.0, 1.0).unwrap();
+        assert!((bl - (-333.33)).abs() < 1e-3 && (br - 333.33).abs() < 1e-3);
+        let (tl, tr) = horizontal_outer_span_at_boundary(&poly, 403.33, -1.0).unwrap();
+        assert!((tl - (-266.66)).abs() < 1e-3 && (tr - 266.66).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pointed_bottom_falls_back_to_adaptive_epsilon() {
+        let poly = vec![(0.0, 0.0), (-100.0, 200.0), (100.0, 200.0)];
+        let (bl, br) = horizontal_outer_span_at_boundary(&poly, 0.0, 1.0).unwrap();
+        assert!((br - bl) < 0.05);
+        let (tl, tr) = horizontal_outer_span_at_boundary(&poly, 200.0, -1.0).unwrap();
+        assert!((tl - (-100.0)).abs() < 1e-3 && (tr - 100.0).abs() < 1e-3);
     }
 }
 

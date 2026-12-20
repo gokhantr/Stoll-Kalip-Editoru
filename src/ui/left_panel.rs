@@ -12,7 +12,7 @@ use stoll_kalip_editoru::model::{
 
 use crate::ui::menu_toolbar::paint_shape_thumbnail;
 use crate::ui::theme::{
-    bold_font, colors, cycle_combo_on_wheel, regular_font, studio_card_frame, win32_button,
+    bold_font, colors, cycle_combo_on_wheel, regular_font, studio_card_frame,
     win32_checkbox, win32_combo_scope, win32_input_frame, win32_numeric_text_edit, win32_radio,
 };
 use crate::ui::{
@@ -52,7 +52,7 @@ pub fn show_elements_strip(
     let is_neckline = doc
         .elements
         .get(elem_idx)
-        .map(|e| e.art_tag_id == 2)
+        .map(|e| matches!(e.art_tag_id, 2 | 7))
         .unwrap_or(false);
     let cur_mirrored = doc.elements.get(elem_idx).map(|e| e.mirrored).unwrap_or(true);
 
@@ -126,23 +126,111 @@ pub fn show_elements_strip(
                     ui.painter().circle_filled(c, 2.0, icon_col);
                     if btn_resp
                         .on_hover_text(tr_en(
-                            "Tüm elemanları çizimde göster",
-                            "Show all elements in drawing",
+                            "Tüm elemanları çizimde göster / yalnız seçiliyi göster",
+                            "Toggle showing all elements or selected only",
                         ))
                         .clicked()
                     {
-                        state.all_elements_selected = true;
+                        state.all_elements_selected = !state.all_elements_selected;
                     }
                 }
-                if win32_button(ui, tr_en("+ Ekle", "+ Add"), vec2(52.0, 20.0), true).clicked() {
+                // Compact Win32 vector icon buttons for Add / Delete / Duplicate / Neckline Props
+                let elem_icon_btn = |ui: &mut Ui, enabled: bool, tip: &str, draw_fn: &dyn Fn(&egui::Painter, egui::Pos2, Color32)| -> bool {
+                    let (r, resp) = ui.allocate_exact_size(
+                        vec2(22.0, 20.0),
+                        if enabled { Sense::click() } else { Sense::hover() },
+                    );
+                    let bg = if !enabled {
+                        colors::CHROME_BG
+                    } else if resp.is_pointer_button_down_on() {
+                        Color32::from_rgb(0xC8, 0xDF, 0xF5)
+                    } else if resp.hovered() {
+                        colors::WIN_BLUE_HOVER
+                    } else {
+                        Color32::from_rgb(0xEC, 0xEC, 0xEC)
+                    };
+                    let brd = if enabled && resp.hovered() {
+                        colors::WIN_BLUE
+                    } else {
+                        colors::BORDER_MID
+                    };
+                    let fg = if enabled {
+                        colors::TEXT_BLACK
+                    } else {
+                        colors::TEXT_DISABLED
+                    };
+                    ui.painter().rect_filled(r, CornerRadius::same(2), bg);
+                    ui.painter().rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0_f32, brd), StrokeKind::Inside);
+                    draw_fn(ui.painter(), r.center(), fg);
+                    let clicked = enabled && resp.clicked();
+                    resp.on_hover_text(tip);
+                    clicked
+                };
+
+                // + Add Element
+                if elem_icon_btn(
+                    ui,
+                    true,
+                    tr_en("Yeni eleman ekle", "Add new element"),
+                    &|p, c, col| {
+                        let st = Stroke::new(1.8_f32, if col == colors::TEXT_BLACK { Color32::from_rgb(0x16, 0x7A, 0x36) } else { col });
+                        p.line_segment([egui::pos2(c.x - 4.5, c.y), egui::pos2(c.x + 4.5, c.y)], st);
+                        p.line_segment([egui::pos2(c.x, c.y - 4.5), egui::pos2(c.x, c.y + 4.5)], st);
+                    },
+                ) {
                     actions.push(AppAction::AddElement);
                 }
-                if win32_button(ui, tr_en("Sil", "Del"), vec2(36.0, 20.0), is_secondary).clicked() {
+                // Delete Element (Trash can)
+                if elem_icon_btn(
+                    ui,
+                    is_secondary,
+                    tr_en("Seçili elemanı sil", "Delete selected element"),
+                    &|p, c, col| {
+                        let ic = if is_secondary { Color32::from_rgb(0xB9, 0x1C, 0x1C) } else { col };
+                        let st = Stroke::new(1.2_f32, ic);
+                        p.line_segment([egui::pos2(c.x - 4.5, c.y - 3.5), egui::pos2(c.x + 4.5, c.y - 3.5)], st);
+                        p.line_segment([egui::pos2(c.x - 1.8, c.y - 5.2), egui::pos2(c.x + 1.8, c.y - 5.2)], st);
+                        let body = egui::Rect::from_min_max(egui::pos2(c.x - 3.5, c.y - 3.0), egui::pos2(c.x + 3.5, c.y + 5.0));
+                        p.rect_stroke(body, CornerRadius::ZERO, st, StrokeKind::Inside);
+                        p.line_segment([egui::pos2(c.x - 1.2, c.y - 1.2), egui::pos2(c.x - 1.2, c.y + 3.4)], Stroke::new(1.0_f32, ic));
+                        p.line_segment([egui::pos2(c.x + 1.2, c.y - 1.2), egui::pos2(c.x + 1.2, c.y + 3.4)], Stroke::new(1.0_f32, ic));
+                    },
+                ) {
                     actions.push(AppAction::DeleteElement);
                 }
+                // Duplicate Element (Two overlapping sheets)
+                if elem_icon_btn(
+                    ui,
+                    is_secondary,
+                    tr_en(
+                        "Seçili elemanı çoğalt (Ana Kesim hariç)",
+                        "Duplicate selected element (except Basic shape)",
+                    ),
+                    &|p, c, col| {
+                        let st = Stroke::new(1.2_f32, col);
+                        let back = egui::Rect::from_min_max(egui::pos2(c.x - 4.5, c.y - 5.0), egui::pos2(c.x + 1.5, c.y + 2.0));
+                        let front = egui::Rect::from_min_max(egui::pos2(c.x - 1.5, c.y - 2.0), egui::pos2(c.x + 4.5, c.y + 5.0));
+                        p.rect_stroke(back, CornerRadius::ZERO, st, StrokeKind::Inside);
+                        p.rect_filled(front, CornerRadius::ZERO, colors::CHROME_BG);
+                        p.rect_stroke(front, CornerRadius::ZERO, st, StrokeKind::Inside);
+                    },
+                ) {
+                    actions.push(AppAction::DuplicateElement);
+                }
+                // Neckline Properties (V-neck / collar icon)
                 if is_neckline
-                    && win32_button(ui, tr_en("Yaka Öz.", "Neck Prp"), vec2(60.0, 20.0), true)
-                        .clicked()
+                    && elem_icon_btn(
+                        ui,
+                        true,
+                        tr_en("Yaka özellikleri", "Neckline properties"),
+                        &|p, c, col| {
+                            let st = Stroke::new(1.4_f32, Color32::from_rgb(0x1D, 0x4E, 0xD8).blend(col));
+                            p.line_segment([egui::pos2(c.x - 5.0, c.y - 3.5), egui::pos2(c.x, c.y + 4.0)], st);
+                            p.line_segment([egui::pos2(c.x + 5.0, c.y - 3.5), egui::pos2(c.x, c.y + 4.0)], st);
+                            p.line_segment([egui::pos2(c.x - 5.0, c.y - 3.5), egui::pos2(c.x - 2.5, c.y - 4.5)], st);
+                            p.line_segment([egui::pos2(c.x + 5.0, c.y - 3.5), egui::pos2(c.x + 2.5, c.y - 4.5)], st);
+                        },
+                    )
                 {
                     actions.push(AppAction::OpenNecklineProps);
                 }
@@ -174,10 +262,7 @@ pub fn show_elements_strip(
                                     .frame(false)
                                     .desired_width(28.0)
                                     .show(ui);
-                                let te_resp = te_out.response.on_hover_text(tr_en(
-                                    "Yarım şekil mesafesi",
-                                    "Distance between halves",
-                                ));
+                                let te_resp = te_out.response;
                                 if te_resp.gained_focus() {
                                     let mut st = te_out.state;
                                     let len = buf.chars().count();
@@ -189,7 +274,7 @@ pub fn show_elements_strip(
                                     ));
                                     st.store(ui.ctx(), te_resp.id);
                                 }
-                                let esc = te_resp.has_focus()
+                                let esc = (te_resp.has_focus() || te_resp.lost_focus())
                                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
                                 if esc {
                                     ui.ctx().data_mut(|d| d.remove::<String>(mem_id));
@@ -219,11 +304,7 @@ pub fn show_elements_strip(
                                         .stroke(Stroke::new(0.5_f32, colors::BORDER_MID))
                                         .corner_radius(CornerRadius::ZERO)
                                         .min_size(vec2(16.0, 16.0)),
-                                    )
-                                    .on_hover_text(tr_en(
-                                        "Yarım şekil mesafesi",
-                                        "Distance between halves",
-                                    ));
+                                    );
                                 if arrow_btn.clicked() {
                                     ui.memory_mut(|m| m.toggle_popup(popup_id));
                                 }
@@ -280,7 +361,7 @@ pub fn show_elements_strip(
             // ── Responsive Split: 3×2 Thumbnail Grid | Form Grid (stacks cleanly on narrow splitter) ──
             let panel_w = ui.available_width();
             let strip_max_w = (6.0_f32 * 48.0 + 5.0 * 5.0 + 4.0).min(panel_w);
-            let show_thumbs = |ui: &mut Ui, doc: &mut FormDocument, undo: &mut UndoStack, state: &mut UiState| {
+            let mut show_thumbs = |ui: &mut Ui, doc: &mut FormDocument, undo: &mut UndoStack, state: &mut UiState| {
                 egui::ScrollArea::horizontal()
                     .id_salt("elem_thumbs_scroll_studio")
                     .max_width(strip_max_w)
@@ -385,6 +466,67 @@ pub fn show_elements_strip(
                                             StrokeKind::Inside,
                                         );
 
+                                        resp.context_menu(|ui| {
+                                            ui.set_min_width(170.0);
+                                            let can_paste_el = state.copied_element.is_some()
+                                                || stoll_kalip_editoru::win_clipboard::clipboard_has_element();
+                                            if ui
+                                                .add_enabled(
+                                                    i > 0,
+                                                    egui::Button::new(tr_en(
+                                                        "Elemanı Çoğalt",
+                                                        "Duplicate Element",
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.selected_elem = i;
+                                                actions.push(AppAction::DuplicateElement);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    i > 0,
+                                                    egui::Button::new(tr_en(
+                                                        "Elemanı Kopyala",
+                                                        "Copy Element",
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.selected_elem = i;
+                                                actions.push(AppAction::CopyElement);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    can_paste_el,
+                                                    egui::Button::new(tr_en(
+                                                        "Elemanı Yapıştır",
+                                                        "Paste Element",
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.push(AppAction::PasteElement);
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui
+                                                .add_enabled(
+                                                    i > 0,
+                                                    egui::Button::new(tr_en(
+                                                        "Elemanı Sil",
+                                                        "Delete Element",
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.selected_elem = i;
+                                                actions.push(AppAction::DeleteElement);
+                                                ui.close_menu();
+                                            }
+                                        });
                                         if resp.clicked() {
                                             if state.selected_elem == i && elem_count > 1 {
                                                 // Toggle between single selected element and all elements visible
@@ -533,9 +675,9 @@ pub fn show_elements_strip(
                                 name_resp_opt = Some(resp);
                             });
                             if let Some(resp) = name_resp_opt {
-                                let enter =
-                                    resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                let esc = resp.has_focus()
+                                let enter = (resp.has_focus() || resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let esc = (resp.has_focus() || resp.lost_focus())
                                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
                                 if esc {
                                     ui.ctx().data_mut(|d| d.remove::<String>(name_mem_id));
