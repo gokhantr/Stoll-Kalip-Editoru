@@ -1774,17 +1774,26 @@ pub fn show_settings_popover(
                                                         .font(regular_font(10.5))
                                                         .color(st_col),
                                                     );
-                                                    if inst.status
-                                                        == DoublingAddonStatus::UnsupportedVersion
-                                                    {
-                                                        if let Some(ref diag) = inst.diag_reason {
+                                                    if let Some(ref diag) = inst.diag_reason {
+                                                        if inst.status
+                                                            == DoublingAddonStatus::UnsupportedVersion
+                                                            || inst.status
+                                                                == DoublingAddonStatus::NotInstalled
+                                                        {
+                                                            let d_col = if inst.status
+                                                                == DoublingAddonStatus::NotInstalled
+                                                            {
+                                                                Color32::from_rgb(0xB4, 0x53, 0x09)
+                                                            } else {
+                                                                colors::TEXT_SECONDARY
+                                                            };
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     egui::RichText::new(format!(
                                                                         "({diag})"
                                                                     ))
                                                                     .font(regular_font(9.5))
-                                                                    .color(colors::TEXT_SECONDARY),
+                                                                    .color(d_col),
                                                                 )
                                                                 .wrap(),
                                                             )
@@ -1827,6 +1836,17 @@ pub fn show_settings_popover(
                                                                         false;
                                                                     state.scroll_to_doubling_addon =
                                                                         false;
+                                                                    if msg.contains(".fifix") {
+                                                                        state.blocking_warning_modal =
+                                                                            Some((
+                                                                                tr_en(
+                                                                                    "M1plus Eklentisi",
+                                                                                    "M1plus Add-on",
+                                                                                )
+                                                                                .to_string(),
+                                                                                msg.clone(),
+                                                                            ));
+                                                                    }
                                                                     state.set_status(msg, false);
                                                                 }
                                                                 Err(err) => {

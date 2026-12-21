@@ -21,6 +21,69 @@ use crate::m1_integration::{discover_m1_installations_fast, run_self_elevated, M
 
 const TARGET_DLL_NAME: &str = "KAW_Utils.dll";
 const BACKUP_DLL_NAME: &str = "KAW_Utils_orj.dll";
+const FIFIX_BACKUP_DLL_NAME: &str = "KAW_Utils_fifix_orj.dll";
+const FIFIX_TAIL_LEN: usize = 0x800;
+
+/// Exact 88-byte diff table between clean M1plus `8.0.010` `KAW_Utils.dll` (`1,159,680` B)
+/// and the external Facebook `Doubling-2Li-Transfer` (`.fifix`) patch (`1,161,728` B, SHA-256 `6487A1625930D8FE...`).
+/// Reverting these exact verified ranges and stripping the 2 KB `.fifix` section reconstructs
+/// the untouched original losslessly without bundling any Stoll binaries.
+const FIFIX_REVERT_PATCHES: &[(usize, &[u8], &[u8])] = &[
+    (0x00116, &[0x05], &[0x06]),
+    (0x0012d, &[0x06], &[0x0e]),
+    (0x00161, &[0x10], &[0x20]),
+    (
+        0x002d0,
+        &[0u8; 23],
+        &[
+            0x2e, 0x66, 0x69, 0x66, 0x69, 0x78, 0x00, 0x00, 0x4f, 0x06, 0x00, 0x00, 0x00, 0x10,
+            0x12, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0xb2, 0x11,
+        ],
+    ),
+    (0x002f4, &[0x00, 0x00, 0x00, 0x00], &[0x20, 0x00, 0x00, 0x60]),
+    (
+        0x3e662,
+        &[0x80, 0xbd, 0x18, 0x9f, 0xff, 0xff, 0x00],
+        &[0xe9, 0x99, 0x1f, 0x0e, 0x00, 0x90, 0x90],
+    ),
+    (
+        0x3e773,
+        &[0x84, 0xc9, 0x0f, 0x84, 0x3c, 0x01, 0x00, 0x00],
+        &[0xe9, 0xae, 0x1e, 0x0e, 0x00, 0x90, 0x90, 0x90],
+    ),
+    (
+        0x3ea5d,
+        &[0x8b, 0x7c, 0x95, 0xac, 0x8b, 0x95, 0x7c, 0x9f, 0xff, 0xff],
+        &[0xe9, 0xb8, 0x1c, 0x0e, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90],
+    ),
+    (
+        0x3ec38,
+        &[0x8a, 0x95, 0x70, 0x9f, 0xff, 0xff],
+        &[0xe9, 0xc3, 0x1b, 0x0e, 0x00, 0x90],
+    ),
+    (
+        0x3f02b,
+        &[0x80, 0xbd, 0x18, 0x9f, 0xff, 0xff, 0x00],
+        &[0xe9, 0xe3, 0x15, 0x0e, 0x00, 0x90, 0x90],
+    ),
+    (
+        0x3f136,
+        &[0x84, 0xc9, 0x0f, 0x84, 0x3b, 0x01, 0x00, 0x00],
+        &[0xe9, 0x38, 0x15, 0x0e, 0x00, 0x90, 0x90, 0x90],
+    ),
+    (
+        0x3f425,
+        &[0x8b, 0x7c, 0x95, 0xac, 0x8b, 0x95, 0x7c, 0x9f, 0xff, 0xff],
+        &[0xe9, 0x0c, 0x13, 0x0e, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90],
+    ),
+    (
+        0x3f5fa,
+        &[0x8a, 0x95, 0x70, 0x9f, 0xff, 0xff],
+        &[0xe9, 0xe8, 0x12, 0x0e, 0x00, 0x90],
+    ),
+    (0x40bf0, &[0x1c, 0xd2, 0xff, 0xff], &[0x0c, 0xf8, 0x0d, 0x00]),
+    (0x40c5e, &[0xae, 0xd1, 0xff, 0xff], &[0x9e, 0xf7, 0x0d, 0x00]),
+];
 const IMAGE_BASE: u32 = 0x1000_0000;
 /// `.text` VA `0x1000_1000` maps to file offset `0x0400` in M1plus `8.0.010`.
 const TEXT_VA_TO_OFF: u32 = 0x1000_0c00;
@@ -281,6 +344,38 @@ fn is_supported_original_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn reconstruct_original_from_fifix(buf: &[u8]) -> Option<Vec<u8>> {
+    if buf.len() != CAVE_RAW_OFF + FIFIX_TAIL_LEN {
+        return None;
+    }
+    for &(off, _orj, fif) in FIFIX_REVERT_PATCHES {
+        if buf.get(off..off + fif.len()) != Some(fif) {
+            return None;
+        }
+    }
+    let mut clean = buf[..CAVE_RAW_OFF].to_vec();
+    for &(off, orj, _fif) in FIFIX_REVERT_PATCHES {
+        clean[off..off + orj.len()].copy_from_slice(orj);
+    }
+    if is_supported_original_bytes(&clean) {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+fn is_fifix_patched_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() != (CAVE_RAW_OFF + FIFIX_TAIL_LEN) as u64 {
+        return false;
+    }
+    std::fs::read(path)
+        .map(|b| reconstruct_original_from_fifix(&b).is_some())
+        .unwrap_or(false)
+}
+
 type DiscoveryCache = (Vec<M1Installation>, Vec<DoublingAddonInstall>);
 
 fn addon_io_lock() -> &'static Mutex<()> {
@@ -337,19 +432,28 @@ fn scan_m1_and_addon(
                 return None;
             }
             let backup_dll = inst.bin_dir.join(BACKUP_DLL_NAME);
+            let target_is_fifix = is_fifix_patched_file(&target_dll);
             let status = if file_has_marker(&target_dll)
                 && !crate::np_name_addon::np_name_addon_needs_upgrade(&inst.bin_dir)
             {
                 DoublingAddonStatus::Active
             } else if backup_dll.is_file() && is_supported_original_file(&backup_dll) {
                 DoublingAddonStatus::NotInstalled
-            } else if is_supported_original_file(&target_dll) {
+            } else if is_supported_original_file(&target_dll) || target_is_fifix {
                 DoublingAddonStatus::NotInstalled
             } else {
                 DoublingAddonStatus::UnsupportedVersion
             };
             let diag_reason = if status == DoublingAddonStatus::UnsupportedVersion {
                 diagnose_addon_dir(&inst.bin_dir)
+            } else if target_is_fifix {
+                Some(
+                    tr_en(
+                        "Önceki harici .fifix yaması tespit edildi — Etkinleştir temizleyip geçer.",
+                        "Previous external .fifix patch detected — Enable cleanly replaces it.",
+                    )
+                    .to_string(),
+                )
             } else {
                 None
             };
@@ -535,6 +639,15 @@ pub fn diagnose_addon_dir(bin_dir: &Path) -> Option<String> {
         return None;
     }
     let check_path = if backup.is_file() { &backup } else { &target };
+    if is_fifix_patched_file(&target) && !backup.is_file() {
+        return Some(
+            tr_en(
+                "Önceki harici .fifix yaması tespit edildi — Etkinleştir temizleyip geçer.",
+                "Previous external .fifix patch detected — Enable cleanly replaces it.",
+            )
+            .to_string(),
+        );
+    }
     let len = std::fs::metadata(check_path).map(|m| m.len()).unwrap_or(0);
     if len != CAVE_RAW_OFF as u64 {
         let fname = check_path.file_name().unwrap_or_default().to_string_lossy();
@@ -2252,14 +2365,17 @@ fn friendly_io_err(e: std::io::Error, verb_tr: &str, verb_en: &str) -> String {
     }
 }
 
-fn install_doubling_addon_direct_checked(bin_dir: &Path) -> Result<(), (bool, String)> {
+fn install_doubling_addon_direct_checked(bin_dir: &Path) -> Result<bool, (bool, String)> {
     let _guard = addon_io_lock().lock().ok();
     let target = bin_dir.join(TARGET_DLL_NAME);
     let backup = bin_dir.join(BACKUP_DLL_NAME);
     let backup_tmp = bin_dir.join("KAW_Utils_orj.dll.tmp");
     let target_tmp = bin_dir.join("KAW_Utils_new.dll.tmp");
+    let fifix_backup = bin_dir.join(FIFIX_BACKUP_DLL_NAME);
+    let fifix_backup_tmp = bin_dir.join("KAW_Utils_fifix_orj.dll.tmp");
     let _ = std::fs::remove_file(&backup_tmp);
     let _ = std::fs::remove_file(&target_tmp);
+    let _ = std::fs::remove_file(&fifix_backup_tmp);
 
     if !target.is_file() {
         return Err((
@@ -2272,6 +2388,7 @@ fn install_doubling_addon_direct_checked(bin_dir: &Path) -> Result<(), (bool, St
         ));
     }
 
+    let mut replaced_fifix = false;
     let backup_valid = backup
         .metadata()
         .map(|m| m.is_file() && m.len() > 0)
@@ -2287,35 +2404,77 @@ fn install_doubling_addon_direct_checked(bin_dir: &Path) -> Result<(), (bool, St
                 .to_string(),
             ));
         }
-        if !is_supported_original_file(&target) {
-            return Err((
-                false,
-                tr_en(
-                    "Bu M1plus sürümü M1plus Eklentisi için desteklenmiyor.",
-                    "This M1plus version is not supported by the M1plus Add-on.",
-                )
-                .to_string(),
-            ));
+        let target_bytes = std::fs::read(&target)
+            .map_err(|e| addon_err_checked(e, "Dosya okunamadı", "File read failed"))?;
+        if let Some(clean_orig) = reconstruct_original_from_fifix(&target_bytes) {
+            // Preserve the user's previous `.fifix` DLL before reconstructing the clean original.
+            if !fifix_backup.is_file() {
+                std::fs::copy(&target, &fifix_backup_tmp).map_err(|e| {
+                    addon_err_checked(e, "Eski yama yedeği alınamadı", "Old patch backup failed")
+                })?;
+                if let Err(e) = std::fs::rename(&fifix_backup_tmp, &fifix_backup) {
+                    let _ = std::fs::remove_file(&fifix_backup_tmp);
+                    return Err(addon_err_checked(
+                        e,
+                        "Eski yama yedeği tamamlanamadı",
+                        "Old patch backup finalize failed",
+                    ));
+                }
+            }
+            std::fs::write(&backup_tmp, &clean_orig).map_err(|e| {
+                addon_err_checked(e, "Temiz yedek oluşturulamadı", "Clean backup failed")
+            })?;
+            if std::fs::metadata(&backup_tmp).map(|m| m.len()).unwrap_or(0)
+                != clean_orig.len() as u64
+            {
+                let _ = std::fs::remove_file(&backup_tmp);
+                return Err((
+                    false,
+                    tr_en(
+                        "Yedek doğrulaması başarısız.",
+                        "Backup verification failed.",
+                    )
+                    .to_string(),
+                ));
+            }
+            std::fs::rename(&backup_tmp, &backup).map_err(|e| {
+                let _ = std::fs::remove_file(&backup_tmp);
+                addon_err_checked(e, "Yedek tamamlanamadı", "Backup finalize failed")
+            })?;
+            replaced_fifix = true;
+        } else {
+            if !is_supported_original_bytes(&target_bytes) {
+                return Err((
+                    false,
+                    tr_en(
+                        "Bu M1plus sürümü M1plus Eklentisi için desteklenmiyor.",
+                        "This M1plus version is not supported by the M1plus Add-on.",
+                    )
+                    .to_string(),
+                ));
+            }
+            let src_len = target_bytes.len() as u64;
+            // CopyFileW preserves original LastWriteTime/timestamps on the backup file!
+            std::fs::copy(&target, &backup_tmp)
+                .map_err(|e| addon_err_checked(e, "Yedek oluşturulamadı", "Backup failed"))?;
+            if std::fs::metadata(&backup_tmp).map(|m| m.len()).unwrap_or(0) != src_len {
+                let _ = std::fs::remove_file(&backup_tmp);
+                return Err((
+                    false,
+                    tr_en(
+                        "Yedek doğrulaması başarısız.",
+                        "Backup verification failed.",
+                    )
+                    .to_string(),
+                ));
+            }
+            std::fs::rename(&backup_tmp, &backup).map_err(|e| {
+                let _ = std::fs::remove_file(&backup_tmp);
+                addon_err_checked(e, "Yedek tamamlanamadı", "Backup finalize failed")
+            })?;
         }
-        let src_len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-        // CopyFileW preserves original LastWriteTime/timestamps on the backup file!
-        std::fs::copy(&target, &backup_tmp)
-            .map_err(|e| addon_err_checked(e, "Yedek oluşturulamadı", "Backup failed"))?;
-        if std::fs::metadata(&backup_tmp).map(|m| m.len()).unwrap_or(0) != src_len {
-            let _ = std::fs::remove_file(&backup_tmp);
-            return Err((
-                false,
-                tr_en(
-                    "Yedek doğrulaması başarısız.",
-                    "Backup verification failed.",
-                )
-                .to_string(),
-            ));
-        }
-        std::fs::rename(&backup_tmp, &backup).map_err(|e| {
-            let _ = std::fs::remove_file(&backup_tmp);
-            addon_err_checked(e, "Yedek tamamlanamadı", "Backup finalize failed")
-        })?;
+    } else if is_fifix_patched_file(&target) {
+        replaced_fifix = true;
     }
 
     let orig_bytes = std::fs::read(&backup)
@@ -2337,11 +2496,13 @@ fn install_doubling_addon_direct_checked(bin_dir: &Path) -> Result<(), (bool, St
         let _ = std::fs::copy(&backup, &target);
         return Err(err);
     }
-    Ok(())
+    Ok(replaced_fifix)
 }
 
 pub fn install_doubling_addon_direct(bin_dir: &Path) -> Result<(), String> {
-    install_doubling_addon_direct_checked(bin_dir).map_err(|(_, e)| e)
+    install_doubling_addon_direct_checked(bin_dir)
+        .map(|_| ())
+        .map_err(|(_, e)| e)
 }
 
 fn restore_doubling_addon_direct_checked(bin_dir: &Path) -> Result<(), (bool, String)> {
@@ -2412,13 +2573,21 @@ pub fn install_doubling_addon(bin_dir: &Path) -> Result<String, String> {
         )
         .to_string());
     }
+    let was_fifix = is_fifix_patched_file(&bin_dir.join(TARGET_DLL_NAME));
+    let fifix_replaced_msg = || {
+        tr_en(
+            "Önceki .fifix yaması temizlenip M1plus Eklentisi etkinleştirildi. Kalıplarınızda -2 modülü yerine standart Fair Isle + Doubling_Stitch v modülünü seçip Jakar kırma: 2'li (adet/2) ayarını kullanın.",
+            "Previous .fifix patch was cleanly replaced and the M1plus Add-on is now enabled. In your shapes, select the standard Fair Isle + Doubling_Stitch v module instead of -2 and use Jacquard rack: 2x (count/2).",
+        )
+        .to_string()
+    };
     match install_doubling_addon_direct_checked(bin_dir) {
-        Ok(()) => {
-            return Ok(tr_en(
-                "M1plus Eklentisi etkinleştirildi.",
-                "M1plus Add-on enabled.",
-            )
-            .to_string());
+        Ok(replaced_fifix) => {
+            return Ok(if replaced_fifix {
+                fifix_replaced_msg()
+            } else {
+                tr_en("M1plus Eklentisi etkinleştirildi.", "M1plus Add-on enabled.").to_string()
+            });
         }
         Err((false, msg)) => return Err(msg),
         Err((true, _)) => {}
@@ -2431,11 +2600,11 @@ pub fn install_doubling_addon(bin_dir: &Path) -> Result<String, String> {
     if file_has_marker(&bin_dir.join(TARGET_DLL_NAME))
         && !crate::np_name_addon::np_name_addon_needs_upgrade(bin_dir)
     {
-        Ok(tr_en(
-            "M1plus Eklentisi etkinleştirildi.",
-            "M1plus Add-on enabled.",
-        )
-        .to_string())
+        Ok(if was_fifix {
+            fifix_replaced_msg()
+        } else {
+            tr_en("M1plus Eklentisi etkinleştirildi.", "M1plus Add-on enabled.").to_string()
+        })
     } else {
         Err(tr_en(
             "M1plus Eklentisi etkinleştirilemedi. M1plus açıksa kapatıp tekrar deneyin.",
@@ -2834,6 +3003,61 @@ mod tests {
             let _ = std::fs::remove_file(&backup);
             std::fs::write(&target, &orig).unwrap();
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn real_fifix_dll_reconstructs_exact_original_and_installs_cleanly() {
+        let fifix_path = Path::new(
+            r"C:\Users\gokha\Downloads\Doubling-2Li-Transfer\Doubling-2Li-Transfer\kaw_utils.dll",
+        );
+        let orig_path =
+            Path::new(r"C:\Program Files (x86)\Stoll\M1plus\8.0.010\bin\kaw_utils_orj.dll");
+        if !fifix_path.is_file() || !orig_path.is_file() {
+            return;
+        }
+        let fifix_bytes = std::fs::read(fifix_path).unwrap();
+        let orig_bytes = std::fs::read(orig_path).unwrap();
+        let clean = reconstruct_original_from_fifix(&fifix_bytes)
+            .expect("real .fifix DLL should reconstruct cleanly");
+        assert_eq!(clean.len(), orig_bytes.len());
+        assert_eq!(clean, orig_bytes, "reconstructed bytes must be 100% identical to original");
+
+        let base = std::env::temp_dir().join(format!(
+            "kalip_fifix_replace_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let bin_dir = base.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join(TARGET_DLL_NAME), &fifix_bytes).unwrap();
+        assert!(is_fifix_patched_file(&bin_dir.join(TARGET_DLL_NAME)));
+
+        // Copy synthetic companion DLLs so full direct install succeeds in temp dir.
+        let m10_bin = Path::new(r"C:\Program Files (x86)\Stoll\M1plus\8.0.010\bin");
+        for (cur, orj) in [
+            (crate::np_name_addon::FORMPLAZIEREN_DLL, crate::np_name_addon::FORMPLAZIEREN_BACKUP),
+            (crate::np_name_addon::MDVUTIL_DLL, crate::np_name_addon::MDVUTIL_BACKUP),
+            (crate::np_name_addon::MODULEARR_DLL, crate::np_name_addon::MODULEARR_BACKUP),
+            (crate::np_name_addon::MDS2SIN_DLL, crate::np_name_addon::MDS2SIN_BACKUP),
+        ] {
+            let src = m10_bin.join(orj);
+            if src.is_file() {
+                std::fs::copy(src, bin_dir.join(cur)).unwrap();
+            }
+        }
+
+        let replaced = install_doubling_addon_direct_checked(&bin_dir).unwrap();
+        assert!(replaced, "must report replaced_fifix = true");
+        assert!(file_has_marker(&bin_dir.join(TARGET_DLL_NAME)));
+        assert_eq!(std::fs::read(bin_dir.join(BACKUP_DLL_NAME)).unwrap(), orig_bytes);
+        assert_eq!(
+            std::fs::read(bin_dir.join(FIFIX_BACKUP_DLL_NAME)).unwrap(),
+            fifix_bytes
+        );
+
+        restore_doubling_addon_direct(&bin_dir).unwrap();
+        assert_eq!(std::fs::read(bin_dir.join(TARGET_DLL_NAME)).unwrap(), orig_bytes);
 
         let _ = std::fs::remove_dir_all(&base);
     }
