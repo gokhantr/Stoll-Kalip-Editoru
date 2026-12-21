@@ -638,12 +638,12 @@ pub fn show_settings_popover(
         egui::Id::new("studio_settings_popover"),
         tr_en("Kalıp Ayarları", "Shape Settings"),
         &mut open,
-        vec2(580.0, 440.0),
+        vec2(612.0, 488.0),
         true,
         true,
         false,
         |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = 7.0;
 
             // ── Top Tab Strip (4 clean tabs) ──
             let tabs = [
@@ -690,6 +690,7 @@ pub fn show_settings_popover(
                         state.settings_active_tab = idx;
                         if idx != 2 {
                             state.highlight_doubling_addon = false;
+                            state.scroll_to_doubling_addon = false;
                         }
                     }
                 }
@@ -698,10 +699,11 @@ pub fn show_settings_popover(
 
             egui::ScrollArea::vertical()
                 .id_salt("settings_popover_scroll")
-                .auto_shrink([false, true])
-                .max_height(355.0)
+                .auto_shrink([false, false])
+                .min_scrolled_height(378.0)
+                .max_height(378.0)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
                     match state.settings_active_tab {
                         // ── TAB 0: Genel (Genel kesim verileri + Görünüm & Dil) ──
@@ -827,7 +829,9 @@ pub fn show_settings_popover(
                                             }
 
                                             ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 12.0;
                                                 ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
                                                     ui.label(
                                                         egui::RichText::new(tr_en(
                                                             "Giriş formatı:",
@@ -842,17 +846,18 @@ pub fn show_settings_popover(
                                                             egui::ComboBox::from_id_salt(
                                                                 "settings_giris_formati",
                                                             )
-                                                            .width(102.0)
+                                                            .width(104.0)
                                                             .selected_text(in_lbl)
                                                             .show_ui(ui, |_| {});
                                                         });
                                                     });
                                                 });
                                                 ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
                                                     ui.label(
                                                         egui::RichText::new(tr_en(
-                                                            "Görüntü formatı (.shv için):",
-                                                            "Display format (for .shv):",
+                                                            "Görüntü (.shv):",
+                                                            "Display (.shv):",
                                                         ))
                                                         .font(regular_font(10.5)),
                                                     )
@@ -1089,9 +1094,10 @@ pub fn show_settings_popover(
                                 ),
                                 colors::CHROME_BG,
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 7.0;
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.spacing_mut().item_spacing.y = 5.0;
                                         ui.label(
                                             egui::RichText::new(tr_en(
                                                 "Varsayılan 1 cm Yoğunluk:",
@@ -1164,7 +1170,7 @@ pub fn show_settings_popover(
                                         if win32_button(
                                             ui,
                                             tr_en("Varsayılan olarak kaydet", "Save as Default"),
-                                            vec2(178.0, 20.0),
+                                            vec2(168.0, 21.0),
                                             true,
                                         )
                                         .clicked()
@@ -1186,8 +1192,9 @@ pub fn show_settings_popover(
                                         actions.push(AppAction::SaveUserSettings);
                                     }
 
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.spacing_mut().item_spacing.y = 5.0;
                                         ui.label(
                                             egui::RichText::new(tr_en(
                                                 "Aktif şablon:",
@@ -1288,8 +1295,9 @@ pub fn show_settings_popover(
                                         }
                                     });
 
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.spacing_mut().item_spacing.y = 5.0;
                                         ui.label(
                                             egui::RichText::new(tr_en(
                                                 "Şablon adı:",
@@ -1338,6 +1346,85 @@ pub fn show_settings_popover(
                                             actions.push(AppAction::DeleteSelectedUserPreset);
                                         }
                                     });
+                                },
+                            );
+
+                            win32_group_box_on(
+                                ui,
+                                tr_en(
+                                    "Varsayılan Dabling Ayarları (Yeni Reglan M satırları):",
+                                    "Default Doubling Settings (New Narrowing M lines):",
+                                ),
+                                colors::CHROME_BG,
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.label(
+                                            egui::RichText::new(tr_en(
+                                                "Rapor en katı:",
+                                                "Repeat multiple:",
+                                            ))
+                                            .font(regular_font(10.5)),
+                                        );
+                                        let mult_opts: &[(u8, &str)] = &[
+                                            (0, tr_en("Otomatik", "Auto")),
+                                            (1, tr_en("Tek katı", "Odd")),
+                                            (2, tr_en("Çift katı", "Even")),
+                                            (3, tr_en("3'ün katı", "Multiple of 3")),
+                                        ];
+                                        let cur_lbl = mult_opts
+                                            .iter()
+                                            .find(|(v, _)| *v == state.user_settings.default_doubling_multiple)
+                                            .map(|(_, l)| *l)
+                                            .unwrap_or(tr_en("Otomatik", "Auto"));
+                                        let prev_m = state.user_settings.default_doubling_multiple;
+                                        let m_resp = win32_combo_scope(ui, |ui| {
+                                            egui::ComboBox::from_id_salt("settings_def_dbl_mult")
+                                                .width(126.0)
+                                                .selected_text(cur_lbl)
+                                                .show_ui(ui, |ui| {
+                                                    for &(v, lbl) in mult_opts {
+                                                        ui.selectable_value(
+                                                            &mut state.user_settings.default_doubling_multiple,
+                                                            v,
+                                                            lbl,
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                        });
+                                        cycle_combo_on_wheel(
+                                            ui,
+                                            &m_resp,
+                                            &mut state.user_settings.default_doubling_multiple,
+                                            &[0u8, 1, 2, 3],
+                                        );
+                                        if state.user_settings.default_doubling_multiple != prev_m {
+                                            actions.push(AppAction::SaveUserSettings);
+                                        }
+                                    });
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut state.user_settings.default_doubling_spread,
+                                        tr_en("Eşit şekilde yay", "Spread evenly"),
+                                    )
+                                    .changed()
+                                    {
+                                        actions.push(AppAction::SaveUserSettings);
+                                    }
+                                    if win32_checkbox(
+                                        ui,
+                                        &mut state.user_settings.default_doubling_seq,
+                                        tr_en(
+                                            "Sıralı dabling: Önce sağ taraf, sonra sol",
+                                            "Sequential doubling: Right side first, then left",
+                                        ),
+                                    )
+                                    .changed()
+                                    {
+                                        actions.push(AppAction::SaveUserSettings);
+                                    }
                                 },
                             );
                         }
@@ -1411,8 +1498,9 @@ pub fn show_settings_popover(
                                                     colors::TEXT_SECONDARY
                                                 }
                                             };
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.spacing_mut().item_spacing.y = 4.0;
                                                 ui.label(
                                                     egui::RichText::new(format!(
                                                         "M1plus {}:",
@@ -1426,8 +1514,9 @@ pub fn show_settings_popover(
                                                         .color(st_col),
                                                 );
                                             });
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.spacing_mut().item_spacing.y = 4.0;
                                                 let btn_lbl = match inst.status {
                                                     M1EditorStatus::OurEditorCurrent => tr_en(
                                                         "Varsayılan (Aktif)",
@@ -1615,6 +1704,13 @@ pub fn show_settings_popover(
                                                 .custom_stoll_defaultform_path
                                                 .as_deref(),
                                         );
+                                        if dbl_installs
+                                            .iter()
+                                            .any(|i| i.status == DoublingAddonStatus::Active)
+                                        {
+                                            state.highlight_doubling_addon = false;
+                                            state.scroll_to_doubling_addon = false;
+                                        }
                                         if dbl_installs.is_empty() {
                                             ui.horizontal(|ui| {
                                                 ui.label(
@@ -1661,8 +1757,9 @@ pub fn show_settings_popover(
                                                         colors::TEXT_SECONDARY
                                                     }
                                                 };
-                                                ui.horizontal(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
                                                     ui.label(
                                                         egui::RichText::new(format!(
                                                             "M1plus {}:",
@@ -1677,9 +1774,27 @@ pub fn show_settings_popover(
                                                         .font(regular_font(10.5))
                                                         .color(st_col),
                                                     );
+                                                    if inst.status
+                                                        == DoublingAddonStatus::UnsupportedVersion
+                                                    {
+                                                        if let Some(ref diag) = inst.diag_reason {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(format!(
+                                                                        "({diag})"
+                                                                    ))
+                                                                    .font(regular_font(9.5))
+                                                                    .color(colors::TEXT_SECONDARY),
+                                                                )
+                                                                .wrap(),
+                                                            )
+                                                            .on_hover_text(diag);
+                                                        }
+                                                    }
                                                 });
-                                                ui.horizontal(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
                                                     let can_enable = inst.status
                                                         == DoublingAddonStatus::NotInstalled;
                                                     if win32_button(
@@ -1710,10 +1825,21 @@ pub fn show_settings_popover(
                                                                 Ok(msg) => {
                                                                     state.highlight_doubling_addon =
                                                                         false;
+                                                                    state.scroll_to_doubling_addon =
+                                                                        false;
                                                                     state.set_status(msg, false);
                                                                 }
                                                                 Err(err) => {
-                                                                    state.set_status(err, true)
+                                                                    state.blocking_warning_modal =
+                                                                        Some((
+                                                                            tr_en(
+                                                                                "M1plus Eklentisi",
+                                                                                "M1plus Add-on",
+                                                                            )
+                                                                            .to_string(),
+                                                                            err.clone(),
+                                                                        ));
+                                                                    state.set_status(err, true);
                                                                 }
                                                             }
                                                             invalidate_m1_and_addon_cache();
@@ -1749,7 +1875,16 @@ pub fn show_settings_popover(
                                                                     state.set_status(msg, false)
                                                                 }
                                                                 Err(err) => {
-                                                                    state.set_status(err, true)
+                                                                    state.blocking_warning_modal =
+                                                                        Some((
+                                                                            tr_en(
+                                                                                "M1plus Eklentisi",
+                                                                                "M1plus Add-on",
+                                                                            )
+                                                                            .to_string(),
+                                                                            err.clone(),
+                                                                        ));
+                                                                    state.set_status(err, true);
                                                                 }
                                                             }
                                                             invalidate_m1_and_addon_cache();
@@ -1761,9 +1896,11 @@ pub fn show_settings_popover(
                                     },
                                 );
                             });
-                            if highlight_dbl {
+                            if state.scroll_to_doubling_addon {
+                                state.scroll_to_doubling_addon = false;
                                 dbl_resp.response.scroll_to_me(Some(Align::Center));
                             }
+                            ui.add_space(6.0);
                         }
 
                         // ── TAB 3: Yedekleme ──
@@ -1822,6 +1959,7 @@ pub fn show_settings_popover(
                 if win32_button(ui, tr_en("Kapat", "Close"), vec2(80.0, 24.0), true).clicked() {
                     state.settings_popover_open = false;
                     state.highlight_doubling_addon = false;
+                    state.scroll_to_doubling_addon = false;
                 }
             });
         },
@@ -1830,6 +1968,7 @@ pub fn show_settings_popover(
     if !open {
         state.settings_popover_open = false;
         state.highlight_doubling_addon = false;
+        state.scroll_to_doubling_addon = false;
     }
     let _ = Frame::NONE;
     let _ = Color32::WHITE;

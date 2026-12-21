@@ -198,6 +198,7 @@ pub struct UiState {
     pub settings_popover_open: bool,
     pub settings_active_tab: usize,
     pub highlight_doubling_addon: bool,
+    pub scroll_to_doubling_addon: bool,
     pub blocking_warning_modal: Option<(String, String)>,
     pub active_table_side: LineSide,
     /// Inline grid unit toggle: `true` displays/edits Boy & En in cm directly.
@@ -272,6 +273,7 @@ impl Default for UiState {
             settings_popover_open: false,
             settings_active_tab: 0,
             highlight_doubling_addon: false,
+            scroll_to_doubling_addon: false,
             blocking_warning_modal: None,
             active_table_side: LineSide::Left,
             grid_unit_cm: false,
@@ -625,15 +627,16 @@ pub fn show_studio_modal_window(
         egui::Order::Middle
     };
     let def_pos = centered_modal_pos(ctx, approx_size);
+    let cur_pos = theme::modal_window_pos(ctx, id, def_pos);
 
     let mut win = egui::Window::new(title)
         .id(id)
         .order(order)
         .title_bar(false)
         .collapsible(false)
-        .movable(true)
+        .movable(false)
+        .current_pos(cur_pos)
         .resizable(resizable)
-        .default_pos(def_pos)
         .default_size(approx_size)
         .frame(
             egui::Frame::NONE
@@ -735,6 +738,7 @@ pub fn show_studio_modal_window(
         if close_resp.clicked() {
             close_clicked = true;
         }
+        theme::handle_titlebar_drag(ui, id, bar_rect, close_rect, def_pos);
 
         let title_clip = egui::Rect::from_min_max(
             egui::pos2(text_left, bar_rect.top()),

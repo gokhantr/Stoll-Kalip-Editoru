@@ -920,6 +920,9 @@ fn test_5_fixes_axis_geometry_row1_closing_none_and_settings_bundle() {
         m1_prompt_skip_version: None,
         ui_theme: stoll_kalip_editoru::catalog::UiTheme::Modern,
         language: stoll_kalip_editoru::i18n::LangPreference::En,
+        default_doubling_multiple: 2,
+        default_doubling_spread: false,
+        default_doubling_seq: true,
     };
     let ini_path = src_dir.join("settings.ini");
     settings.save_to_path(&ini_path).unwrap();

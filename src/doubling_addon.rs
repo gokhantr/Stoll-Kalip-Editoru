@@ -29,7 +29,11 @@ const CAVE_RVA: u32 = 0x0012_1000;
 const CAVE_VA: u32 = IMAGE_BASE + CAVE_RVA;
 const CAVE_RAW_OFF: usize = 0x0011_b200;
 const CAVE_TOTAL_LEN: usize = 0x2000; // 8192 bytes in dedicated `.klpd` section, 0 relocs
-const MARKER_BYTES: &[u8; 8] = b"KLPD22\0\0";
+const MARKER_BYTES: &[u8; 8] = b"KLPD26\0\0";
+const MARKER_BYTES_V25: &[u8; 8] = b"KLPD25\0\0";
+const MARKER_BYTES_V24: &[u8; 8] = b"KLPD24\0\0";
+const MARKER_BYTES_V23: &[u8; 8] = b"KLPD23\0\0";
+const MARKER_BYTES_V22: &[u8; 8] = b"KLPD22\0\0";
 const MARKER_BYTES_V21: &[u8; 8] = b"KLPD21\0\0";
 const MARKER_BYTES_V20: &[u8; 8] = b"KLPD20\0\0";
 const MARKER_BYTES_V19: &[u8; 8] = b"KLPD19\0\0";
@@ -64,6 +68,7 @@ const IAT_GET_SHAPE_IDX: u32 = 0x100c_2854;
 const IAT_GET_FORM_ATTR: u32 = 0x100c_28d8;
 const IAT_GET_GROUP_ID: u32 = 0x100c_2990; // ?GetGroupID@M3_MDV_Form_Attribute@@QBE_NGAAJ@Z
 const IAT_GET_ANZAHL_MASCHEN: u32 = 0x100c_2a0c;
+const IAT_FAIRISLE_ADD: u32 = 0x100c_27d8; // ?Add@M3_MDV_KAW_FairIsle@@QAEXJABUFairIsleDataType@1@@Z
 
 // Verified targets inside KAW_Utils.dll 8.0.010
 const FN_GET_VAR_COV_WIDTH: u32 = 0x1004_0e20;
@@ -129,6 +134,20 @@ const MDV_R_WIDTH_FULL: u32 = 0x1003_7e86;
 const MDV_R_WIDTH_HALF: u32 = 0x1003_7e8d;
 const MDV_R_WIDTH_DONE: u32 = 0x1003_7e9e;
 
+// CalculateFairIsleData Left & Right Add(mdv_row, &data) call sites (6 bytes; 1 base reloc at +2)
+const SITE_L_ADD: u32 = 0x1003_f942;
+const SIG_L_ADD: &[u8] = &[0xff, 0x15, 0xd8, 0x27, 0x0c, 0x10];
+const L_ADD_CONT: u32 = 0x1003_f948;
+const SITE_L_ADD2: u32 = 0x1003_f9c8;
+const L_ADD2_CONT: u32 = 0x1003_f9ce;
+const SITE_R_ADD: u32 = 0x1004_0304;
+const SIG_R_ADD: &[u8] = &[0xff, 0x15, 0xd8, 0x27, 0x0c, 0x10];
+const R_ADD_CONT: u32 = 0x1004_030a;
+const SITE_R_ADD2: u32 = 0x1004_037e;
+const R_ADD2_CONT: u32 = 0x1004_0384;
+const SEQ_RIGHT_THEN_LEFT_BIT: u32 = 0x8000;
+const SEQ_MARKER_BYTE: u8 = 0x01; // bool stored in FairIsleDataType[+0x1e] (serialized by FairIsle::Store/Load v5)
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoublingAddonStatus {
     Active,
@@ -153,6 +172,7 @@ pub struct DoublingAddonInstall {
     pub target_dll: PathBuf,
     pub backup_dll: PathBuf,
     pub status: DoublingAddonStatus,
+    pub diag_reason: Option<String>,
 }
 
 fn va_to_off(va: u32) -> usize {
@@ -195,6 +215,10 @@ fn is_supported_original_bytes(buf: &[u8]) -> bool {
         && bytes_match_at(buf, SITE_R_PAR, SIG_R_PAR)
         && bytes_match_at(buf, SITE_MDV_L_WIDTH, SIG_MDV_L_WIDTH)
         && bytes_match_at(buf, SITE_MDV_R_WIDTH, SIG_MDV_R_WIDTH)
+        && bytes_match_at(buf, SITE_L_ADD, SIG_L_ADD)
+        && bytes_match_at(buf, SITE_L_ADD2, SIG_L_ADD)
+        && bytes_match_at(buf, SITE_R_ADD, SIG_R_ADD)
+        && bytes_match_at(buf, SITE_R_ADD2, SIG_R_ADD)
 }
 
 fn read_marker_at_tail(path: &Path) -> Option<[u8; 8]> {
@@ -217,6 +241,10 @@ fn file_has_any_klpd_marker(path: &Path) -> bool {
     matches!(
         read_marker_at_tail(path).as_ref(),
         Some(MARKER_BYTES)
+            | Some(MARKER_BYTES_V25)
+            | Some(MARKER_BYTES_V24)
+            | Some(MARKER_BYTES_V23)
+            | Some(MARKER_BYTES_V22)
             | Some(MARKER_BYTES_V21)
             | Some(MARKER_BYTES_V20)
             | Some(MARKER_BYTES_V19)
@@ -320,12 +348,18 @@ fn scan_m1_and_addon(
             } else {
                 DoublingAddonStatus::UnsupportedVersion
             };
+            let diag_reason = if status == DoublingAddonStatus::UnsupportedVersion {
+                diagnose_addon_dir(&inst.bin_dir)
+            } else {
+                None
+            };
             Some(DoublingAddonInstall {
                 version_label: inst.version_label.clone(),
                 bin_dir: inst.bin_dir.clone(),
                 target_dll,
                 backup_dll,
                 status,
+                diag_reason,
             })
         })
         .collect();
@@ -475,6 +509,50 @@ pub fn is_any_doubling_addon_active(custom_defaultform: Option<&Path>) -> bool {
     discover_doubling_addon_installs(custom_defaultform)
         .into_iter()
         .any(|i| i.status == DoublingAddonStatus::Active)
+}
+
+/// Returns a short diagnostic string explaining why `bin_dir` is not active / supported
+/// (file name and byte size mismatch). Safe to call for tooltips or troubleshooting labels.
+pub fn diagnose_addon_dir(bin_dir: &Path) -> Option<String> {
+    let target = bin_dir.join(TARGET_DLL_NAME);
+    let backup = bin_dir.join(BACKUP_DLL_NAME);
+    if !target.is_file() {
+        return Some(format!(
+            "{TARGET_DLL_NAME} {}",
+            tr_en("bulunamadı", "not found")
+        ));
+    }
+    if file_has_marker(&target) {
+        if crate::np_name_addon::np_name_addon_needs_upgrade(bin_dir) {
+            return Some(format!(
+                "{TARGET_DLL_NAME} {}",
+                tr_en(
+                    "güncel; yardımcı eklenti dosyaları eksik/eski",
+                    "up to date; helper add-on files missing/outdated",
+                )
+            ));
+        }
+        return None;
+    }
+    let check_path = if backup.is_file() { &backup } else { &target };
+    let len = std::fs::metadata(check_path).map(|m| m.len()).unwrap_or(0);
+    if len != CAVE_RAW_OFF as u64 {
+        let fname = check_path.file_name().unwrap_or_default().to_string_lossy();
+        return Some(if is_en() {
+            format!("{fname} size: {len} B (expected: {CAVE_RAW_OFF} B)")
+        } else {
+            format!("{fname} boyut: {len} B (beklenen: {CAVE_RAW_OFF} B)")
+        });
+    }
+    if !is_supported_original_file(check_path) {
+        let fname = check_path.file_name().unwrap_or_default().to_string_lossy();
+        return Some(if is_en() {
+            format!("{fname} content signature differs from supported 8.0.010/8.0.022")
+        } else {
+            format!("{fname} içerik imzası desteklenen 8.0.010/8.0.022 sürümünden farklı")
+        });
+    }
+    Some(tr_en("Etkinleştirilmemiş (hazır)", "Not enabled (ready)").to_string())
 }
 
 /// Tiny x86-32 machine code emitter with relative branch/label support.
@@ -734,23 +812,11 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     let va_str_ggro = a.cur_va();
     a.emit(b"?GetGroupReplaceOffset@M3_MDV_Form_Attribute@@QBE_NJAAJ@Z\0");
 
-    let va_fetch_margins = a.cur_va();
+    let va_fetch_margins_mdv = a.cur_va();
     a.emit(&[0x53, 0x51, 0x52, 0x56, 0x57]); // push ebx, ecx, edx, esi, edi
-    a.emit(&[0x89, 0xc6]); // mov esi, eax (caller_ebp)
-    a.emit(&[0x8b, 0xbe]); a.emit_i32(-0x6084); // mov edi, [esi - 0x6084]
-    a.emit(&[0x84, 0xd2]); // test dl, dl
-    let jmg_r = a.jmp_placeholder(&[0x0f, 0x85]);
-    a.emit(&[0x8b, 0xbc, 0x3e]); a.emit_i32(-0x584c); // Left edge_idx
-    let jmg_he = a.jmp_placeholder(&[0xe9]);
-    let va_mg_r = a.cur_va();
-    a.patch_rel(jmg_r, va_mg_r);
-    a.emit(&[0x8b, 0xbc, 0x3e]); a.emit_i32(-0x384c); // Right edge_idx
-    let va_mg_he = a.cur_va();
-    a.patch_rel(jmg_he, va_mg_he);
     a.emit(&[0x0f, 0xb7, 0xff]); // movzx edi, di
     a.emit(&[0x85, 0xff]);
     let jmg_z1 = a.jmp_placeholder(&[0x0f, 0x84]);
-    a.emit(&[0x8b, 0xb6]); a.emit_i32(-0x60a4); // mov esi, [esi - 0x60a4] (M3_Mdv*)
     a.emit(&[0x85, 0xf6]);
     let jmg_z2 = a.jmp_placeholder(&[0x0f, 0x84]);
     // PIC delta: ebx = actual_base
@@ -804,6 +870,23 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     let va_mg_done = a.cur_va();
     a.patch_rel(jmg_done, va_mg_done);
     a.emit(&[0x5f, 0x5e, 0x5a, 0x59, 0x5b, 0xc3]);
+
+    let va_fetch_margins = a.cur_va();
+    a.emit(&[0x56, 0x57]); // push esi, edi
+    a.emit(&[0x89, 0xc6]); // mov esi, eax (caller_ebp)
+    a.emit(&[0x8b, 0xbe]); a.emit_i32(-0x6084); // mov edi, [esi - 0x6084]
+    a.emit(&[0x84, 0xd2]); // test dl, dl
+    let jmg_r = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x8b, 0xbc, 0x3e]); a.emit_i32(-0x584c); // Left edge_idx
+    let jmg_he = a.jmp_placeholder(&[0xe9]);
+    let va_mg_r = a.cur_va();
+    a.patch_rel(jmg_r, va_mg_r);
+    a.emit(&[0x8b, 0xbc, 0x3e]); a.emit_i32(-0x384c); // Right edge_idx
+    let va_mg_he = a.cur_va();
+    a.patch_rel(jmg_he, va_mg_he);
+    a.emit(&[0x8b, 0xb6]); a.emit_i32(-0x60a4); // mov esi, [esi - 0x60a4] (M3_Mdv*)
+    a.call_abs(va_fetch_margins_mdv);
+    a.emit(&[0x5f, 0x5e, 0xc3]); // pop edi, esi; ret
 
     // ── Helper: cov_hook (dl = is_right) ──
     let va_cov_l = a.cur_va();
@@ -1916,6 +1999,9 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
         let j_orig_tbl1 = a.jmp_placeholder(&[0x0f, 0x84]);
 
         // 2) Check opposite side is NOT active doubling in the current segment `esi`.
+        //    In KLPD25 both Left and Right markers stay on the same row in DesignBasic,
+        //    so dual-sided sequential doubling naturally stays half-width while single-sided
+        //    doubling keeps full width even if the sequential checkbox is ticked.
         a.emit(&[0xb2, is_right]);
         a.call_abs(va_opp_fi_seg);
         a.emit(&[0x84, 0xc0]);
@@ -2045,6 +2131,48 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
         MDV_R_WIDTH_DONE,
     );
 
+    // ── Sequential doubling tag hooks at SITE_L_ADD (0x1003_f942) & SITE_R_ADD (0x1004_0304) ──
+    // Leaves ALL markers on their original DesignBasic row (works for Boy: 0, 1, 2, ...).
+    // Stamps `FairIsleDataType[+0x1e] = 1` (bool, serialized by FairIsle::Store/Load v5 & Clone)
+    // when `OffsetX & 0x8000` is set, else `0x00`. `modulearr.dll` (`KLDS06`) detects rows
+    // carrying both Left & Right `+0x1e == 1` markers and splits them during F9/F10 explode
+    // by inserting 1 empty row immediately above Right.
+    let mut emit_add_tag_hook = |is_right: u8, cont_va: u32| -> u32 {
+        let entry = a.cur_va();
+        a.emit(&[0x50, 0x51, 0x52, 0x53, 0x56, 0x57]); // push eax, ecx, edx, ebx, esi, edi
+        // PIC delta: ebx = actual_base
+        a.emit(&[0xe8, 0x00, 0x00, 0x00, 0x00]);
+        let va_ap = a.cur_va();
+        a.emit(&[0x5b]);
+        a.emit(&[0x81, 0xeb]); a.emit_u32(va_ap - IMAGE_BASE);
+        // Check edge sequential flag (`OffsetX & 0x8000`).
+        a.emit(&[0x89, 0xe8, 0xb2, is_right]); // mov eax, ebp; mov dl, is_right
+        a.call_abs(va_fetch_margins);
+        a.emit(&[0x8b, 0x4c, 0x24, 0x1c]); // mov ecx, [esp + 28] (&FairIsleDataType)
+        a.emit(&[0xa9]); a.emit_u32(SEQ_RIGHT_THEN_LEFT_BIT); // test eax, 0x8000
+        let j_clr = a.jmp_placeholder(&[0x0f, 0x84]);
+        a.emit(&[0xc6, 0x41, 0x1e, SEQ_MARKER_BYTE]); // mov byte ptr [ecx + 0x1e], 1
+        let j_call = a.jmp_placeholder(&[0xe9]);
+        let va_clr = a.cur_va();
+        a.patch_rel(j_clr, va_clr);
+        a.emit(&[0xc6, 0x41, 0x1e, 0x00]); // mov byte ptr [ecx + 0x1e], 0
+        let va_call = a.cur_va();
+        a.patch_rel(j_call, va_call);
+        // Call original FairIsle::Add(orig_mdv_row, &data).
+        a.emit(&[0xff, 0x74, 0x24, 0x1c]); // push [esp + 28] (&data)
+        a.emit(&[0xff, 0x74, 0x24, 0x1c]); // push [esp + 28] (orig_mdv_row, shifted by +4)
+        a.emit(&[0x8b, 0x8d]); a.emit_i32(-0x60b4); // mov ecx, [ebp - 0x60b4]
+        a.emit(&[0xff, 0x93]); a.emit_u32(IAT_FAIRISLE_ADD - IMAGE_BASE); // callee cleans 8 bytes
+        a.emit(&[0x5f, 0x5e, 0x5b, 0x5a, 0x59, 0x58]); // pop edi, esi, ebx, edx, ecx, eax
+        a.emit(&[0x83, 0xc4, 0x08]); // add esp, 8 (discard original Add args)
+        a.jmp_abs(cont_va);
+        entry
+    };
+    let va_l_add_hook = emit_add_tag_hook(0, L_ADD_CONT);
+    let va_l_add2_hook = emit_add_tag_hook(0, L_ADD2_CONT);
+    let va_r_add_hook = emit_add_tag_hook(1, R_ADD_CONT);
+    let va_r_add2_hook = emit_add_tag_hook(1, R_ADD2_CONT);
+
     if a.code.len() > CAVE_TOTAL_LEN {
         return Err(format!(
             "Doubling Eklentisi boyut sınırı aşıldı ({} / {CAVE_TOTAL_LEN}).",
@@ -2081,9 +2209,13 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     write_jmp_hook(&mut out, SITE_R_PAR, SIG_R_PAR.len(), va_par_r);
     write_jmp_hook(&mut out, SITE_MDV_L_WIDTH, SIG_MDV_L_WIDTH.len(), va_mdv_l);
     write_jmp_hook(&mut out, SITE_MDV_R_WIDTH, SIG_MDV_R_WIDTH.len(), va_mdv_r);
+    write_jmp_hook(&mut out, SITE_L_ADD, SIG_L_ADD.len(), va_l_add_hook);
+    write_jmp_hook(&mut out, SITE_L_ADD2, SIG_L_ADD.len(), va_l_add2_hook);
+    write_jmp_hook(&mut out, SITE_R_ADD, SIG_R_ADD.len(), va_r_add_hook);
+    write_jmp_hook(&mut out, SITE_R_ADD2, SIG_R_ADD.len(), va_r_add2_hook);
 
     // Clear base-relocation entries that overlapped any overwritten hook site
-    // (specifically 0x379d7 in MDV_L and 0x37e71 in MDV_R) so ASLR never corrupts `jmp rel32`.
+    // (0x379d7, 0x37e71, 0x3f944, 0x3f9ca, 0x40306, 0x40380) so ASLR never corrupts `jmp rel32`.
     for (site_va, site_len) in [
         (SITE_L_COV, SIG_L_COV.len()),
         (SITE_R_COV, SIG_R_COV.len()),
@@ -2093,6 +2225,10 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
         (SITE_R_PAR, SIG_R_PAR.len()),
         (SITE_MDV_L_WIDTH, SIG_MDV_L_WIDTH.len()),
         (SITE_MDV_R_WIDTH, SIG_MDV_R_WIDTH.len()),
+        (SITE_L_ADD, SIG_L_ADD.len()),
+        (SITE_L_ADD2, SIG_L_ADD.len()),
+        (SITE_R_ADD, SIG_R_ADD.len()),
+        (SITE_R_ADD2, SIG_R_ADD.len()),
     ] {
         clear_relocs_in_range(&mut out, site_va - IMAGE_BASE, site_len);
     }
@@ -2507,6 +2643,10 @@ mod tests {
             (SITE_R_PAR, SIG_R_PAR),
             (SITE_MDV_L_WIDTH, SIG_MDV_L_WIDTH),
             (SITE_MDV_R_WIDTH, SIG_MDV_R_WIDTH),
+            (SITE_L_ADD, SIG_L_ADD),
+            (SITE_L_ADD2, SIG_L_ADD),
+            (SITE_R_ADD, SIG_R_ADD),
+            (SITE_R_ADD2, SIG_R_ADD),
         ] {
             let off = va_to_off(va);
             buf[off..off + sig.len()].copy_from_slice(sig);
@@ -2579,9 +2719,13 @@ mod tests {
         // Verify margin merge sites remain 100% original (replaced by equal-spread par hooks).
         assert!(bytes_match_at(&patched, SITE_L_MARGIN, SIG_L_MARGIN));
         assert!(bytes_match_at(&patched, SITE_R_MARGIN, SIG_R_MARGIN));
-        // Verify MdvAnalyzer full-width hooks are installed cleanly.
+        // Verify MdvAnalyzer full-width hooks and sequential L_ADD/L_ADD2/R_ADD/R_ADD2 tag hooks are installed cleanly.
         assert!(!bytes_match_at(&patched, SITE_MDV_L_WIDTH, SIG_MDV_L_WIDTH));
         assert!(!bytes_match_at(&patched, SITE_MDV_R_WIDTH, SIG_MDV_R_WIDTH));
+        assert!(!bytes_match_at(&patched, SITE_L_ADD, SIG_L_ADD));
+        assert!(!bytes_match_at(&patched, SITE_L_ADD2, SIG_L_ADD));
+        assert!(!bytes_match_at(&patched, SITE_R_ADD, SIG_R_ADD));
+        assert!(!bytes_match_at(&patched, SITE_R_ADD2, SIG_R_ADD));
         // Verify ZERO active base relocations overlap any hook site (ASLR safety!).
         let mut patched_check = patched.clone();
         for (site_va, site_len) in [
@@ -2593,6 +2737,10 @@ mod tests {
             (SITE_R_PAR, SIG_R_PAR.len()),
             (SITE_MDV_L_WIDTH, SIG_MDV_L_WIDTH.len()),
             (SITE_MDV_R_WIDTH, SIG_MDV_R_WIDTH.len()),
+            (SITE_L_ADD, SIG_L_ADD.len()),
+            (SITE_L_ADD2, SIG_L_ADD.len()),
+            (SITE_R_ADD, SIG_R_ADD.len()),
+            (SITE_R_ADD2, SIG_R_ADD.len()),
         ] {
             let remaining =
                 clear_relocs_in_range(&mut patched_check, site_va - IMAGE_BASE, site_len);
@@ -2601,7 +2749,7 @@ mod tests {
                 "active base relocation overlaps hook site 0x{site_va:08x}"
             );
         }
-        // Also confirm the original DLL really had the 2 relocs that were safely neutralized.
+        // Also confirm the original DLL really had the 6 relocs that were safely neutralized.
         let mut orig_check = orig.clone();
         assert_eq!(
             clear_relocs_in_range(
@@ -2617,6 +2765,22 @@ mod tests {
                 SITE_MDV_R_WIDTH - IMAGE_BASE,
                 SIG_MDV_R_WIDTH.len()
             ),
+            1
+        );
+        assert_eq!(
+            clear_relocs_in_range(&mut orig_check, SITE_L_ADD - IMAGE_BASE, SIG_L_ADD.len()),
+            1
+        );
+        assert_eq!(
+            clear_relocs_in_range(&mut orig_check, SITE_L_ADD2 - IMAGE_BASE, SIG_L_ADD.len()),
+            1
+        );
+        assert_eq!(
+            clear_relocs_in_range(&mut orig_check, SITE_R_ADD - IMAGE_BASE, SIG_R_ADD.len()),
+            1
+        );
+        assert_eq!(
+            clear_relocs_in_range(&mut orig_check, SITE_R_ADD2 - IMAGE_BASE, SIG_R_ADD.len()),
             1
         );
     }

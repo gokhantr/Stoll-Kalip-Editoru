@@ -86,13 +86,15 @@ impl FormatConvertDialogState {
         show_modal_backdrop(ctx, "format_convert_backdrop", false);
         let def_pos = centered_modal_pos(ctx, vec2(548.0, 420.0));
 
+        let win_id = egui::Id::new("format_convert_modal");
+        let cur_pos = crate::ui::theme::modal_window_pos(ctx, win_id, def_pos);
         egui::Window::new(title)
-            .id(egui::Id::new("format_convert_modal"))
+            .id(win_id)
             .title_bar(false)
             .collapsible(false)
-            .movable(true)
+            .movable(false)
+            .current_pos(cur_pos)
             .resizable(false)
-            .default_pos(def_pos)
             .frame(
                 Frame::NONE
                     .fill(colors::CHROME_BG)
@@ -102,7 +104,7 @@ impl FormatConvertDialogState {
             )
             .show(ctx, |ui| {
                 ui.set_min_width(544.0);
-                if paint_win32_fc_titlebar(ui, title) {
+                if paint_win32_fc_titlebar(ui, title, win_id, def_pos) {
                     close = true;
                 }
                 Frame::NONE
@@ -683,7 +685,12 @@ fn preview_line_conversion(
     }
 }
 
-fn paint_win32_fc_titlebar(ui: &mut Ui, title: &str) -> bool {
+fn paint_win32_fc_titlebar(
+    ui: &mut Ui,
+    title: &str,
+    win_id: egui::Id,
+    default_pos: egui::Pos2,
+) -> bool {
     let w = ui.available_width().max(240.0);
     let (bar_rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     let painter = ui.painter();
@@ -698,6 +705,7 @@ fn paint_win32_fc_titlebar(ui: &mut Ui, title: &str) -> bool {
         pos2(bar_rect.right(), bar_rect.bottom() - 1.0),
     );
     let close_resp = ui.interact(close_rect, ui.id().with("fc_close_x"), Sense::click());
+    crate::ui::theme::handle_titlebar_drag(ui, win_id, bar_rect, close_rect, default_pos);
     let hov = close_resp.hovered();
     if hov {
         painter.rect_filled(close_rect, CornerRadius::ZERO, Color32::from_rgb(0xE8, 0x11, 0x23));

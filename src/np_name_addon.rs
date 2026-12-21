@@ -25,7 +25,7 @@ pub const MDS2SIN_BACKUP: &str = "mds2sin_orj.dll";
 const KLNP_SECTION_NAME: &[u8; 8] = b".klnp\0\0\0";
 pub const KLNP_MARKER: &[u8; 8] = b"KLNP04\0\0";
 const KLDS_SECTION_NAME: &[u8; 8] = b".klds\0\0\0";
-pub const KLDS_MARKER: &[u8; 8] = b"KLDS04\0\0";
+pub const KLDS_MARKER: &[u8; 8] = b"KLDS18\0\0";
 const KLSN_SECTION_NAME: &[u8; 8] = b".klsn\0\0\0";
 pub const KLSN_MARKER: &[u8; 8] = b"KLSN01\0\0";
 const CAVE_LEN: usize = 0x1000;
@@ -1031,9 +1031,15 @@ pub fn patch_mdvutil_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Patch `modulearr.dll` (`KLDS04`) to automatically clear outer empty needles ("Şekil dışında")
-/// on doubling transfer rows after `M3_ModuleArrExpImp::ExpandModuls` completes,
-/// guarding against invalid sentinel rows (`>= 0xfffe`) and V-neck/split-piece out-of-form gaps.
+/// Patch `modulearr.dll` (`KLDS14`) to:
+/// 1. Before `M3_ModuleArrExpImp::ExpandModuls` runs, split any row carrying BOTH Left (`0x159`)
+///    and Right (`0x2a6`) sequential doubling markers (`FairIsleDataType[+0x1e] == 1`) by calling
+///    `InsertVisualRow(vis_y, 2)` directly BELOW `orig_row` (`MdvRow` IDs remain permanent across
+///    `InsertVisualRow`), copying `InForm` runs onto both new blank rows (`MdvRow(k)` for Right,
+///    `MdvRow(k + 1)` for Left), moving markers onto them, and clearing `+0x1e` so re-expanding is
+///    idempotent (works for any `Boy` height: `0`, `1`, `2`, ... with zero knitted row in between).
+/// 2. After `M3_ModuleArrExpImp::ExpandModuls` completes, automatically clear outer empty needles
+///    ("Şekil dışında") on doubling transfer rows (`KLDS04` logic preserved intact).
 pub fn patch_modulearr_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     let pe = parse_pe(orig).ok_or_else(|| {
         crate::i18n::tr_en(
@@ -1083,6 +1089,31 @@ pub fn patch_modulearr_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     let site_rva = text.va + (site_off - t_start) as u32;
     let orig_rel = i32::from_le_bytes(orig[site_off + 1..site_off + 5].try_into().unwrap());
     let orig_target_rva = (site_rva as i64 + 5 + orig_rel as i64) as u32;
+
+    // Unique prologue pattern of `M3_ModuleArrExpImp::ExpandModuls` (first 9 bytes have 0 relocs):
+    //   55 8b ec 51 53 8b d9 56 57          push ebp; mov ebp,esp; push ecx; push ebx; mov ebx,ecx; push esi; push edi
+    //   89 5d fc 8b 4b 08 c6 83 b1 00 00 00 00
+    const PROLOGUE_PAT: &[u8] = &[
+        0x55, 0x8b, 0xec, 0x51, 0x53, 0x8b, 0xd9, 0x56, 0x57,
+        0x89, 0x5d, 0xfc, 0x8b, 0x4b, 0x08,
+        0xc6, 0x83, 0xb1, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut pre_matches = Vec::new();
+    for pos in t_start..t_end.saturating_sub(PROLOGUE_PAT.len()) {
+        if &orig[pos..pos + PROLOGUE_PAT.len()] == PROLOGUE_PAT {
+            pre_matches.push(pos);
+        }
+    }
+    if pre_matches.len() != 1 {
+        return Err(crate::i18n::tr_en(
+            "M1plus Eklentisi: bu M1plus sürümü desteklenmiyor.",
+            "M1plus Add-on: this M1plus version is not supported.",
+        )
+        .to_string());
+    }
+    let pre_site_off = pre_matches[0];
+    let pre_site_rva = text.va + (pre_site_off - t_start) as u32;
+    let pre_cont_rva = pre_site_rva + 9;
 
     let iat_getmodw = pe
         .find_iat_rva(orig, "kernel32", "GetModuleHandleW", None)
@@ -1144,10 +1175,412 @@ pub fn patch_modulearr_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     a.emit(b"?KnitRowOfFirstNormalMdvRow@M3_Mdv@@UBEJXZ\0");
     let rva_s_k_last = a.cur_rva();
     a.emit(b"?KnitRowOfLastNormalMdvRow@M3_Mdv@@UBEJXZ\0");
+    let rva_s_vis_row = a.cur_rva();
+    a.emit(b"?VisualRow@M3_Mdv@@QBEJJ@Z\0");
+    let rva_s_vis_of_k = a.cur_rva();
+    a.emit(b"?VisualRowOfKnitRow@M3_Mdv@@QBEJJ@Z\0");
+    let rva_s_grp_vis = a.cur_rva();
+    a.emit(b"?GroupStrickRowsToVisualRow@M3_Mdv@@QAE_NJJJ@Z\0");
+    let rva_s_mdv_valid = a.cur_rva();
+    a.emit(b"?IsMdvRowValid@M3_Mdv@@QBE_NJ@Z\0");
+    let rva_s_ins_vis = a.cur_rva();
+    a.emit(b"?InsertVisualRow@M3_Mdv@@UAEJJJ@Z\0");
+    let rva_s_set_inf_nu = a.cur_rva();
+    a.emit(b"?SetInFormFlagWithoutUndo@M3_MDV_Shape@@QAEXJJJ@Z\0");
+    let rva_s_it_ctor = a.cur_rva();
+    a.emit(b"??0Iterator@M3_MDV_KAW_FairIsle@@QAE@PAV1@JJJJJJ@Z\0");
+    let rva_s_it_first = a.cur_rva();
+    a.emit(b"?First@Iterator@M3_MDV_KAW_FairIsle@@UAEPBUFairIsleDataType@2@XZ\0");
+    let rva_s_it_next = a.cur_rva();
+    a.emit(b"?Next@Iterator@M3_MDV_KAW_FairIsle@@UAEPBUFairIsleDataType@2@XZ\0");
+    let rva_s_it_rem = a.cur_rva();
+    a.emit(b"?RemoveAndGetNext@Iterator@M3_MDV_KAW_FairIsle@@UAEPBUFairIsleDataType@2@XZ\0");
+    let rva_s_fi_add = a.cur_rva();
+    a.emit(b"?Add@M3_MDV_KAW_FairIsle@@QAEXJABUFairIsleDataType@1@@Z\0");
 
     while a.code.len() % 4 != 0 {
         a.emit(&[0x90]);
     }
+
+    // ── Pre-expand hook: split dual-sided sequential doubling rows before ExpandModuls ──
+    // Entry: exact entry of `M3_ModuleArrExpImp::ExpandModuls` (`ecx = this`, caller stack untouched).
+    let rva_pre_entry = a.cur_rva();
+    // Save caller ecx/edx/eax only — helper preserves ebx/esi/edi/ebp.
+    a.emit(&[0x51]); // push ecx
+    let j_call_split = a.jmp_placeholder(&[0xe8]);
+    a.emit(&[0x59]); // pop ecx
+    // Replay the exact 9 original prologue bytes and jump to ExpandModuls+9.
+    a.emit(&[0x55, 0x8b, 0xec, 0x51, 0x53, 0x8b, 0xd9, 0x56, 0x57]);
+    let j_pre_cont = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_pre_cont, pre_cont_rva);
+
+    // Helper: split_sequential_doubling_rows(ecx = M3_ModuleArrExpImp*)
+    // Stack frame (0x100 = 256 bytes):
+    //   [ebp - 0x04] = this
+    //   [ebp - 0x08] = lds ([this + 0x10])
+    //   [ebp - 0x0c] = mdv ([this + 0x08])
+    //   [ebp - 0x10] = shape ([this + 0x24])
+    //   [ebp - 0x14] = fi ([this + 0x44])
+    //   [ebp - 0x18] = pfn_VisualRow
+    //   [ebp - 0x1c] = pfn_IsMdvRowValid
+    //   [ebp - 0x20] = pfn_InsertVisualRow
+    //   [ebp - 0x24] = pfn_IsInForm
+    //   [ebp - 0x28] = pfn_SetInFormWithoutUndo
+    //   [ebp - 0x2c] = pfn_SetOutlineValidity
+    //   [ebp - 0x30] = pfn_IterCtor
+    //   [ebp - 0x34] = pfn_IterFirst
+    //   [ebp - 0x38] = pfn_IterNext
+    //   [ebp - 0x3c] = pfn_IterRemoveNext
+    //   [ebp - 0x40] = pfn_FiAdd
+    //   [ebp - 0x44] = row (num_rows-1 down to 0)
+    //   [ebp - 0x48] = orig_row
+    //   [ebp - 0x4c] = new_mdv_row
+    //   [ebp - 0x50] = vis_y
+    //   [ebp - 0x54] = has_seq_l
+    //   [ebp - 0x58] = has_seq_r
+    //   [ebp - 0x5c] = first_in
+    //   [ebp - 0x60] = last_in
+    //   [ebp - 0x64] = x
+    //   [ebp - 0x68] = run_start
+    //   [ebp - 0x6c] = modified_any
+    //   [ebp - 0x90 .. -0x6c] = iter_buf (36 B)
+    //   [ebp - 0xb0 .. -0x90] = copy_buf (32 B)
+    let rva_split_fn = a.cur_rva();
+    a.patch_rel(j_call_split, rva_split_fn);
+    a.emit(&[0x55, 0x89, 0xe5, 0x81, 0xec]);
+    a.emit_u32(0x140);
+    a.emit(&[0x53, 0x56, 0x57]); // push ebx, esi, edi
+    a.emit(&[0x89, 0x4d, 0xfc]); // [ebp - 4] = this
+
+    // PIC delta -> ebx = dll_base
+    a.emit(&[0xe8, 0, 0, 0, 0]);
+    let rva_spic = a.cur_rva();
+    a.emit(&[0x5b, 0x81, 0xeb]);
+    a.emit_u32(rva_spic);
+
+    let mut s_exit_jmps = Vec::new();
+    // Load mdv, lds, shape, fi and guard != NULL
+    a.emit(&[0x8b, 0x75, 0xfc]);
+    a.emit(&[0x8b, 0x46, 0x08, 0x89, 0x45, 0xf4]); // mdv
+    a.emit(&[0x8b, 0x46, 0x10, 0x89, 0x45, 0xf8]); // lds
+    a.emit(&[0x8b, 0x46, 0x24, 0x89, 0x45, 0xf0]); // shape
+    a.emit(&[0x8b, 0x46, 0x44, 0x89, 0x45, 0xec]); // fi
+    for disp in [0xf4u8, 0xf8, 0xf0, 0xec] {
+        a.emit(&[0x83, 0x7d, disp, 0x00]);
+        s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
+    }
+    // Check num_rows = [fi + 0x10] in (0 ..= 200000)
+    a.emit(&[0x8b, 0x45, 0xec, 0x8b, 0x40, 0x10, 0x85, 0xc0]);
+    s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x8e]));
+    a.emit(&[0x3d]);
+    a.emit_u32(200_000);
+    s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x8f]));
+    a.emit(&[0x48, 0x89, 0x45, 0xbc]); // row = num_rows - 1
+
+    // Resolve m3mdv.dll exports
+    a.emit(&[0x8d, 0x83]);
+    a.emit_u32(rva_m3mdv_w);
+    a.emit(&[0x50, 0xff, 0x93]);
+    a.emit_u32(iat_getmodw);
+    a.emit(&[0x85, 0xc0]);
+    s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
+    a.emit(&[0x89, 0xc7]); // edi = hM3mdv
+    for (sym_rva, disp) in [
+        (rva_s_vis_row, 0xe8u8),
+        (rva_s_mdv_valid, 0xe4),
+        (rva_s_ins_vis, 0xe0),
+        (rva_s_is_inf, 0xdc),
+        (rva_s_set_inf_nu, 0xd8),
+        (rva_s_set_out, 0xd4),
+        (rva_s_it_ctor, 0xd0),
+        (rva_s_it_first, 0xcc),
+        (rva_s_it_next, 0xc8),
+        (rva_s_it_rem, 0xc4),
+        (rva_s_fi_add, 0xc0),
+    ] {
+        a.emit(&[0x8d, 0x83]);
+        a.emit_u32(sym_rva);
+        a.emit(&[0x50, 0x57, 0xff, 0x93]);
+        a.emit_u32(iat_getproc);
+        a.emit(&[0x85, 0xc0]);
+        s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
+        a.emit(&[0x89, 0x45, disp]);
+    }
+    // Resolve pfn_MdvRow -> [ebp - 0xf8], pfn_IsAnyKnitRow -> [ebp - 0xf0]
+    a.emit(&[0x8d, 0x83]);
+    a.emit_u32(rva_s_mdv_row);
+    a.emit(&[0x50, 0x57, 0xff, 0x93]);
+    a.emit_u32(iat_getproc);
+    a.emit(&[0x85, 0xc0]);
+    s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
+    a.emit(&[0x89, 0x85]);
+    a.emit_i32(-0xf8);
+    a.emit(&[0x8d, 0x83]);
+    a.emit_u32(rva_s_is_knit);
+    a.emit(&[0x50, 0x57, 0xff, 0x93]);
+    a.emit_u32(iat_getproc);
+    a.emit(&[0x85, 0xc0]);
+    s_exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
+    a.emit(&[0x89, 0x85]);
+    a.emit_i32(-0xf0);
+
+    // modified_any = 0
+    a.emit(&[0xc7, 0x45, 0x94, 0x00, 0x00, 0x00, 0x00]);
+
+    // ── Loop top-down: row = num_rows - 1 down to 0 ──
+    let lbl_s_loop = a.cur_rva();
+    a.emit(&[0x83, 0x7d, 0xbc, 0x00]); // cmp row, 0
+    let js_done = a.jmp_placeholder(&[0x0f, 0x88]); // js .done
+
+    // Fast-path: skip empty row (`fi->hdr->row_ptrs[row] == NULL`)
+    a.emit(&[0x8b, 0x45, 0xec]); // eax = fi
+    a.emit(&[0x8b, 0x4d, 0xbc, 0x3b, 0x48, 0x10]); // ecx = row; cmp ecx, [fi + 0x10]
+    let js_next0 = a.jmp_placeholder(&[0x0f, 0x8d]);
+    a.emit(&[0x8b, 0x40, 0x14, 0x85, 0xc0]); // hdr = [fi + 0x14]
+    let js_next1 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x8b, 0x40, 0x1c, 0x85, 0xc0]); // row_ptrs = [hdr + 0x1c]
+    let js_next2 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x83, 0x3c, 0x88, 0x00]); // cmp dword ptr [eax + ecx*4], 0
+    let js_next3 = a.jmp_placeholder(&[0x0f, 0x84]);
+
+    // Check mdv->IsMdvRowValid(row)
+    a.emit(&[0x51, 0x8b, 0x4d, 0xf4, 0xff, 0x55, 0xe4, 0x84, 0xc0]);
+    let js_next4 = a.jmp_placeholder(&[0x0f, 0x84]);
+
+    // Pass 1: check row contains BOTH Left (0x159) and Right (0x2a6) markers with [+0x1e] == 1
+    a.emit(&[0xc7, 0x45, 0xac, 0x00, 0x00, 0x00, 0x00]); // has_seq_l = 0
+    a.emit(&[0xc7, 0x45, 0xa8, 0x00, 0x00, 0x00, 0x00]); // has_seq_r = 0
+    // IterCtor(fi, row, 1, 0, -1, 0x80000000, 0x7fffffff)
+    a.emit(&[0x68]); a.emit_u32(0x7fff_ffff);
+    a.emit(&[0x68]); a.emit_u32(0x8000_0000);
+    a.emit(&[0x6a, 0xff, 0x6a, 0x00, 0x6a, 0x01, 0xff, 0x75, 0xbc, 0xff, 0x75, 0xec]);
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xd0]); // call IterCtor
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xcc]); // call IterFirst
+    let lbl_p1 = a.cur_rva();
+    a.emit(&[0x85, 0xc0]);
+    let js_p1_end = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x80, 0x78, 0x1e, 0x01]); // cmp byte ptr [eax + 0x1e], 1
+    let js_p1_nxt1 = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0xf7, 0x40, 0x04]); a.emit_u32(0x159); // test [eax + 4], 0x159 (LeftDocked|RightV|Left|LeftSleeveLeft|RightSleeveLeft)
+    let js_p1_nl = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0xc7, 0x45, 0xac, 0x01, 0x00, 0x00, 0x00]); // has_seq_l = 1
+    let lbl_p1_nl = a.cur_rva();
+    a.patch_rel(js_p1_nl, lbl_p1_nl);
+    a.emit(&[0xf7, 0x40, 0x04]); a.emit_u32(0x2a6); // test [eax + 4], 0x2a6 (RightDocked|LeftV|Right|LeftSleeveRight|RightSleeveRight)
+    let js_p1_nr = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0xc7, 0x45, 0xa8, 0x01, 0x00, 0x00, 0x00]); // has_seq_r = 1
+    let lbl_p1_nr = a.cur_rva();
+    let lbl_p1_nxt = a.cur_rva();
+    a.patch_rel(js_p1_nr, lbl_p1_nr);
+    a.patch_rel(js_p1_nxt1, lbl_p1_nxt);
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xc8]); // call IterNext
+    let j_p1_back = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_p1_back, lbl_p1);
+
+    let lbl_p1_end = a.cur_rva();
+    a.patch_rel(js_p1_end, lbl_p1_end);
+    a.emit(&[0x83, 0x7d, 0xac, 0x00]); // has_seq_l != 0?
+    let js_next5 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x83, 0x7d, 0xa8, 0x00]); // has_seq_r != 0?
+    let js_next6 = a.jmp_placeholder(&[0x0f, 0x84]);
+
+    // Compute vis_y = mdv->VisualRow(row)
+    a.emit(&[0xff, 0x75, 0xbc, 0x8b, 0x4d, 0xf4, 0xff, 0x55, 0xe8, 0x89, 0x45, 0xb0, 0x85, 0xc0]);
+    let js_next7 = a.jmp_placeholder(&[0x0f, 0x88]); // vis_y < 0
+
+    // MdvRow IDs are permanent across InsertVisualRow (only KnitRow/VisualRow shifts):
+    //   orig_row = row (keeps its physical FairIsle index forever)
+    //   Standard Stoll doubling order (proven in bosluklu-son-okey & orgulu-son-okey):
+    //     - Blank row (!IsAnyKnitRow(orig)): insert 2 blank rows at vis_y (BELOW orig).
+    //     - Knit row  (IsAnyKnitRow(orig)):  insert 2 blank rows at vis_y + 1 (ABOVE orig).
+    //   new_r = mdv->MdvRow(k)     (bottom blank row receiving Right 0x2a6)
+    //   new_l = mdv->MdvRow(k + 1) (upper blank row receiving Left  0x159)
+    //   Post-expand (`KLDS04`) then collapses both blocks via GroupStrickRowsToVisualRow.
+    // Locals: [ebp-0x48]=orig, [ebp-0x4c]=new_r, [ebp-0xec]=new_l, [ebp-0xfc]=k, [ebp-0x100]=new_fi_rows
+    a.emit(&[0x8b, 0x45, 0xbc, 0x89, 0x45, 0xb8]); // orig = row
+    a.emit(&[0xff, 0x75, 0xb8, 0x8b, 0x4d, 0xf8, 0xff, 0x95]); a.emit_i32(-0xf0); // al = lds->IsAnyKnitRow(orig)
+    a.emit(&[0x8b, 0x4d, 0xb0]); // ecx = vis_y
+    a.emit(&[0x84, 0xc0]);
+    let j_ins_blank = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x41]); // inc ecx (knit row -> insert ABOVE orig at vis_y + 1)
+    let lbl_ins_here = a.cur_rva();
+    a.patch_rel(j_ins_blank, lbl_ins_here);
+    a.emit(&[0x6a, 0x02, 0x51, 0x8b, 0x4d, 0xf4, 0xff, 0x55, 0xe0]); // k = mdv->InsertVisualRow(ins_vis, 2)
+    a.emit(&[0x89, 0x85]); a.emit_i32(-0xfc);
+    a.emit(&[0x85, 0xc0]);
+    let js_next8 = a.jmp_placeholder(&[0x0f, 0x88]); // k < 0
+
+    // Read updated fi->num_rows into [ebp - 0x100]
+    a.emit(&[0x8b, 0x45, 0xec, 0x8b, 0x40, 0x10, 0x89, 0x85]);
+    a.emit_i32(-0x100);
+
+    // new_r = mdv->MdvRow(k)
+    a.emit(&[0xff, 0xb5]); a.emit_i32(-0xfc);
+    a.emit(&[0x8b, 0x4d, 0xf4, 0xff, 0x95]); a.emit_i32(-0xf8);
+    a.emit(&[0x89, 0x45, 0xb4, 0x85, 0xc0]);
+    let js_next9 = a.jmp_placeholder(&[0x0f, 0x88]); // new_r < 0
+    a.emit(&[0x3b, 0x85]); a.emit_i32(-0x100);
+    let js_next_rb = a.jmp_placeholder(&[0x0f, 0x8d]); // new_r >= new_fi_rows
+    a.emit(&[0x3b, 0x45, 0xb8]);
+    let js_next_ro = a.jmp_placeholder(&[0x0f, 0x84]); // new_r == orig
+
+    // new_l = mdv->MdvRow(k + 1)
+    a.emit(&[0x8b, 0x85]); a.emit_i32(-0xfc);
+    a.emit(&[0x40, 0x50, 0x8b, 0x4d, 0xf4, 0xff, 0x95]); a.emit_i32(-0xf8);
+    a.emit(&[0x89, 0x85]); a.emit_i32(-0xec);
+    a.emit(&[0x85, 0xc0]);
+    let js_next_ln = a.jmp_placeholder(&[0x0f, 0x88]); // new_l < 0
+    a.emit(&[0x3b, 0x85]); a.emit_i32(-0x100);
+    let js_next_lb = a.jmp_placeholder(&[0x0f, 0x8d]); // new_l >= new_fi_rows
+    a.emit(&[0x3b, 0x45, 0xb8]);
+    let js_next_lo = a.jmp_placeholder(&[0x0f, 0x84]); // new_l == orig
+    a.emit(&[0x3b, 0x45, 0xb4]);
+    let js_next_lr = a.jmp_placeholder(&[0x0f, 0x84]); // new_l == new_r
+
+    // Copy InForm runs from orig_row to new_mdv_row (preserves V-neck / split-piece gaps)
+    a.emit(&[0xff, 0x75, 0xb8, 0x8b, 0x4d, 0xf0, 0xff, 0x93]);
+    a.emit_u32(iat_first_in);
+    a.emit(&[0x89, 0x45, 0xa4, 0x85, 0xc0]); // first_in < 0?
+    let js_inf_done1 = a.jmp_placeholder(&[0x0f, 0x88]);
+    a.emit(&[0xff, 0x75, 0xb8, 0x8b, 0x4d, 0xf0, 0xff, 0x93]);
+    a.emit_u32(iat_last_in);
+    a.emit(&[0x89, 0x45, 0xa0, 0x3b, 0x45, 0xa4]); // last_in < first_in?
+    let js_inf_done2 = a.jmp_placeholder(&[0x0f, 0x8c]);
+    a.emit(&[0x8b, 0x45, 0xa4, 0x89, 0x45, 0x9c]); // x = first_in
+    let lbl_inf_outer = a.cur_rva();
+    a.emit(&[0x8b, 0x45, 0x9c, 0x3b, 0x45, 0xa0]); // x <= last_in?
+    let js_inf_done3 = a.jmp_placeholder(&[0x0f, 0x8f]);
+    // Skip out-of-form x
+    a.emit(&[0xff, 0x75, 0x9c, 0xff, 0x75, 0xb8, 0x8b, 0x4d, 0xf0, 0xff, 0x55, 0xdc, 0x84, 0xc0]);
+    let js_inf_in = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0xff, 0x45, 0x9c]); // x++
+    let j_inf_b1 = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_inf_b1, lbl_inf_outer);
+    let lbl_inf_in = a.cur_rva();
+    a.patch_rel(js_inf_in, lbl_inf_in);
+    a.emit(&[0x8b, 0x45, 0x9c, 0x89, 0x45, 0x98]); // run_start = x
+    let lbl_inf_run = a.cur_rva();
+    a.emit(&[0xff, 0x45, 0x9c]); // x++
+    a.emit(&[0x8b, 0x45, 0x9c, 0x3b, 0x45, 0xa0]); // x > last_in?
+    let js_run_end1 = a.jmp_placeholder(&[0x0f, 0x8f]);
+    a.emit(&[0xff, 0x75, 0x9c, 0xff, 0x75, 0xb8, 0x8b, 0x4d, 0xf0, 0xff, 0x55, 0xdc, 0x84, 0xc0]);
+    let js_run_end2 = a.jmp_placeholder(&[0x0f, 0x84]);
+    let j_run_back = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_run_back, lbl_inf_run);
+    let lbl_run_end = a.cur_rva();
+    a.patch_rel(js_run_end1, lbl_run_end);
+    a.patch_rel(js_run_end2, lbl_run_end);
+    // count = x - run_start; copy InForm run to BOTH new_r and new_l
+    a.emit(&[0x8b, 0x45, 0x9c, 0x2b, 0x45, 0x98, 0x85, 0xc0]);
+    let js_run_skip = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x50, 0xff, 0x75, 0x98, 0xff, 0x75, 0xb4, 0x8b, 0x4d, 0xf0, 0xff, 0x55, 0xd8]);
+    a.emit(&[0x8b, 0x45, 0x9c, 0x2b, 0x45, 0x98]);
+    a.emit(&[0x50, 0xff, 0x75, 0x98, 0xff, 0xb5]); a.emit_i32(-0xec);
+    a.emit(&[0x8b, 0x4d, 0xf0, 0xff, 0x55, 0xd8]);
+    let lbl_run_skip = a.cur_rva();
+    a.patch_rel(js_run_skip, lbl_run_skip);
+    let j_inf_b2 = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_inf_b2, lbl_inf_outer);
+
+    let lbl_inf_done = a.cur_rva();
+    for p in [js_inf_done1, js_inf_done2, js_inf_done3] {
+        a.patch_rel(p, lbl_inf_done);
+    }
+
+    // Pass 2a: move Right (0x2a6) markers with [+0x1e] == 1 from orig_row to new_r (lower blank row)
+    a.emit(&[0x68]); a.emit_u32(0x7fff_ffff);
+    a.emit(&[0x68]); a.emit_u32(0x8000_0000);
+    a.emit(&[0x6a, 0xff, 0x68]); a.emit_u32(0x2a6);
+    a.emit(&[0x6a, 0x01, 0xff, 0x75, 0xb8, 0xff, 0x75, 0xec]);
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xd0]); // IterCtor
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xcc]); // IterFirst
+    let lbl_p2r_mv = a.cur_rva();
+    a.emit(&[0x85, 0xc0]);
+    let js_p2r_mv_end = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x80, 0x78, 0x1e, 0x01]);
+    let js_p2r_mv_skip = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x89, 0xc6]);
+    a.emit(&[0x8d, 0xbd]); a.emit_i32(-0xb0);
+    a.emit(&[0xb9, 0x08, 0x00, 0x00, 0x00, 0xf3, 0xa5]);
+    a.emit(&[0xc6, 0x85]); a.emit_i32(-0xb0 + 0x1e); a.emit(&[0x00]);
+    a.emit(&[0x8d, 0x85]); a.emit_i32(-0xb0);
+    a.emit(&[0x50, 0xff, 0x75, 0xb4, 0x8b, 0x4d, 0xec, 0xff, 0x55, 0xc0]); // fi->Add(new_r, &copy_buf)
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xc4]); // RemoveAndGetNext
+    let j_p2r_b1 = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_p2r_b1, lbl_p2r_mv);
+    let lbl_p2r_mv_skip = a.cur_rva();
+    a.patch_rel(js_p2r_mv_skip, lbl_p2r_mv_skip);
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xc8]); // Next
+    let j_p2r_b2 = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_p2r_b2, lbl_p2r_mv);
+    let lbl_p2r_mv_end = a.cur_rva();
+    a.patch_rel(js_p2r_mv_end, lbl_p2r_mv_end);
+
+    // Pass 2b: move Left (0x159) markers with [+0x1e] == 1 from orig_row to new_l (upper blank row)
+    a.emit(&[0x68]); a.emit_u32(0x7fff_ffff);
+    a.emit(&[0x68]); a.emit_u32(0x8000_0000);
+    a.emit(&[0x6a, 0xff, 0x68]); a.emit_u32(0x159);
+    a.emit(&[0x6a, 0x01, 0xff, 0x75, 0xb8, 0xff, 0x75, 0xec]);
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xd0]); // IterCtor
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xcc]); // IterFirst
+    let lbl_p2l_mv = a.cur_rva();
+    a.emit(&[0x85, 0xc0]);
+    let js_p2l_mv_end = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x80, 0x78, 0x1e, 0x01]);
+    let js_p2l_mv_skip = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x89, 0xc6]);
+    a.emit(&[0x8d, 0xbd]); a.emit_i32(-0xb0);
+    a.emit(&[0xb9, 0x08, 0x00, 0x00, 0x00, 0xf3, 0xa5]);
+    a.emit(&[0xc6, 0x85]); a.emit_i32(-0xb0 + 0x1e); a.emit(&[0x00]);
+    a.emit(&[0x8d, 0x85]); a.emit_i32(-0xb0);
+    a.emit(&[0x50, 0xff, 0xb5]); a.emit_i32(-0xec);
+    a.emit(&[0x8b, 0x4d, 0xec, 0xff, 0x55, 0xc0]); // fi->Add(new_l, &copy_buf)
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xc4]); // RemoveAndGetNext
+    let j_p2l_b1 = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_p2l_b1, lbl_p2l_mv);
+    let lbl_p2l_mv_skip = a.cur_rva();
+    a.patch_rel(js_p2l_mv_skip, lbl_p2l_mv_skip);
+    a.emit(&[0x8d, 0x8d]); a.emit_i32(-0x90);
+    a.emit(&[0xff, 0x55, 0xc8]); // Next
+    let j_p2l_b2 = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_p2l_b2, lbl_p2l_mv);
+    let lbl_p2l_mv_end = a.cur_rva();
+    a.patch_rel(js_p2l_mv_end, lbl_p2l_mv_end);
+
+    a.emit(&[0xc7, 0x45, 0x94, 0x01, 0x00, 0x00, 0x00]); // modified_any = 1
+
+    let lbl_s_next = a.cur_rva();
+    for p in [
+        js_next0, js_next1, js_next2, js_next3, js_next4, js_next5, js_next6, js_next7,
+        js_next8, js_next9, js_next_rb, js_next_ro, js_next_ln, js_next_lb, js_next_lo, js_next_lr,
+    ] {
+        a.patch_rel(p, lbl_s_next);
+    }
+    a.emit(&[0xff, 0x4d, 0xbc]); // row--
+    let j_s_back = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_s_back, lbl_s_loop);
+
+    let lbl_s_done = a.cur_rva();
+    a.patch_rel(js_done, lbl_s_done);
+    a.emit(&[0x83, 0x7d, 0x94, 0x00]);
+    let js_no_inv = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x6a, 0x00, 0x8b, 0x4d, 0xf0, 0xff, 0x55, 0xd4]); // shape->SetOutlineValidity(false)
+    let lbl_s_exit = a.cur_rva();
+    a.patch_rel(js_no_inv, lbl_s_exit);
+    for p in s_exit_jmps {
+        a.patch_rel(p, lbl_s_exit);
+    }
+    a.emit(&[0x5f, 0x5e, 0x5b, 0x89, 0xec, 0x5d, 0xc3]);
 
     // Hook entry: called in place of `call orig_target_rva` with ecx = M3_ModuleArrExpImp*
     let rva_entry = a.cur_rva();
@@ -1239,6 +1672,18 @@ pub fn patch_modulearr_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
         a.emit(&[0x85, 0xc0]);
         exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
         a.emit(&[0x89, 0x45, disp]);
+    }
+
+    // Resolve pfn_VisualRowOfKnitRow -> [ebp - 0x84], pfn_GroupStrickRows -> [ebp - 0x88]
+    for (sym_rva, slot) in [(rva_s_vis_of_k, -0x84i32), (rva_s_grp_vis, -0x88i32)] {
+        a.emit(&[0x8d, 0x83]);
+        a.emit_u32(sym_rva);
+        a.emit(&[0x50, 0x57, 0xff, 0x93]);
+        a.emit_u32(iat_getproc);
+        a.emit(&[0x85, 0xc0]);
+        exit_jmps.push(a.jmp_placeholder(&[0x0f, 0x84]));
+        a.emit(&[0x89, 0x85]);
+        a.emit_i32(slot);
     }
 
     // k_first = mdv->KnitRowOfFirstNormalMdvRow(), k_last = mdv->KnitRowOfLastNormalMdvRow()
@@ -1504,6 +1949,40 @@ pub fn patch_modulearr_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     let lbl_td_done = a.cur_rva();
     a.patch_rel(j_td_done, lbl_td_done);
 
+    // Fold this completed doubling transfer block [k_lo .. k_hi] into the previous row's
+    // VisualRow (starting from the FIRST knit row of that VisualRow so GroupStrickRowsToVisualRow
+    // includes `orig`/prev row instead of splitting it off at k_lo - 1!).
+    a.emit(&[0x8b, 0x45, 0xc4, 0x3b, 0x45, 0xe4]); // cmp k_lo, k_first
+    let j_no_grp1 = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x48, 0x89, 0xc7]); // dec eax; mov edi, eax (k_start = k_lo - 1)
+    a.emit(&[0x57, 0x8b, 0x4d, 0xf4, 0xff, 0x95]); a.emit_i32(-0x84); // target_vis = VisualRowOfKnitRow(k_start)
+    a.emit(&[0x85, 0xc0]);
+    let j_no_grp2 = a.jmp_placeholder(&[0x0f, 0x88]);
+    a.emit(&[0x89, 0xc6]); // esi = target_vis
+    a.emit(&[0xff, 0x75, 0xc4, 0x8b, 0x4d, 0xf4, 0xff, 0x95]); a.emit_i32(-0x84); // cur_vis = VisualRowOfKnitRow(k_lo)
+    a.emit(&[0x85, 0xc0]);
+    let j_no_grp3 = a.jmp_placeholder(&[0x0f, 0x88]);
+    a.emit(&[0x39, 0xf0]); // cur_vis == target_vis?
+    let j_no_grp4 = a.jmp_placeholder(&[0x0f, 0x84]);
+    // Walk edi back to the first knit row sharing target_vis (keeps multi-block merges in ONE F8 group).
+    let lbl_grp_walk = a.cur_rva();
+    a.emit(&[0x3b, 0x7d, 0xe4]); // cmp edi, k_first
+    let j_grp_go1 = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x8d, 0x47, 0xff, 0x50, 0x8b, 0x4d, 0xf4, 0xff, 0x95]); a.emit_i32(-0x84); // VisualRowOfKnitRow(edi - 1)
+    a.emit(&[0x39, 0xf0]); // == target_vis?
+    let j_grp_go2 = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x4f]); // dec edi
+    let j_grp_wb = a.jmp_placeholder(&[0xe9]);
+    a.patch_rel(j_grp_wb, lbl_grp_walk);
+    let lbl_grp_go = a.cur_rva();
+    a.patch_rel(j_grp_go1, lbl_grp_go);
+    a.patch_rel(j_grp_go2, lbl_grp_go);
+    a.emit(&[0x56, 0xff, 0x75, 0xc0, 0x57, 0x8b, 0x4d, 0xf4, 0xff, 0x95]); a.emit_i32(-0x88); // GroupStrickRowsToVisualRow(k_start, k_hi, target_vis)
+    let lbl_no_grp = a.cur_rva();
+    for p in [j_no_grp1, j_no_grp2, j_no_grp3, j_no_grp4] {
+        a.patch_rel(p, lbl_no_grp);
+    }
+
     let lbl_skip_blk = a.cur_rva();
     for p in [
         j_skip_blk1,
@@ -1550,6 +2029,12 @@ pub fn patch_modulearr_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     out[site_off] = 0xe8;
     out[site_off + 1..site_off + 5].copy_from_slice(&rel.to_le_bytes());
     clear_relocs_in_range(&mut out, &pe, site_rva, 5);
+
+    let pre_rel = (rva_pre_entry as i64 - (pre_site_rva as i64 + 5)) as i32;
+    out[pre_site_off] = 0xe9;
+    out[pre_site_off + 1..pre_site_off + 5].copy_from_slice(&pre_rel.to_le_bytes());
+    out[pre_site_off + 5..pre_site_off + 9].copy_from_slice(&[0x90, 0x90, 0x90, 0x90]);
+    clear_relocs_in_range(&mut out, &pe, pre_site_rva, 9);
 
     Ok(out)
 }
@@ -2015,6 +2500,9 @@ mod tests {
         }
         let ma_orig = std::fs::read(&ma_path).unwrap();
         let ma_patched = patch_modulearr_bytes(&ma_orig).unwrap();
+        if let Some(dump_path) = std::env::var_os("DUMP_KLDS_PATH") {
+            let _ = std::fs::write(dump_path, &ma_patched[ma_patched.len() - CAVE_LEN..]);
+        }
         assert_eq!(
             &ma_patched[ma_patched.len() - CAVE_LEN..ma_patched.len() - CAVE_LEN + 8],
             KLDS_MARKER

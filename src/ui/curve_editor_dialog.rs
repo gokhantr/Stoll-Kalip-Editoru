@@ -697,12 +697,15 @@ impl CurveEditorDialogState {
             cfg!(test) || std::env::var_os("KALIPEDITOR_CAPTURE_DIR").is_some();
 
         if use_embedded {
+            let win_id = egui::Id::new("curve_editor_modal");
+            let cur_pos = crate::ui::theme::modal_window_pos(ctx, win_id, def_pos);
             egui::Window::new(&title)
-                .id(egui::Id::new("curve_editor_modal"))
+                .id(win_id)
                 .title_bar(false)
                 .collapsible(false)
+                .movable(false)
+                .current_pos(cur_pos)
                 .resizable(true)
-                .default_pos(def_pos)
                 .default_size(vec2(def_w, def_h))
                 .min_size(vec2(min_w, min_h))
                 .frame(
@@ -713,7 +716,7 @@ impl CurveEditorDialogState {
                 )
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                    if paint_win32_curve_titlebar(ui, &title) {
+                    if paint_win32_curve_titlebar(ui, &title, win_id, def_pos) {
                         do_close = true;
                     }
                     Frame::NONE
@@ -747,12 +750,15 @@ impl CurveEditorDialogState {
             }
             ctx.show_viewport_immediate(vp_id, vp_builder, |vp_ctx, class| {
                 if class == egui::ViewportClass::Embedded {
+                    let win_id = egui::Id::new("curve_editor_modal");
+                    let cur_pos = crate::ui::theme::modal_window_pos(vp_ctx, win_id, def_pos);
                     egui::Window::new(&title)
-                        .id(egui::Id::new("curve_editor_modal"))
+                        .id(win_id)
                         .title_bar(false)
                         .collapsible(false)
+                        .movable(false)
+                        .current_pos(cur_pos)
                         .resizable(true)
-                        .default_pos(def_pos)
                         .default_size(vec2(def_w, def_h))
                         .min_size(vec2(min_w, min_h))
                         .frame(
@@ -763,7 +769,7 @@ impl CurveEditorDialogState {
                         )
                         .show(vp_ctx, |ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                            if paint_win32_curve_titlebar(ui, &title) {
+                            if paint_win32_curve_titlebar(ui, &title, win_id, def_pos) {
                                 do_close = true;
                             }
                             Frame::NONE
@@ -4098,7 +4104,12 @@ fn consume_curve_text_edit_nav_keys(
     })
 }
 
-fn paint_win32_curve_titlebar(ui: &mut Ui, title: &str) -> bool {
+fn paint_win32_curve_titlebar(
+    ui: &mut Ui,
+    title: &str,
+    win_id: egui::Id,
+    default_pos: egui::Pos2,
+) -> bool {
     let w = ui.available_width().floor().max(240.0);
     let (bar_rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     let painter = ui.painter();
@@ -4113,6 +4124,7 @@ fn paint_win32_curve_titlebar(ui: &mut Ui, title: &str) -> bool {
         pos2(bar_rect.right(), bar_rect.bottom() - 1.0),
     );
     let close_resp = ui.interact(close_rect, ui.id().with("curve_close_x"), Sense::click());
+    crate::ui::theme::handle_titlebar_drag(ui, win_id, bar_rect, close_rect, default_pos);
     let hov = close_resp.hovered();
     if hov {
         painter.rect_filled(close_rect, CornerRadius::ZERO, Color32::from_rgb(0xE8, 0x11, 0x23));

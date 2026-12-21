@@ -134,8 +134,6 @@ pub struct LinePropsDialogState {
     bind_off_type_idx: usize,
     /// Selected connection point row on Tab 7 (`Bağlantılar`).
     selected_conn_idx: Option<usize>,
-    /// Contextual help popup toggle (`Yardım` button).
-    help_popup_open: bool,
     /// Cached resolved Stoll DB modules (so `&StollCatalog` suffices without `&mut`).
     resolved_cache: HashMap<String, Option<KnittingModuleInfo>>,
     /// Cached GPU textures for decoded `M3_UTL_Bitmap` 128×128 thumbnails keyed by uppercase GUID.
@@ -170,8 +168,9 @@ pub struct LinePropsDialogState {
     /// Live text edit buffers for Front/Back NP names (kept untrimmed during typing so Space works).
     np_front_name_buf: String,
     np_back_name_buf: String,
-    /// Prevents repeatedly popping open Settings on every keystroke in NP name boxes when addon is inactive.
-    addon_prompted_this_row: bool,
+    /// Persisted user defaults from `UserSettings` for newly switched `Reglan M` lines.
+    default_doubling_code: i32,
+    default_doubling_seq: bool,
 }
 
 impl Default for LinePropsDialogState {
@@ -188,7 +187,6 @@ impl Default for LinePropsDialogState {
             kw_sleeve_no_width: false,
             bind_off_type_idx: 0,
             selected_conn_idx: None,
-            help_popup_open: false,
             resolved_cache: HashMap::new(),
             texture_cache: HashMap::new(),
             cached_cat_choices: None,
@@ -207,7 +205,9 @@ impl Default for LinePropsDialogState {
             pending_open_addon_settings: false,
             np_front_name_buf: String::new(),
             np_back_name_buf: String::new(),
-            addon_prompted_this_row: false,
+            default_doubling_code: stoll_kalip_editoru::model::DoublingSettings::default()
+                .encode_to_stitch_count(),
+            default_doubling_seq: false,
         }
     }
 }
@@ -550,7 +550,6 @@ impl LinePropsDialogState {
     ) {
         let Some(req) = state.line_props_req else {
             self.active_req = None;
-            self.help_popup_open = false;
             self.vp_owner_attached = false;
             self.last_vp_always_on_top = None;
             self.temp_bindoff_tab_unlocked = false;
@@ -613,7 +612,6 @@ impl LinePropsDialogState {
                     stoll_kalip_editoru::math::extract_np_names(&line.comment);
                 self.np_front_name_buf = init_f_np;
                 self.np_back_name_buf = init_b_np;
-                self.addon_prompted_this_row = false;
                 self.active_req = Some(req);
                 self.temp_bindoff_tab_unlocked = false;
                 self.pending_local_modules.clear();
@@ -698,7 +696,6 @@ impl LinePropsDialogState {
                     .connection_points
                     .as_ref()
                     .and_then(|cp| if cp.points.is_empty() { None } else { Some(0) });
-                self.help_popup_open = false;
                 self.vp_open_pos = ctx.input(|i| i.viewport().outer_rect).map(|main_r| {
                     let ppp = ctx.pixels_per_point().max(0.5);
                     let mut x = (main_r.center().x - 568.0 * 0.5).round();
@@ -778,6 +775,19 @@ impl LinePropsDialogState {
         let mut do_close = false;
         let mut open_window = true;
 
+        // Refresh add-on active state BEFORE rendering body so enabling in Settings takes effect immediately
+        // with zero stale 1-frame read across single or multi-version M1plus installations.
+        self.doubling_addon_active = Some(
+            stoll_kalip_editoru::doubling_addon::cached_is_any_doubling_addon_active(
+                state.user_settings.custom_stoll_defaultform_path.as_deref(),
+            ),
+        );
+        self.default_doubling_code = state
+            .user_settings
+            .default_doubling_settings()
+            .encode_to_stitch_count();
+        self.default_doubling_seq = state.user_settings.default_doubling_seq;
+
         if state.curve_editor_req.is_some() {
             // Render as a dedicated OS window owned by `Çizgi editörü` so it ALWAYS opens
             // in front of `Çizgi editörü` (never hidden underneath it!).
@@ -796,13 +806,15 @@ impl LinePropsDialogState {
             ctx.show_viewport_immediate(vp_id, vp_builder, |vp_ctx, class| {
                 if class == egui::ViewportClass::Embedded {
                     let def_pos = centered_modal_pos(vp_ctx, vec2(560.0, 480.0));
+                    let win_id = egui::Id::new("line_props_modal");
+                    let cur_pos = crate::ui::theme::modal_window_pos(vp_ctx, win_id, def_pos);
                     egui::Window::new(&title)
-                        .id(egui::Id::new("line_props_modal"))
+                        .id(win_id)
                         .title_bar(false)
                         .collapsible(false)
-                        .movable(true)
+                        .movable(false)
+                        .current_pos(cur_pos)
                         .resizable(false)
-                        .default_pos(def_pos)
                         .frame(
                             Frame::NONE
                                 .fill(colors::CHROME_BG)
@@ -813,7 +825,13 @@ impl LinePropsDialogState {
                         .show(vp_ctx, |ui| {
                             ui.set_min_width(552.0);
                             ui.set_max_width(566.0);
-                            if paint_win32_dialog_titlebar(ui, &title, "lp_close_x") {
+                            if paint_win32_dialog_titlebar(
+                                ui,
+                                &title,
+                                "lp_close_x",
+                                win_id,
+                                def_pos,
+                            ) {
                                 open_window = false;
                             }
                             self.show_dialog_body(
@@ -864,7 +882,7 @@ impl LinePropsDialogState {
                     if vp_ctx.input(|i| i.viewport().close_requested()) {
                         do_close = true;
                     }
-                    if !self.help_popup_open && !vp_ctx.wants_keyboard_input() {
+                    if !vp_ctx.wants_keyboard_input() {
                         vp_ctx.input_mut(|i| {
                             if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
                                 do_close = true;
@@ -894,7 +912,6 @@ impl LinePropsDialogState {
                                 );
                             });
                         });
-                    self.show_help_popup(vp_ctx);
                 }
             });
         } else {
@@ -913,7 +930,7 @@ impl LinePropsDialogState {
                     });
 
             // Keyboard shortcuts (`DLG-09`): Esc = İptal, Enter (when not typing in a TextEdit) = Tamam
-            if !self.help_popup_open && !ctx.wants_keyboard_input() {
+            if !ctx.wants_keyboard_input() {
                 ctx.input_mut(|i| {
                     if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
                         do_close = true;
@@ -926,14 +943,16 @@ impl LinePropsDialogState {
 
             // Keep table rows bright & clickable while LinePropsDialog is open so user can switch rows live!
             let def_pos = centered_modal_pos(ctx, vec2(560.0, 480.0));
+            let win_id = egui::Id::new("line_props_modal");
+            let cur_pos = crate::ui::theme::modal_window_pos(ctx, win_id, def_pos);
 
             egui::Window::new(&title)
-                .id(egui::Id::new("line_props_modal"))
+                .id(win_id)
                 .title_bar(false)
                 .collapsible(false)
-                .movable(true)
+                .movable(false)
+                .current_pos(cur_pos)
                 .resizable(false)
-                .default_pos(def_pos)
                 .frame(
                     Frame::NONE
                         .fill(colors::CHROME_BG)
@@ -946,7 +965,7 @@ impl LinePropsDialogState {
                     ui.set_max_width(566.0);
 
                     // Classic Win32 white `#FFFFFF` titlebar (`222026.png`–`222125.png`, `DLG-01`)
-                    if paint_win32_dialog_titlebar(ui, &title, "lp_close_x") {
+                    if paint_win32_dialog_titlebar(ui, &title, "lp_close_x", win_id, def_pos) {
                         open_window = false;
                     }
 
@@ -965,8 +984,6 @@ impl LinePropsDialogState {
                         &mut do_close,
                     );
                 });
-
-            self.show_help_popup(ctx);
         }
 
         if !open_window {
@@ -983,17 +1000,28 @@ impl LinePropsDialogState {
 
         if self.pending_open_addon_settings {
             self.pending_open_addon_settings = false;
-            state.settings_popover_open = true;
-            state.settings_active_tab = 2; // M1plus & Eklentiler
-            state.highlight_doubling_addon = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            state.set_status(
-                tr_en(
-                    "Bu ayar için önce M1plus Eklentisi'ni etkinleştirin!",
-                    "Enable the M1plus Add-on first to use this setting!",
-                ),
-                true,
+            // Double-check live on disk (bypassing cache) before redirecting: if ANY installed M1plus
+            // version has the add-on active, never block or redirect the user to Settings!
+            let live_active = stoll_kalip_editoru::doubling_addon::is_any_doubling_addon_active(
+                state.user_settings.custom_stoll_defaultform_path.as_deref(),
             );
+            if live_active {
+                stoll_kalip_editoru::doubling_addon::invalidate_m1_and_addon_cache();
+                self.doubling_addon_active = Some(true);
+            } else {
+                state.settings_popover_open = true;
+                state.settings_active_tab = 2; // M1plus & Eklentiler
+                state.highlight_doubling_addon = true;
+                state.scroll_to_doubling_addon = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                state.set_status(
+                    tr_en(
+                        "Bu ayar için önce M1plus Eklentisi'ni etkinleştirin!",
+                        "Enable the M1plus Add-on first to use this setting!",
+                    ),
+                    true,
+                );
+            }
         }
 
         if do_apply {
@@ -1013,35 +1041,12 @@ impl LinePropsDialogState {
                 state.set_status(div_err, true);
                 do_close = false;
             } else {
-                let (_, np_f_name, np_b_name) =
-                    stoll_kalip_editoru::math::extract_np_names(&self.working.comment);
-                let needs_addon = self
-                    .working
-                    .narrowing
-                    .as_ref()
-                    .is_some_and(|n| (10..=177).contains(&n.stitch_count))
-                    || (stoll_kalip_editoru::math::is_doubling_line(&self.working)
-                        && self.working.fade_out.as_ref().is_some_and(|f| f.offset_x != 0))
-                    || !np_f_name.is_empty()
-                    || !np_b_name.is_empty();
                 let addon_active =
                     stoll_kalip_editoru::doubling_addon::cached_is_any_doubling_addon_active(
                         state.user_settings.custom_stoll_defaultform_path.as_deref(),
                     );
                 self.doubling_addon_active = Some(addon_active);
                 self.commit_working_to_doc(req, doc, undo, state);
-                if needs_addon && !addon_active {
-                    state.settings_popover_open = true;
-                    state.settings_active_tab = 2; // M1plus & Eklentiler
-                    state.highlight_doubling_addon = true;
-                    state.set_status(
-                        tr_en(
-                            "Önce M1plus Eklentisi'ni etkinleştirin!",
-                            "Please enable the M1plus Add-on first!",
-                        ),
-                        true,
-                    );
-                }
             }
         }
 
@@ -1051,7 +1056,6 @@ impl LinePropsDialogState {
             }
             state.line_props_req = None;
             self.active_req = None;
-            self.help_popup_open = false;
             self.vp_owner_attached = false;
             self.last_vp_always_on_top = None;
             self.temp_bindoff_tab_unlocked = false;
@@ -1157,14 +1161,10 @@ impl LinePropsDialogState {
                     || !self.pending_local_modules.is_empty()
                     || self.point_sides != self.orig_point_sides;
 
-                // ── 3. Footer Buttons: Tamam | İptal | Uygula | Yardım ──────────
+                // ── 3. Footer Buttons: Tamam | İptal | Uygula ────────────────────
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
-                    if win32_button(ui, tr_en("Yardım", "Help"), vec2(72.0, 23.0), true).clicked() {
-                        self.help_popup_open = !self.help_popup_open;
-                    }
-                    ui.add_space(10.0);
                     if win32_button(ui, tr_en("Uygula", "Apply"), vec2(72.0, 23.0), is_dirty).clicked() {
                         *do_apply = true;
                     }
@@ -1181,42 +1181,6 @@ impl LinePropsDialogState {
                     }
                 });
             });
-    }
-
-    fn show_help_popup(&mut self, ctx: &egui::Context) {
-        if !self.help_popup_open {
-            return;
-        }
-        let mut h_open = self.help_popup_open;
-        let help_pos = centered_modal_pos(ctx, vec2(360.0, 180.0));
-        let active_tab_lbl = tab_label(self.active_tab, self.reglan_multistage);
-        egui::Window::new(format!("{} — {}", tr_en("Yardım", "Help"), active_tab_lbl))
-            .id(egui::Id::new("line_props_help_popup"))
-            .open(&mut h_open)
-            .collapsible(false)
-            .movable(true)
-            .resizable(false)
-            .default_pos(pos2(help_pos.x + 30.0, help_pos.y + 30.0))
-            .frame(
-                Frame::NONE
-                    .fill(colors::CARD_BG)
-                    .stroke(Stroke::new(1.5_f32, colors::BORDER_DARK))
-                    .shadow(modal_shadow())
-                    .inner_margin(Margin::same(10)),
-            )
-            .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.label(egui::RichText::new(active_tab_lbl).font(bold_font(12.0)));
-                ui.add_space(4.0);
-                ui.label(tab_help_text_tr(self.active_tab));
-                ui.add_space(8.0);
-                if ui.button(tr_en("Kapat", "Close")).clicked() {
-                    self.help_popup_open = false;
-                }
-            });
-        if !h_open {
-            self.help_popup_open = false;
-        }
     }
 
     /// Determine whether a tab is enabled/active for the current `working.function`,
@@ -1331,8 +1295,26 @@ impl LinePropsDialogState {
                         if self.doubling_addon_active.unwrap_or(false)
                             && !(10..=177).contains(&nar.stitch_count)
                         {
-                            nar.stitch_count = stoll_kalip_editoru::model::DoublingSettings::default()
-                                .encode_to_stitch_count();
+                            nar.stitch_count = self.default_doubling_code;
+                        }
+                        if self.doubling_addon_active.unwrap_or(false)
+                            && self.default_doubling_seq
+                            && prev_func != LineFunction::NarrowingMulti
+                        {
+                            let cur_ox =
+                                self.working.fade_out.as_ref().map(|f| f.offset_x).unwrap_or(0);
+                            let (ml, mr) =
+                                stoll_kalip_editoru::model::DoublingSettings::unpack_margins(
+                                    cur_ox,
+                                );
+                            self.working
+                                .fade_out
+                                .get_or_insert_with(Default::default)
+                                .offset_x =
+                                stoll_kalip_editoru::model::DoublingSettings::pack_margins_and_seq(
+                                    ml, mr, true,
+                                );
+                            self.working.ensure_child_slot(KanteChildSlot::FadeOut);
                         }
                         if !self.working.is_curve() {
                             self.working.step_x = self.working.stitches;
@@ -1520,7 +1502,13 @@ impl LinePropsDialogState {
                             // NP ön (auto-populate from existing NP index definition in doc, else default 12.0)
                             ui.label(tr_en("NP ön:", "NP front:"));
                             let prev_front_idx = self.working.ml_np_front_index;
-                            np_index_combo(ui, "lp_np_front_idx", &mut self.working.ml_np_front_index);
+                            let f_idx_rect = ui
+                                .horizontal(|ui| np_index_combo(ui, "lp_np_front_idx", &mut self.working.ml_np_front_index))
+                                .response
+                                .rect;
+                            if consume_clear_key_on_hover(ui, f_idx_rect, true) {
+                                self.working.ml_np_front_index = 0;
+                            }
                             if self.working.ml_np_front_index != prev_front_idx
                                 && self.working.ml_np_front_index > 0
                             {
@@ -1535,28 +1523,55 @@ impl LinePropsDialogState {
                                     self.working.ml_np_front = 1200;
                                 }
                             }
-                            np_tenths_edit(ui, "lp_np_front_val", &mut self.working.ml_np_front);
-                            let f_resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.np_front_name_buf)
-                                    .id_salt("lp_np_front_name")
-                                    .char_limit(80)
-                                    .desired_width(155.0)
-                                    .hint_text("FF")
-                                    .font(regular_font(11.0)),
-                            );
-                            if f_resp.changed() {
-                                let ascii = stoll_kalip_editoru::math::transliterate_turkish_to_ascii(
-                                    &self.np_front_name_buf,
+                            let f_val_rect = ui
+                                .horizontal(|ui| np_tenths_edit(ui, "lp_np_front_val", &mut self.working.ml_np_front))
+                                .response
+                                .rect;
+                            if consume_clear_key_on_hover(ui, f_val_rect, true) {
+                                self.working.ml_np_front = 0;
+                            }
+                            if addon_active {
+                                let f_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.np_front_name_buf)
+                                        .id_salt("lp_np_front_name")
+                                        .char_limit(80)
+                                        .desired_width(155.0)
+                                        .hint_text("FF")
+                                        .font(regular_font(11.0)),
                                 );
-                                if ascii != self.np_front_name_buf {
-                                    self.np_front_name_buf = ascii;
-                                }
-                                np_name_changed = true;
-                                if !addon_active
-                                    && !self.addon_prompted_this_row
-                                    && !self.np_front_name_buf.trim().is_empty()
+                                if !f_resp.has_focus()
+                                    && consume_clear_key_on_hover(ui, f_resp.rect, true)
+                                    && !self.np_front_name_buf.is_empty()
                                 {
-                                    self.addon_prompted_this_row = true;
+                                    self.np_front_name_buf.clear();
+                                    np_name_changed = true;
+                                }
+                                if f_resp.changed() {
+                                    let ascii =
+                                        stoll_kalip_editoru::math::transliterate_turkish_to_ascii(
+                                            &self.np_front_name_buf,
+                                        );
+                                    if ascii != self.np_front_name_buf {
+                                        self.np_front_name_buf = ascii;
+                                    }
+                                    np_name_changed = true;
+                                }
+                            } else {
+                                let r = ui.add_enabled(
+                                    false,
+                                    egui::TextEdit::singleline(&mut self.np_front_name_buf)
+                                        .id_salt("lp_np_front_name")
+                                        .char_limit(80)
+                                        .desired_width(155.0)
+                                        .hint_text("FF")
+                                        .font(regular_font(11.0)),
+                                );
+                                let hit = ui.interact(
+                                    r.rect,
+                                    ui.id().with("lp_np_front_name_hit"),
+                                    egui::Sense::click(),
+                                );
+                                if hit.clicked() {
                                     self.pending_open_addon_settings = true;
                                 }
                             }
@@ -1565,7 +1580,13 @@ impl LinePropsDialogState {
                             // NP arka (auto-populate from existing NP index definition in doc, else default 12.0)
                             ui.label(tr_en("NP arka:", "NP back:"));
                             let prev_back_idx = self.working.ml_np_back_index;
-                            np_index_combo(ui, "lp_np_back_idx", &mut self.working.ml_np_back_index);
+                            let b_idx_rect = ui
+                                .horizontal(|ui| np_index_combo(ui, "lp_np_back_idx", &mut self.working.ml_np_back_index))
+                                .response
+                                .rect;
+                            if consume_clear_key_on_hover(ui, b_idx_rect, true) {
+                                self.working.ml_np_back_index = 0;
+                            }
                             if self.working.ml_np_back_index != prev_back_idx
                                 && self.working.ml_np_back_index > 0
                             {
@@ -1580,28 +1601,55 @@ impl LinePropsDialogState {
                                     self.working.ml_np_back = 1200;
                                 }
                             }
-                            np_tenths_edit(ui, "lp_np_back_val", &mut self.working.ml_np_back);
-                            let b_resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.np_back_name_buf)
-                                    .id_salt("lp_np_back_name")
-                                    .char_limit(80)
-                                    .desired_width(155.0)
-                                    .hint_text("FF")
-                                    .font(regular_font(11.0)),
-                            );
-                            if b_resp.changed() {
-                                let ascii = stoll_kalip_editoru::math::transliterate_turkish_to_ascii(
-                                    &self.np_back_name_buf,
+                            let b_val_rect = ui
+                                .horizontal(|ui| np_tenths_edit(ui, "lp_np_back_val", &mut self.working.ml_np_back))
+                                .response
+                                .rect;
+                            if consume_clear_key_on_hover(ui, b_val_rect, true) {
+                                self.working.ml_np_back = 0;
+                            }
+                            if addon_active {
+                                let b_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.np_back_name_buf)
+                                        .id_salt("lp_np_back_name")
+                                        .char_limit(80)
+                                        .desired_width(155.0)
+                                        .hint_text("FF")
+                                        .font(regular_font(11.0)),
                                 );
-                                if ascii != self.np_back_name_buf {
-                                    self.np_back_name_buf = ascii;
-                                }
-                                np_name_changed = true;
-                                if !addon_active
-                                    && !self.addon_prompted_this_row
-                                    && !self.np_back_name_buf.trim().is_empty()
+                                if !b_resp.has_focus()
+                                    && consume_clear_key_on_hover(ui, b_resp.rect, true)
+                                    && !self.np_back_name_buf.is_empty()
                                 {
-                                    self.addon_prompted_this_row = true;
+                                    self.np_back_name_buf.clear();
+                                    np_name_changed = true;
+                                }
+                                if b_resp.changed() {
+                                    let ascii =
+                                        stoll_kalip_editoru::math::transliterate_turkish_to_ascii(
+                                            &self.np_back_name_buf,
+                                        );
+                                    if ascii != self.np_back_name_buf {
+                                        self.np_back_name_buf = ascii;
+                                    }
+                                    np_name_changed = true;
+                                }
+                            } else {
+                                let r = ui.add_enabled(
+                                    false,
+                                    egui::TextEdit::singleline(&mut self.np_back_name_buf)
+                                        .id_salt("lp_np_back_name")
+                                        .char_limit(80)
+                                        .desired_width(155.0)
+                                        .hint_text("FF")
+                                        .font(regular_font(11.0)),
+                                );
+                                let hit = ui.interact(
+                                    r.rect,
+                                    ui.id().with("lp_np_back_name_hit"),
+                                    egui::Sense::click(),
+                                );
+                                if hit.clicked() {
                                     self.pending_open_addon_settings = true;
                                 }
                             }
@@ -1615,13 +1663,21 @@ impl LinePropsDialogState {
 
                             // Genişlik
                             ui.label(tr_en("Genişlik:", "Width:"));
-                            win32_int_edit(
-                                ui,
-                                "lp_genel_ml_width",
-                                &mut self.working.ml_width,
-                                50.0,
-                                0..=999,
-                            );
+                            let w_rect = ui
+                                .horizontal(|ui| {
+                                    win32_int_edit_clearable(
+                                        ui,
+                                        "lp_genel_ml_width",
+                                        &mut self.working.ml_width,
+                                        50.0,
+                                        0..=999,
+                                    )
+                                })
+                                .response
+                                .rect;
+                            if consume_clear_key_on_hover(ui, w_rect, true) {
+                                self.working.ml_width = 0;
+                            }
                             ui.label("");
                             ui.label("");
                             ui.end_row();
@@ -1768,7 +1824,7 @@ impl LinePropsDialogState {
         let mut delayed_toggled = false;
         let addon_active = self.doubling_addon_active.unwrap_or(false);
         let genel_top_h = if is_multi {
-            128.0
+            if addon_active { 152.0 } else { 128.0 }
         } else if is_kw_sleeve {
             64.0
         } else {
@@ -1813,207 +1869,256 @@ impl LinePropsDialogState {
                                     d
                                 };
                                 let prev_dbl = dbl;
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(tr_en("Jakar kırma:", "Jacquard rack:"))
-                                            .font(regular_font(10.5)),
-                                    );
-                                    let rack_lbl = match dbl.racking {
-                                        DoublingRacking::Auto1 => tr_en("Otomatik (1'li)", "Auto (1)"),
-                                        DoublingRacking::Jacquard2 => tr_en("2'li (adet/2)", "2 (count/2)"),
-                                        DoublingRacking::Jacquard3 => tr_en("3'lü (adet/3)", "3 (count/3)"),
-                                    };
-                                    let rack_resp = win32_combo_scope(ui, |ui| {
-                                        egui::ComboBox::from_id_salt("lp_dbl_racking")
-                                            .width(116.0)
-                                            .selected_text(rack_lbl)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut dbl.racking,
-                                                    DoublingRacking::Auto1,
-                                                    tr_en("Otomatik (1'li)", "Auto (1)"),
-                                                );
-                                                ui.selectable_value(
-                                                    &mut dbl.racking,
-                                                    DoublingRacking::Jacquard2,
-                                                    tr_en("2'li (adet/2)", "2 (count/2)"),
-                                                );
-                                                ui.selectable_value(
-                                                    &mut dbl.racking,
-                                                    DoublingRacking::Jacquard3,
-                                                    tr_en("3'lü (adet/3)", "3 (count/3)"),
-                                                );
-                                            })
-                                            .response
+                                ui.spacing_mut().item_spacing.y = 7.0;
+                                egui::Grid::new("lp_dbl_opts_grid")
+                                    .num_columns(2)
+                                    .spacing(vec2(10.0, 7.0))
+                                    .show(ui, |ui| {
+                                        ui.allocate_ui(vec2(118.0, 20.0), |ui| {
+                                            ui.label(
+                                                egui::RichText::new(tr_en("Jakar kırma:", "Jacquard rack:"))
+                                                    .font(regular_font(10.5)),
+                                            );
+                                        });
+                                        let rack_lbl = match dbl.racking {
+                                            DoublingRacking::Auto1 => tr_en("Otomatik (1'li)", "Auto (1)"),
+                                            DoublingRacking::Jacquard2 => tr_en("2'li (adet/2)", "2 (count/2)"),
+                                            DoublingRacking::Jacquard3 => tr_en("3'lü (adet/3)", "3 (count/3)"),
+                                        };
+                                        let rack_resp = win32_combo_scope(ui, |ui| {
+                                            egui::ComboBox::from_id_salt("lp_dbl_racking")
+                                                .width(126.0)
+                                                .selected_text(rack_lbl)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut dbl.racking,
+                                                        DoublingRacking::Auto1,
+                                                        tr_en("Otomatik (1'li)", "Auto (1)"),
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut dbl.racking,
+                                                        DoublingRacking::Jacquard2,
+                                                        tr_en("2'li (adet/2)", "2 (count/2)"),
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut dbl.racking,
+                                                        DoublingRacking::Jacquard3,
+                                                        tr_en("3'lü (adet/3)", "3 (count/3)"),
+                                                    );
+                                                })
+                                                .response
+                                        });
+                                        cycle_combo_on_wheel(
+                                            ui,
+                                            &rack_resp,
+                                            &mut dbl.racking,
+                                            &[
+                                                DoublingRacking::Auto1,
+                                                DoublingRacking::Jacquard2,
+                                                DoublingRacking::Jacquard3,
+                                            ],
+                                        );
+                                        ui.end_row();
+
+                                        ui.allocate_ui(vec2(118.0, 20.0), |ui| {
+                                            ui.label(
+                                                egui::RichText::new(tr_en("Rapor en katı:", "Repeat multiple:"))
+                                                    .font(regular_font(10.5)),
+                                            )
+                                            .on_hover_text(tr_en(
+                                                "İkonlar arası rapor genişliği (orta birleşim dahil): Tek katı = 3, 5, 7... | Çift katı = 2, 4, 6... | 3'ün katı = 3, 6, 9... (başlangıç iğnesi için 'Yerleşimi kaydır' kullanın).",
+                                                "Repeat gap width between icons (including center seam): Odd = 3, 5, 7... | Even = 2, 4, 6... | Multiple of 3 = 3, 6, 9... (use 'Shift placement' for starting needle).",
+                                            ));
+                                        });
+                                        let mult_lbl = match dbl.multiple {
+                                            DoublingMultiple::Auto => tr_en("Otomatik", "Auto"),
+                                            DoublingMultiple::Odd => tr_en("Tek katı", "Odd"),
+                                            DoublingMultiple::Even => tr_en("Çift katı", "Even"),
+                                            DoublingMultiple::Mult3 => tr_en("3'ün katı", "Multiple of 3"),
+                                        };
+                                        let mult_resp = win32_combo_scope(ui, |ui| {
+                                            egui::ComboBox::from_id_salt("lp_dbl_multiple")
+                                                .width(126.0)
+                                                .selected_text(mult_lbl)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut dbl.multiple,
+                                                        DoublingMultiple::Auto,
+                                                        tr_en("Otomatik", "Auto"),
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut dbl.multiple,
+                                                        DoublingMultiple::Odd,
+                                                        tr_en("Tek katı", "Odd"),
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut dbl.multiple,
+                                                        DoublingMultiple::Even,
+                                                        tr_en("Çift katı", "Even"),
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut dbl.multiple,
+                                                        DoublingMultiple::Mult3,
+                                                        tr_en("3'ün katı", "Multiple of 3"),
+                                                    );
+                                                })
+                                                .response
+                                        });
+                                        cycle_combo_on_wheel(
+                                            ui,
+                                            &mult_resp,
+                                            &mut dbl.multiple,
+                                            &[
+                                                DoublingMultiple::Auto,
+                                                DoublingMultiple::Odd,
+                                                DoublingMultiple::Even,
+                                                DoublingMultiple::Mult3,
+                                            ],
+                                        );
+                                        ui.end_row();
                                     });
-                                    cycle_combo_on_wheel(
-                                        ui,
-                                        &rack_resp,
-                                        &mut dbl.racking,
-                                        &[
-                                            DoublingRacking::Auto1,
-                                            DoublingRacking::Jacquard2,
-                                            DoublingRacking::Jacquard3,
-                                        ],
-                                    );
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(tr_en("Rapor en katı:", "Repeat multiple:"))
-                                            .font(regular_font(10.5)),
-                                    )
-                                    .on_hover_text(tr_en(
-                                        "İkonlar arası rapor genişliği (orta birleşim dahil): Tek katı = 3, 5, 7... | Çift katı = 2, 4, 6... | 3'ün katı = 3, 6, 9... (başlangıç iğnesi için 'Yerleşimi kaydır' kullanın).",
-                                        "Repeat gap width between icons (including center seam): Odd = 3, 5, 7... | Even = 2, 4, 6... | Multiple of 3 = 3, 6, 9... (use 'Shift placement' for starting needle).",
-                                    ));
-                                    let mult_lbl = match dbl.multiple {
-                                        DoublingMultiple::Auto => tr_en("Otomatik", "Auto"),
-                                        DoublingMultiple::Odd => tr_en("Tek katı", "Odd"),
-                                        DoublingMultiple::Even => tr_en("Çift katı", "Even"),
-                                        DoublingMultiple::Mult3 => tr_en("3'ün katı", "Multiple of 3"),
-                                    };
-                                    let mult_resp = win32_combo_scope(ui, |ui| {
-                                        egui::ComboBox::from_id_salt("lp_dbl_multiple")
-                                            .width(116.0)
-                                            .selected_text(mult_lbl)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut dbl.multiple,
-                                                    DoublingMultiple::Auto,
-                                                    tr_en("Otomatik", "Auto"),
-                                                );
-                                                ui.selectable_value(
-                                                    &mut dbl.multiple,
-                                                    DoublingMultiple::Odd,
-                                                    tr_en("Tek katı", "Odd"),
-                                                );
-                                                ui.selectable_value(
-                                                    &mut dbl.multiple,
-                                                    DoublingMultiple::Even,
-                                                    tr_en("Çift katı", "Even"),
-                                                );
-                                                ui.selectable_value(
-                                                    &mut dbl.multiple,
-                                                    DoublingMultiple::Mult3,
-                                                    tr_en("3'ün katı", "Multiple of 3"),
-                                                );
-                                            })
-                                            .response
-                                    });
-                                    cycle_combo_on_wheel(
-                                        ui,
-                                        &mult_resp,
-                                        &mut dbl.multiple,
-                                        &[
-                                            DoublingMultiple::Auto,
-                                            DoublingMultiple::Odd,
-                                            DoublingMultiple::Even,
-                                            DoublingMultiple::Mult3,
-                                        ],
-                                    );
-                                });
                                 if addon_active {
+                                    ui.add_space(2.0);
                                     win32_checkbox(
                                         ui,
                                         &mut dbl.center_out,
-                                        tr_en(
-                                            "Eşit şekilde yay",
-                                            "Spread evenly",
-                                        ),
+                                        tr_en("Eşit şekilde yay", "Spread evenly"),
                                     )
                                     .on_hover_text(tr_en(
                                         "İşaretli: ikonlar alanı dengeli doldurur (örn. 4+4+4+6+4). İşaretsiz: tüm aralıklar sabit ve eşit kalır (örn. 4+4+4+4), artan iğneler yanlara pay edilir.",
                                         "Checked: fills the span proportionally (e.g. 4+4+4+6+4). Unchecked: keeps every gap identical (e.g. 4+4+4+4) and splits leftovers to the outer edges.",
                                     ));
-                                }
-                                let (mut margin_l, mut margin_r) = if !addon_active {
-                                    (0, 0)
-                                } else {
-                                    self.working
+                                    let raw_ox = self
+                                        .working
                                         .fade_out
                                         .as_ref()
-                                        .filter(|f| f.offset_x >= 0)
-                                        .map(|f| DoublingSettings::unpack_margins(f.offset_x))
-                                        .unwrap_or((0, 0))
-                                };
-                                let prev_margins = (margin_l, margin_r);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(
-                                        egui::RichText::new(tr_en(
-                                            "Yerleşimi kaydır:",
-                                            "Shift placement:",
-                                        ))
-                                        .font(regular_font(10.5)),
-                                    );
-                                    let mut shift_i32 = dbl.shift as i32;
-                                    if win32_int_edit(
-                                        ui,
-                                        "lp_dbl_shift",
-                                        &mut shift_i32,
-                                        56.0,
-                                        -3..=3,
-                                    ) {
-                                        dbl.shift = shift_i32 as i8;
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(tr_en("iğne", "needles"))
-                                            .font(regular_font(10.0))
-                                            .color(colors::TEXT_SECONDARY),
-                                    );
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let ml_lbl = ui.label(
-                                        egui::RichText::new(tr_en("Soldan:", "Left:"))
-                                            .font(regular_font(10.5)),
-                                    );
-                                    ml_lbl.on_hover_text(tr_en(
-                                        "Parçanın sol dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
-                                        "Needles left empty from the piece's left edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
-                                    ));
-                                    win32_int_edit(
-                                        ui,
-                                        "lp_dbl_margin_left",
-                                        &mut margin_l,
-                                        62.0,
-                                        0..=32767,
-                                    );
-                                    ui.add_space(4.0);
-                                    let mr_lbl = ui.label(
-                                        egui::RichText::new(tr_en("Sağdan:", "Right:"))
-                                            .font(regular_font(10.5)),
-                                    );
-                                    mr_lbl.on_hover_text(tr_en(
-                                        "Parçanın sağ dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
-                                        "Needles left empty from the piece's right edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
-                                    ));
-                                    win32_int_edit(
-                                        ui,
-                                        "lp_dbl_margin_right",
-                                        &mut margin_r,
-                                        62.0,
-                                        0..=32767,
-                                    );
-                                });
-                                if dbl != prev_dbl {
-                                    if addon_active {
-                                        props.stitch_count = dbl.encode_to_stitch_count();
+                                        .map(|f| f.offset_x)
+                                        .unwrap_or(0);
+                                    let (mut margin_l, mut margin_r) = if raw_ox >= 0 {
+                                        DoublingSettings::unpack_margins(raw_ox)
                                     } else {
-                                        self.pending_open_addon_settings = true;
+                                        (0, 0)
+                                    };
+                                    let mut seq_rs = DoublingSettings::unpack_seq_flag(raw_ox);
+                                    let prev_margins = (margin_l, margin_r);
+                                    let prev_seq_rs = seq_rs;
+                                    egui::Grid::new("lp_dbl_pos_grid")
+                                        .num_columns(2)
+                                        .spacing(vec2(10.0, 7.0))
+                                        .show(ui, |ui| {
+                                            ui.allocate_ui(vec2(118.0, 20.0), |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    let (ir, _) = ui.allocate_exact_size(
+                                                        vec2(14.0, 14.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    paint_icon(
+                                                        ui.painter(),
+                                                        ir,
+                                                        IconKind::HorizontalArrow,
+                                                        true,
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(tr_en(
+                                                            "Yerleşimi kaydır:",
+                                                            "Shift placement:",
+                                                        ))
+                                                        .font(regular_font(10.5)),
+                                                    );
+                                                });
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                let mut shift_i32 = dbl.shift as i32;
+                                                if win32_int_edit(
+                                                    ui,
+                                                    "lp_dbl_shift",
+                                                    &mut shift_i32,
+                                                    56.0,
+                                                    -3..=3,
+                                                ) {
+                                                    dbl.shift = shift_i32 as i8;
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(tr_en("iğne", "needles"))
+                                                        .font(regular_font(10.0))
+                                                        .color(colors::TEXT_SECONDARY),
+                                                );
+                                            });
+                                            ui.end_row();
+                                        });
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let (irl, _) = ui
+                                            .allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                        paint_edge_margin_icon(ui.painter(), irl, true);
+                                        let ml_lbl = ui.label(
+                                            egui::RichText::new(tr_en("Soldan:", "Left:"))
+                                                .font(regular_font(10.5)),
+                                        );
+                                        ml_lbl.on_hover_text(tr_en(
+                                            "Parçanın sol dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
+                                            "Needles left empty from the piece's left edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
+                                        ));
+                                        win32_int_edit(
+                                            ui,
+                                            "lp_dbl_margin_left",
+                                            &mut margin_l,
+                                            58.0,
+                                            0..=32767,
+                                        );
+                                        ui.add_space(12.0);
+                                        let (irr, _) = ui
+                                            .allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                        paint_edge_margin_icon(ui.painter(), irr, false);
+                                        let mr_lbl = ui.label(
+                                            egui::RichText::new(tr_en("Sağdan:", "Right:"))
+                                                .font(regular_font(10.5)),
+                                        );
+                                        mr_lbl.on_hover_text(tr_en(
+                                            "Parçanın sağ dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
+                                            "Needles left empty from the piece's right edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
+                                        ));
+                                        win32_int_edit(
+                                            ui,
+                                            "lp_dbl_margin_right",
+                                            &mut margin_r,
+                                            58.0,
+                                            0..=32767,
+                                        );
+                                    });
+                                    ui.add_space(2.0);
+                                    win32_checkbox(
+                                        ui,
+                                        &mut seq_rs,
+                                        tr_en(
+                                            "Sıralı dabling: Önce sağ taraf, sonra sol",
+                                            "Sequential doubling: Right side first, then left",
+                                        ),
+                                    )
+                                    .on_hover_text(tr_en(
+                                        "Her iki tarafta dabling varsa patlatma (F9/F10) sırasında sağ ve solu otomatik ayırır: sağ altta tamamen biter, sol hemen üstte devam eder (örgü satırındaysa önce örgü örülür, boş satırdaysa doğrudan transfer başlar). Desen Sıraları görünümünde tek grupta kapanır. Tek taraflı dablingde bölme yapılmaz.",
+                                        "When both sides have doubling, automatically splits right and left during explode (F9/F10): right finishes below, left continues right above (knits first on a knit row, starts transferring immediately on a blank row). Collapses cleanly in Pattern Rows view. Single-sided doubling is not split.",
+                                    ));
+                                    if dbl != prev_dbl {
+                                        props.stitch_count = dbl.encode_to_stitch_count();
                                     }
-                                }
-                                if (margin_l, margin_r) != prev_margins {
-                                    if addon_active {
+                                    if (margin_l, margin_r) != prev_margins
+                                        || seq_rs != prev_seq_rs
+                                    {
                                         if !(10..=177).contains(&props.stitch_count) {
                                             props.stitch_count = dbl.encode_to_stitch_count();
                                         }
-                                        let packed = DoublingSettings::pack_margins(margin_l, margin_r);
+                                        let packed = DoublingSettings::pack_margins_and_seq(
+                                            margin_l, margin_r, seq_rs,
+                                        );
                                         if packed != 0 {
                                             self.working
                                                 .fade_out
-                                                .get_or_insert_with(stoll_kalip_editoru::model::FadeOutProps::default)
+                                                .get_or_insert_with(
+                                                    stoll_kalip_editoru::model::FadeOutProps::default,
+                                                )
                                                 .offset_x = packed;
                                             self.working.ensure_child_slot(KanteChildSlot::FadeOut);
                                         } else {
@@ -2021,7 +2126,15 @@ impl LinePropsDialogState {
                                                 &mut self.working,
                                             );
                                         }
-                                    } else {
+                                    }
+                                } else if dbl != prev_dbl {
+                                    // When add-on is inactive, Auto (1) / Auto are allowed with no warning.
+                                    // Selecting any non-Auto choice is blocked and opens Settings once.
+                                    let changed_to_non_auto = (dbl.racking != prev_dbl.racking
+                                        && dbl.racking != DoublingRacking::Auto1)
+                                        || (dbl.multiple != prev_dbl.multiple
+                                            && dbl.multiple != DoublingMultiple::Auto);
+                                    if changed_to_non_auto {
                                         self.pending_open_addon_settings = true;
                                     }
                                 }
@@ -2129,11 +2242,32 @@ impl LinePropsDialogState {
                                 .changed()
                                 && is_multi
                                 && addon_active
-                                && !(10..=177).contains(&props.stitch_count)
                             {
-                                props.stitch_count =
-                                    stoll_kalip_editoru::model::DoublingSettings::default()
-                                        .encode_to_stitch_count();
+                                if !(10..=177).contains(&props.stitch_count) {
+                                    props.stitch_count = self.default_doubling_code;
+                                }
+                                if self.default_doubling_seq {
+                                    let cur_ox = self
+                                        .working
+                                        .fade_out
+                                        .as_ref()
+                                        .map(|f| f.offset_x)
+                                        .unwrap_or(0);
+                                    let (ml, mr) =
+                                        stoll_kalip_editoru::model::DoublingSettings::unpack_margins(
+                                            cur_ox,
+                                        );
+                                    self.working
+                                        .fade_out
+                                        .get_or_insert_with(
+                                            stoll_kalip_editoru::model::FadeOutProps::default,
+                                        )
+                                        .offset_x =
+                                        stoll_kalip_editoru::model::DoublingSettings::pack_margins_and_seq(
+                                            ml, mr, true,
+                                        );
+                                    self.working.ensure_child_slot(KanteChildSlot::FadeOut);
+                                }
                             }
                         },
                     );
@@ -4086,6 +4220,96 @@ fn win32_int_edit(
     false
 }
 
+fn win32_int_edit_clearable(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    val: &mut i32,
+    width: f32,
+    range: std::ops::RangeInclusive<i32>,
+) -> bool {
+    let min_v = *range.start();
+    let max_v = *range.end();
+    let eff_w = width.max(54.0);
+    let enabled = ui.is_enabled();
+    match win32_spinbox_text_edit(
+        ui,
+        id_salt,
+        val.to_string(),
+        eff_w,
+        enabled,
+        *val < max_v,
+        *val > min_v,
+    ) {
+        SpinEditAction::Commit(txt) => {
+            let trimmed = txt.trim();
+            let parsed = if trimmed.is_empty() {
+                Ok(0)
+            } else {
+                trimmed.parse::<i32>()
+            };
+            if let Ok(p) = parsed {
+                let clamped = p.clamp(min_v, max_v);
+                if clamped != *val {
+                    *val = clamped;
+                    return true;
+                }
+            }
+        }
+        SpinEditAction::Step(delta) => {
+            let next = val.saturating_add(delta).clamp(min_v, max_v);
+            if next != *val {
+                *val = next;
+                return true;
+            }
+        }
+        SpinEditAction::None => {}
+    }
+    false
+}
+
+/// Consumes Backspace/Delete while `rect` is hovered and no text input currently holds focus.
+fn consume_clear_key_on_hover(ui: &Ui, rect: Rect, enabled: bool) -> bool {
+    if !enabled || ui.ctx().wants_keyboard_input() {
+        return false;
+    }
+    let hovered = ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
+    if !hovered {
+        return false;
+    }
+    ui.ctx().input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+            || i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+    })
+}
+
+/// Crisp 14×14 edge-margin arrow icon matching `IconKind::HorizontalArrow` (`|→` left, `←|` right).
+fn paint_edge_margin_icon(painter: &egui::Painter, rect: Rect, from_left: bool) {
+    let col = colors::TEXT_BLACK;
+    let st = Stroke::new(1.3_f32, col);
+    let cy = rect.center().y.round() + 0.5;
+    let y0 = cy - 4.5;
+    let y1 = cy + 4.5;
+    if from_left {
+        let bx = (rect.left() + 2.5).round() + 0.5;
+        let ax0 = bx + 2.0;
+        let ax1 = (rect.right() - 2.0).round() + 0.5;
+        painter.line_segment([pos2(bx, y0), pos2(bx, y1)], st);
+        painter.line_segment([pos2(ax0, cy), pos2(ax1, cy)], st);
+        painter.line_segment([pos2(ax1 - 3.0, cy - 3.0), pos2(ax1, cy)], st);
+        painter.line_segment([pos2(ax1 - 3.0, cy + 3.0), pos2(ax1, cy)], st);
+    } else {
+        let bx = (rect.right() - 2.5).round() + 0.5;
+        let ax1 = bx - 2.0;
+        let ax0 = (rect.left() + 2.0).round() + 0.5;
+        painter.line_segment([pos2(bx, y0), pos2(bx, y1)], st);
+        painter.line_segment([pos2(ax0, cy), pos2(ax1, cy)], st);
+        painter.line_segment([pos2(ax0 + 3.0, cy - 3.0), pos2(ax0, cy)], st);
+        painter.line_segment([pos2(ax0 + 3.0, cy + 3.0), pos2(ax0, cy)], st);
+    }
+}
+
 fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
     let label = if *idx <= 0 {
         "-".to_string()
@@ -4104,6 +4328,15 @@ fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
             })
             .response
     });
+    if combo_resp.has_focus()
+        && !ui.ctx().wants_keyboard_input()
+        && ui.ctx().input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+        })
+    {
+        *idx = 0;
+    }
     let idx_opts: Vec<i32> = (0..=250).collect();
     cycle_combo_on_wheel(ui, &combo_resp, idx, &idx_opts);
 }
@@ -4120,7 +4353,10 @@ fn np_tenths_edit(ui: &mut Ui, id_salt: &str, val_x100: &mut i32) {
         *val_x100 > 0,
     ) {
         SpinEditAction::Commit(txt) => {
-            if let Ok(parsed) = txt.trim().replace(',', ".").parse::<f64>() {
+            let trimmed = txt.trim();
+            if trimmed.is_empty() {
+                *val_x100 = 0;
+            } else if let Ok(parsed) = trimmed.replace(',', ".").parse::<f64>() {
                 *val_x100 = (parsed.clamp(0.0, 25.0) * 100.0).round() as i32;
             }
         }
@@ -4131,7 +4367,13 @@ fn np_tenths_edit(ui: &mut Ui, id_salt: &str, val_x100: &mut i32) {
     }
 }
 
-fn paint_win32_dialog_titlebar(ui: &mut Ui, title: &str, close_id: &str) -> bool {
+fn paint_win32_dialog_titlebar(
+    ui: &mut Ui,
+    title: &str,
+    close_id: &str,
+    win_id: egui::Id,
+    default_pos: egui::Pos2,
+) -> bool {
     let w = ui.available_width().max(240.0);
     let (bar_rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     let painter = ui.painter();
@@ -4146,6 +4388,7 @@ fn paint_win32_dialog_titlebar(ui: &mut Ui, title: &str, close_id: &str) -> bool
         pos2(bar_rect.right(), bar_rect.bottom() - 1.0),
     );
     let close_resp = ui.interact(close_rect, ui.id().with(close_id), Sense::click());
+    crate::ui::theme::handle_titlebar_drag(ui, win_id, bar_rect, close_rect, default_pos);
     let hov = close_resp.hovered();
     if hov {
         painter.rect_filled(
@@ -4315,44 +4558,6 @@ fn paint_schematic_module_preview(
     }
 }
 
-fn tab_help_text_tr(tab: usize) -> &'static str {
-    match tab {
-        0 => tr_en(
-            "Genel sekmesi: Çizginin temel fonksiyonunu (Reglan, Artırma, Remayözleme, Temel vb.), kenar ilmek uzunluğunu (NP ön/arka, NPS) ve 'Sakın Örme' seçeneğini belirler.",
-            "General tab: Sets the line's main function (Narrowing, Widening, Bind-off, Base, etc.), stitch length at the shape edge (NP front/back), and the 'Do not knit' option.",
-        ),
-        1 => tr_en(
-            "Reglan sekmesi: Eksiltme genişliği, remayözleme basamak sınırı, aktarma sırası (önce/beraber/sonra) ve örgü türlerine göre reglan modülü atamasını yönetir.",
-            "Narrowing tab: Configures narrowing width, bind-off step limit, transfer order (before/with/after), and narrowing module assignments per knitting structure.",
-        ),
-        2 => tr_en(
-            "Artırma sekmesi: Artırma genişliği, hemen uygulama ve örgü türlerine göre artırma modülü atamasını yönetir.",
-            "Widening tab: Configures widening width, immediate execution, and widening module assignments per knitting structure.",
-        ),
-        3 => tr_en(
-            "Remayözleme sekmesi: Kapatma / kesme (bind-off) tipi ve modül atamalarını yapılandırır.",
-            "Bind-off tab: Configures bind-off type (Module / CA) and module assignments per knitting structure.",
-        ),
-        4 => tr_en(
-            "Kenar düzeltme sekmesi: Kenar düzeltme enini, jakar otomatik düzeltme seçeneğini, modül X ofsetini ve modül atamasını belirler.",
-            "Fade-out tab: Sets fade-out width, automatic jacquard fade-out option, module X offset, and module assignments.",
-        ),
-        5 => tr_en(
-            "Başlama sekmesi: Çizgi başlangıç noktasındaki işaret fonksiyonu, ofseti ve modülünü belirler.",
-            "Start tab: Configures the marker function, offset, and module at the line start point.",
-        ),
-        6 => tr_en(
-            "Bitiş sekmesi: Çizgi bitiş noktasındaki işaret fonksiyonu, ofseti ve modülünü belirler.",
-            "End tab: Configures the marker function, offset, and module at the line end point.",
-        ),
-        7 => tr_en(
-            "Bağlantılar sekmesi: Elemanlar arasındaki (ör. kol-beden) bağlantı noktalarını ekler, düzenler veya siler.",
-            "Connections tab: Adds, edits, or removes connection points between K&W elements (e.g. sleeve-body).",
-        ),
-        _ => tr_en("Çizgi özellikleri penceresi.", "Line properties dialog."),
-    }
-}
-
 /// Dedicated 1:1 original Stoll `Yaka kesim özellikleri Çizgi: 1, sol` modal dialog (`50563`, `DLG-11`).
 /// Edits the neckline element's Line 0 `[Start]` (`PointEntry` with `index = 0`, `punkt_art_tag_id = 1`).
 #[derive(Clone)]
@@ -4362,7 +4567,6 @@ pub struct NecklinePropsDialogState {
     working_point: PointEntry,
     orig_point: PointEntry,
     selected_struct: usize,
-    show_help: bool,
     resolved_cache: HashMap<String, Option<KnittingModuleInfo>>,
     texture_cache: HashMap<String, Option<TextureHandle>>,
     cached_cat_choices: Option<(i32, String, usize, Vec<(String, String)>)>,
@@ -4381,7 +4585,6 @@ impl Default for NecklinePropsDialogState {
             },
             orig_point: PointEntry::default(),
             selected_struct: 0,
-            show_help: false,
             resolved_cache: HashMap::new(),
             texture_cache: HashMap::new(),
             cached_cat_choices: None,
@@ -4462,7 +4665,6 @@ impl NecklinePropsDialogState {
     ) {
         if !*open {
             self.initialized_elem = None;
-            self.show_help = false;
             return;
         }
         let elem_idx = state.selected_elem;
@@ -4479,7 +4681,6 @@ impl NecklinePropsDialogState {
             } else {
                 state.active_table_side
             };
-            self.show_help = false;
             let existing = el
                 .lines(self.side)
                 .first()
@@ -4529,14 +4730,16 @@ impl NecklinePropsDialogState {
 
         show_modal_backdrop(ctx, "neckline_props_backdrop", false);
         let def_pos = centered_modal_pos(ctx, vec2(494.0, 504.0));
+        let win_id = egui::Id::new("neckline_props_modal");
+        let cur_pos = crate::ui::theme::modal_window_pos(ctx, win_id, def_pos);
 
         egui::Window::new(&title)
-            .id(egui::Id::new("neckline_props_modal"))
+            .id(win_id)
             .title_bar(false)
             .collapsible(false)
-            .movable(true)
+            .movable(false)
+            .current_pos(cur_pos)
             .resizable(false)
-            .default_pos(def_pos)
             .frame(
                 Frame::NONE
                     .fill(colors::CHROME_BG)
@@ -4546,7 +4749,7 @@ impl NecklinePropsDialogState {
             )
             .show(ctx, |ui| {
                 ui.set_min_width(488.0);
-                if paint_win32_dialog_titlebar(ui, &title, "neck_close_x") {
+                if paint_win32_dialog_titlebar(ui, &title, "neck_close_x", win_id, def_pos) {
                     close = true;
                 }
 
@@ -5059,31 +5262,9 @@ impl NecklinePropsDialogState {
                                 }
                             });
 
-                        if self.show_help {
-                            ui.add_space(6.0);
-                            Frame::NONE
-                                .fill(Color32::from_rgb(0xFF, 0xFF, 0xE6))
-                                .stroke(Stroke::new(1.0_f32, colors::BORDER_MID))
-                                .inner_margin(Margin::symmetric(8, 5))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(
-                                        egui::RichText::new(tr_en(
-                                            "Yaka kesimi alt orta başlangıç noktası (Çizgi 1) için örgü türüne göre başlama modülü ve X/Y ofset değerlerini ayarlar.",
-                                            "Configures the start module and X/Y offset per knitting structure for the neckline bottom center start point (Line 1).",
-                                        ))
-                                        .font(regular_font(10.5))
-                                        .color(colors::TEXT_BLACK),
-                                    );
-                                });
-                        }
-
                         ui.add_space(8.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            if win32_button(ui, tr_en("Yardım", "Help"), vec2(74.0, 23.0), true).clicked() {
-                                self.show_help = !self.show_help;
-                            }
                             if win32_button(ui, tr_en("İptal", "Cancel"), vec2(74.0, 23.0), true).clicked() {
                                 close = true;
                             }
@@ -5153,7 +5334,6 @@ impl NecklinePropsDialogState {
         if close {
             *open = false;
             self.initialized_elem = None;
-            self.show_help = false;
         }
     }
 }
@@ -5560,17 +5740,19 @@ impl RefLineSelectDialogState {
 
         show_modal_backdrop(ctx, "ref_line_select_backdrop", false);
         let def_pos = centered_modal_pos(ctx, vec2(740.0, 380.0));
+        let win_id = egui::Id::new("ref_line_select_modal");
+        let cur_pos = crate::ui::theme::modal_window_pos(ctx, win_id, def_pos);
 
         let ref_dlg_title = tr_en("Referans çizgisi seçimi", "Select reference line");
         egui::Window::new(ref_dlg_title)
-            .id(egui::Id::new("ref_line_select_modal"))
+            .id(win_id)
             .title_bar(false)
             .collapsible(false)
-            .movable(true)
+            .movable(false)
+            .current_pos(cur_pos)
             .resizable(true)
             .default_size(vec2(740.0, 380.0))
             .min_size(vec2(520.0, 260.0))
-            .default_pos(def_pos)
             .frame(
                 Frame::NONE
                     .fill(colors::CHROME_BG)
@@ -5579,7 +5761,13 @@ impl RefLineSelectDialogState {
                     .inner_margin(Margin::ZERO),
             )
             .show(ctx, |ui| {
-                if paint_win32_dialog_titlebar(ui, ref_dlg_title, "ref_line_close_x") {
+                if paint_win32_dialog_titlebar(
+                    ui,
+                    ref_dlg_title,
+                    "ref_line_close_x",
+                    win_id,
+                    def_pos,
+                ) {
                     close = true;
                 }
                 Frame::NONE

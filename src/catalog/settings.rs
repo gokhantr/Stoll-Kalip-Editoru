@@ -65,6 +65,9 @@ pub struct UserSettings {
     pub telemetry_opt_out_version: Option<String>,
     pub m1_prompt_last_date: Option<String>,
     pub m1_prompt_skip_version: Option<String>,
+    pub default_doubling_multiple: u8,
+    pub default_doubling_spread: bool,
+    pub default_doubling_seq: bool,
 }
 
 impl Default for UserSettings {
@@ -102,6 +105,9 @@ impl Default for UserSettings {
             telemetry_opt_out_version: None,
             m1_prompt_last_date: None,
             m1_prompt_skip_version: None,
+            default_doubling_multiple: 0, // Auto
+            default_doubling_spread: true,
+            default_doubling_seq: false,
         }
     }
 }
@@ -184,6 +190,22 @@ impl UserSettings {
         (self.default_density_y_per_cm * 10.0).clamp(0.0, 500.0)
     }
 
+    pub fn default_doubling_settings(&self) -> crate::model::DoublingSettings {
+        use crate::model::{DoublingMultiple, DoublingRacking, DoublingSettings};
+        let multiple = match self.default_doubling_multiple {
+            1 => DoublingMultiple::Odd,
+            2 => DoublingMultiple::Even,
+            3 => DoublingMultiple::Mult3,
+            _ => DoublingMultiple::Auto,
+        };
+        DoublingSettings {
+            racking: DoublingRacking::Auto1,
+            multiple,
+            center_out: self.default_doubling_spread,
+            shift: 0,
+        }
+    }
+
     pub fn to_ini_string(&self) -> String {
         let custom_path = self
             .custom_stoll_defaultform_path
@@ -202,6 +224,9 @@ impl UserSettings {
              show_dimensions={}\r\n\
              show_detail_columns={}\r\n\
              sign_mode_knitting={}\r\n\
+             default_doubling_multiple={}\r\n\
+             default_doubling_spread={}\r\n\
+             default_doubling_seq={}\r\n\
              custom_stoll_defaultform_path={}\r\n",
             self.default_density_x_per_cm,
             self.default_density_y_per_cm,
@@ -213,6 +238,9 @@ impl UserSettings {
             self.show_dimensions,
             self.show_detail_columns,
             self.sign_mode_knitting,
+            self.default_doubling_multiple.min(3),
+            self.default_doubling_spread,
+            self.default_doubling_seq,
             custom_path,
         );
         if let Some(p) = &self.cached_stoll_data_root {
@@ -360,6 +388,21 @@ impl UserSettings {
                 "DefaultEvenCourses" | "default_even_courses" => {
                     if let Some(b) = parse_bool(v) {
                         s.default_even_courses = b;
+                    }
+                }
+                "default_doubling_multiple" => {
+                    if let Ok(m) = v.parse::<u8>() {
+                        s.default_doubling_multiple = m.min(3);
+                    }
+                }
+                "default_doubling_spread" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.default_doubling_spread = b;
+                    }
+                }
+                "default_doubling_seq" => {
+                    if let Some(b) = parse_bool(v) {
+                        s.default_doubling_seq = b;
                     }
                 }
                 "SplitterWidth" | "splitter_width" => {
@@ -1108,6 +1151,31 @@ mod tests {
         let parsed = UserSettings::from_ini_str(&ini);
         assert!((parsed.default_density_x_per_cm - 3.0).abs() < 1e-6);
         assert!((parsed.default_density_y_per_cm - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn default_doubling_settings_roundtrip_in_ini() {
+        let mut settings = UserSettings::default();
+        assert_eq!(settings.default_doubling_multiple, 0);
+        assert!(settings.default_doubling_spread);
+        assert!(!settings.default_doubling_seq);
+
+        settings.default_doubling_multiple = 3;
+        settings.default_doubling_spread = false;
+        settings.default_doubling_seq = true;
+        let ini = settings.to_ini_string();
+        let parsed = UserSettings::from_ini_str(&ini);
+        assert_eq!(parsed.default_doubling_multiple, 3);
+        assert!(!parsed.default_doubling_spread);
+        assert!(parsed.default_doubling_seq);
+        let dbl = parsed.default_doubling_settings();
+        assert_eq!(dbl.multiple, crate::model::DoublingMultiple::Mult3);
+        assert!(!dbl.center_out);
+
+        assert_eq!(
+            UserSettings::from_ini_str("default_doubling_multiple=99\n").default_doubling_multiple,
+            3
+        );
     }
 
     #[test]

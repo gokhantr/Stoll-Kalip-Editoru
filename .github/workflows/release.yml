@@ -44,8 +44,31 @@ jobs:
           name: Stoll_Kalip_Editoru-windows-x64
           path: target/x86_64-pc-windows-msvc/release/Stoll_Kalip_Editoru_*.zip
 
-      - name: Publish GitHub Release
+      - name: Check custom release notes
+        id: notes
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $path = "docs/release-notes/${tag}.md"
+          if (Test-Path $path) {
+            "exists=true" >> $env:GITHUB_OUTPUT
+            "path=$path" >> $env:GITHUB_OUTPUT
+          } else {
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Publish GitHub Release (with release notes)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.notes.outputs.exists == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/x86_64-pc-windows-msvc/release/Stoll_Kalip_Editoru_*.zip
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: false
+
+      - name: Publish GitHub Release (auto notes)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.notes.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |

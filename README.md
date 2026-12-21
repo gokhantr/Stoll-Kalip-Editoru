@@ -1,6 +1,6 @@
 ﻿# Stoll Kalıp Editörü
 
-[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.0.0-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
+[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.0.1-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(x64)-1E3A5F.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-10B981.svg)](LICENSE)
 
@@ -72,9 +72,16 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 | **Taşıma & Eksen Kilidi** | Serbest nokta hareketi | Varsayılan **Eksen Kilidi** (`Shift` ile serbest) + sağ tık **Taşı** modunda yön tuşlarıyla `±1` (`Shift: ±10`) hassas taşıma |
 | **Dış Veri Aktarımı** | Yalnızca kendi formatları | `.dxf`, `.csv` / `.tsv` içe ve dışa aktarım + tam `.shp` / `.shv` uyumu |
 | **M1plus Entegrasyonu** | Yalnızca kendi editörünü açar | Sürüm-bağımsız otomatik algılama, tek tıkla varsayılan editör (`K` tuşu) ve `defaultform_user.shp` 1:1 şablon eşitleme |
-| **Doubling Kontrolü** | Sınırlı standart yerleşim | **Eşit şekilde yay**, **Rapor en katı** (`Otomatik` / `Tek` / `Çift` / `3'ün katı`), **Jakar kırma** (`1'li` / `2'li` / `3'lü`), **Yerleşimi kaydır**, **Sol/Sağ kenar boşluğu** ve mekik tokatlamasını önleyen otomatik kenar temizliği |
+| **Doubling Kontrolü** | Sınırlı standart yerleşim | **Sıralı dabling** (`Önce sağ, sonra sol`), **Eşit şekilde yay**, **Rapor en katı** (`Otomatik` / `Tek` / `Çift` / `3'ün katı`), **Jakar kırma** (`1'li` / `2'li` / `3'lü`), **Yerleşimi kaydır**, **Sol/Sağ kenar boşluğu** ve mekik tokatlamasını önleyen otomatik kenar temizliği |
 | **Kalıptan NP / NPJ Açıklaması** | Sadece sayısal değer | Ön/Arka NP için ayrı açıklama kutuları (`FF - Açıklama` olarak M1plus'a aktarılır, aynı NP satırları otomatik güncellenir) |
 | **Satır Özellik Kopyalama** | Tek tek düzenleme | Yenilenen **Özellikleri Başka Çizgiden Al** penceresi: çoklu seçim, **Kenar düzeltme** sütunu ve sağ tıkta **Yapıştır / Temizle** alt menüleri |
+
+### v2.0.1 Yenilikleri
+
+- **Sıralı dabling (`Önce sağ taraf, sonra sol`):** Her iki tarafta dabling olan satırlarda tek bir onay kutusuyla patlatma sırasında sağ ve sol otomatik ayrılır; önce sağ taraf altta tamamlanır, ardından sol taraf üstte devam eder (örgü satırındaysa önce örgü örülür, boş satırdaysa doğrudan transfer başlar). Desen Sıraları görünümünde tek grupta kapanır.
+- **Varsayılan dabling ayarları (`Ayarlar → Tablo & Şablon`):** Yeni `Reglan M` satırları için **Rapor en katı**, **Eşit şekilde yay** ve **Sıralı dabling** varsayılanları kaydedilebilir; mevcut kalıplardaki satırlara dokunulmaz.
+- **Çoklu M1plus sürümü ve eklenti düzeltmeleri:** Birden fazla M1plus sürümü yüklüyken Ayarlar penceresindeki kayma ve tek sürüm aktifken çıkan gereksiz uyarılar giderildi; eklenti kullanılmadan `Otomatik` modda engelsiz çalışma sağlandı.
+- **Arayüz iyileştirmeleri:** Fonksiyon, modal ve uyarı pencereleri yalnızca üst başlık çubuğundan taşınır; Ayarlar'da **Kapat** butonu sabitlendi; dabling paneline ikonlar ve daha net aralıklar eklendi; **Genel** sekmesinde NP/genişlik kutuları `Backspace`/`Delete` ile kolayca temizlenebilir; gereksiz **Yardım** butonları kaldırıldı ve yeni mesajların İngilizce çevirileri tamamlandı.
 
 ### v2.0.0 Yenilikleri (İsteğe Bağlı M1plus Eklentisi ve Kolaylıklar)
 
@@ -184,9 +191,16 @@ Significant effort has gone into building this tool, and it will continue to rec
 | **Moving & Axis Lock** | Free point movement | Default horizontal/vertical **Axis Lock** (`Shift` for free) + arrow-key nudging `±1` (`Shift: ±10`) in Move mode |
 | **External Data Exchange** | Native formats only | `.dxf` and `.csv` / `.tsv` import & export plus lossless atomic `.shp` / `.shv` support |
 | **M1plus Integration** | Opens only the built-in editor | Version-independent auto-discovery, one-click default editor (`K` key) & 1:1 `defaultform_user.shp` sync |
-| **Doubling Control** | Basic standard placement | **Equal spread**, **Repeat multiple** (`Auto` / `Odd` / `Even` / `Multiple of 3`), **Jacquard split** (`1x` / `2x` / `3x`), **Shift placement**, **Left/Right edge margins**, and automatic edge cleanup to prevent yarn-carrier slap |
+| **Doubling Control** | Basic standard placement | **Sequential doubling** (`Right first, then left`), **Equal spread**, **Repeat multiple** (`Auto` / `Odd` / `Even` / `Multiple of 3`), **Jacquard split** (`1x` / `2x` / `3x`), **Shift placement**, **Left/Right edge margins**, and automatic edge cleanup to prevent yarn-carrier slap |
 | **Shape NP / NPJ Descriptions** | Numeric value only | Separate Front/Back NP description boxes (imported into M1plus as `FF - Description`; editing a shared NP updates all matching lines) |
 | **Row Property Copying** | Manual row-by-row editing | Redesigned **Copy Properties from Another Line** dialog with multi-select, **Edge correction** column, and right-click **Paste / Clear** submenus |
+
+### What's New in v2.0.1
+
+- **Sequential doubling (`Right side first, then left`):** Single checkbox splits dual-sided doubling during explode so the right side finishes below before the left side continues above (knits first on a knit row, starts transferring immediately on a blank row), collapsing cleanly into one group in Pattern Rows view.
+- **Default doubling settings (`Settings → Table & Template`):** Save persistent **Repeat multiple**, **Spread evenly**, and **Sequential doubling** defaults for new `Narrowing M` lines without altering existing `.shp` files.
+- **Multi-version M1plus & add-on fixes:** Fixed Settings scrolling/jumping when multiple M1plus versions are installed, stopped unnecessary add-on prompts when one version is already active or in `Auto` mode, and added clearer TR/EN diagnostics.
+- **UI & workflow polish:** Function, modal, and warning windows now drag strictly by the titlebar; pinned the Settings **Close** button; improved doubling panel spacing and icons; enabled quick `Backspace`/`Delete` clearing on `General` tab NP/width fields; removed redundant **Help** buttons; completed English translations for new messages.
 
 ### What's New in v2.0.0 (Optional M1plus Add-on & Workflow)
 

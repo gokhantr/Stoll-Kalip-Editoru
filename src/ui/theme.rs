@@ -1147,6 +1147,50 @@ pub fn win32_spinbox_text_edit(
 
 /// Classic Win32 floating/modal window with a crisp 26px `#FFFFFF` titlebar,
 /// optional mini Stoll icon, left-aligned regular black title text, and hover-red `×` close button.
+/// Returns the persisted top-left position for a `.title_bar(false).movable(false)` modal window
+/// so it can only be dragged by its custom titlebar (never accidentally by its body).
+pub fn modal_window_pos(
+    ctx: &egui::Context,
+    win_id: egui::Id,
+    default_pos: egui::Pos2,
+) -> egui::Pos2 {
+    ctx.data(|d| d.get_temp::<egui::Pos2>(win_id.with("tb_pos")))
+        .unwrap_or(default_pos)
+}
+
+/// Enables dragging of a `.title_bar(false).movable(false)` modal window strictly via `bar_rect`
+/// (excluding `close_rect`).
+pub fn handle_titlebar_drag(
+    ui: &Ui,
+    win_id: egui::Id,
+    bar_rect: Rect,
+    close_rect: Rect,
+    default_pos: egui::Pos2,
+) {
+    let drag_rect = Rect::from_min_max(
+        bar_rect.min,
+        pos2(close_rect.left().max(bar_rect.left()), bar_rect.max.y),
+    );
+    let drag_resp = ui.interact(drag_rect, win_id.with("tb_drag"), Sense::drag());
+    if drag_resp.dragged() {
+        let delta = drag_resp.drag_delta();
+        if delta != Vec2::ZERO {
+            let pos_id = win_id.with("tb_pos");
+            let cur = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Pos2>(pos_id))
+                .unwrap_or(default_pos);
+            let sr = ui.ctx().screen_rect();
+            let next = pos2(
+                (cur.x + delta.x).clamp(sr.left() - 80.0, (sr.right() - 80.0).max(sr.left())),
+                (cur.y + delta.y).clamp(sr.top(), (sr.bottom() - 32.0).max(sr.top())),
+            );
+            ui.ctx().data_mut(|d| d.insert_temp(pos_id, next));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 pub fn win32_window(
     ctx: &egui::Context,
     id: egui::Id,
@@ -1160,10 +1204,19 @@ pub fn win32_window(
     if !*open {
         return;
     }
+    let approx = default_size.unwrap_or(Vec2::new(360.0, 260.0));
+    let sr = ctx.screen_rect();
+    let def_pos = pos2(
+        (sr.center().x - approx.x * 0.5).max(sr.left()),
+        (sr.center().y - approx.y * 0.5).max(sr.top()),
+    );
+    let cur_pos = modal_window_pos(ctx, id, def_pos);
     let mut win = egui::Window::new(title)
         .id(id)
         .title_bar(false)
         .collapsible(false)
+        .movable(false)
+        .current_pos(cur_pos)
         .resizable(resizable)
         .frame(
             egui::Frame::NONE
@@ -1244,6 +1297,7 @@ pub fn win32_window(
         if close_resp.clicked() {
             close_clicked = true;
         }
+        handle_titlebar_drag(ui, id, bar_rect, close_rect, def_pos);
 
         // Clipped title text
         let title_clip = Rect::from_min_max(
