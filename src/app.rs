@@ -127,9 +127,9 @@ impl OpenDocSlot {
             table_mode: TableMode::LeftLines,
             active_table_side: LineSide::Left,
             right_panel_collapsed: true,
-            directive_narrowing: 1,
-            directive_widening: 1,
-            directive_height: 1,
+            directive_narrowing: 0,
+            directive_widening: 0,
+            directive_height: 0,
         }
     }
 
@@ -150,9 +150,9 @@ impl OpenDocSlot {
             table_mode: TableMode::LeftLines,
             active_table_side: LineSide::Left,
             right_panel_collapsed: mirrored,
-            directive_narrowing: 1,
-            directive_widening: 1,
-            directive_height: 1,
+            directive_narrowing: 0,
+            directive_widening: 0,
+            directive_height: 0,
         }
     }
 }
@@ -378,9 +378,9 @@ impl KalipEditorApp {
         } else {
             make_blank_doc(&settings)
         };
-        state.directive_narrowing = 1;
-        state.directive_widening = 1;
-        state.directive_height = 1;
+        state.directive_narrowing = 0;
+        state.directive_widening = 0;
+        state.directive_height = 0;
         state.right_panel_collapsed = doc.elements.first().map(|e| e.mirrored).unwrap_or(true);
 
         let max_p = catalog.presets(state.preset_is_user).len();
@@ -580,9 +580,9 @@ impl KalipEditorApp {
             .first()
             .map(|e| e.mirrored)
             .unwrap_or(true);
-        self.state.directive_narrowing = 1;
-        self.state.directive_widening = 1;
-        self.state.directive_height = 1;
+        self.state.directive_narrowing = 0;
+        self.state.directive_widening = 0;
+        self.state.directive_height = 0;
         self.clamp_selection_after_doc_change();
         if let Some(el) = self.doc.elements.first() {
             if !el.left_lines.is_empty() {
@@ -2206,17 +2206,18 @@ impl KalipEditorApp {
                     if !copied.is_empty() {
                         let n = copied.len();
                         let is_mm = self.doc.header.input_format == InputFormat::Mm;
-                        let elem_type = self
+                        let x_sign = self
                             .doc
                             .elements
                             .get(self.state.selected_elem)
-                            .map(|e| e.element_type())
-                            .unwrap_or(stoll_kalip_editoru::model::ElementType::BasicShape);
-                        let x_sign = crate::ui::grid_table::knitting_x_sign(
-                            self.state.sign_mode,
-                            side,
-                            elem_type,
-                        );
+                            .map(|el| {
+                                crate::ui::grid_table::knitting_x_sign_for_element(
+                                    self.state.sign_mode,
+                                    side,
+                                    el,
+                                )
+                            })
+                            .unwrap_or(1);
                         let clip_text: String = copied
                             .iter()
                             .map(|l| {
@@ -2536,18 +2537,30 @@ impl KalipEditorApp {
                                     };
                                     let src_is_dbl = src_line_ref
                                         .is_some_and(stoll_kalip_editoru::math::is_doubling_line);
-                                    if src_is_dbl && fo.offset_x > 0 {
-                                        fo.offset_x = 0;
+                                    if src_is_dbl {
+                                        if fo.offset_x > 0 {
+                                            fo.offset_x = 0;
+                                        }
+                                        if fo.fill_offset_x > 0 {
+                                            fo.fill_offset_x = 0;
+                                        }
                                     }
                                     if let Some(line) = el.lines_mut(side).get_mut(r) {
-                                        let preserved_dbl_ox = if stoll_kalip_editoru::math::can_use_doubling_margins(line) {
-                                            line.fade_out
-                                                .as_ref()
-                                                .map(|f| f.offset_x)
-                                                .filter(|&ox| ox > 0)
-                                        } else {
-                                            None
-                                        };
+                                        let (preserved_dbl_ox, preserved_dbl_fx) =
+                                            if stoll_kalip_editoru::math::can_use_doubling_margins(line) {
+                                                (
+                                                    line.fade_out
+                                                        .as_ref()
+                                                        .map(|f| f.offset_x)
+                                                        .filter(|&ox| ox > 0),
+                                                    line.fade_out
+                                                        .as_ref()
+                                                        .map(|f| f.fill_offset_x)
+                                                        .filter(|&fx| fx > 0),
+                                                )
+                                            } else {
+                                                (None, None)
+                                            };
                                         if let Some(ox) = preserved_dbl_ox {
                                             fo.offset_x = ox;
                                         } else if fo.offset_x > 0
@@ -2557,6 +2570,14 @@ impl KalipEditorApp {
                                             // Never leak stale positive offset_x into a doubling target
                                             // that has no margins of its own, nor from a doubling source.
                                             fo.offset_x = 0;
+                                        }
+                                        if let Some(fx) = preserved_dbl_fx {
+                                            fo.fill_offset_x = fx;
+                                        } else if fo.fill_offset_x > 0
+                                            && (src_is_dbl
+                                                || stoll_kalip_editoru::math::is_doubling_line(line))
+                                        {
+                                            fo.fill_offset_x = 0;
                                         }
                                         line.fade_out = Some(fo);
                                         line.ensure_child_slot(KanteChildSlot::FadeOut);
@@ -2843,38 +2864,101 @@ impl KalipEditorApp {
                         );
                     }
                 }
-                AppAction::ApplyDirectivesLive => {
+                AppAction::ApplyDirectivesLive {
+                    narrow,
+                    widen,
+                    height,
+                } => {
                     self.state.editing_cell = None;
                     let side = self.state.table_mode.side();
                     let snap = self.doc.clone();
-                    let modified = apply_directives_to_lines(
-                        &mut self.doc,
-                        self.state.selected_elem,
-                        side,
-                        &self.state.selected_rows,
-                        self.state.directive_narrowing,
-                        self.state.directive_widening,
-                        self.state.directive_height,
-                    );
+                    let rows_to_apply: Vec<usize> = if self.state.selected_rows.is_empty() {
+                        if let Some((r, _)) = self.state.focused_cell {
+                            vec![r]
+                        } else {
+                            self.doc
+                                .elements
+                                .get(self.state.selected_elem)
+                                .map(|el| (0..el.lines(side).len()).collect())
+                                .unwrap_or_default()
+                        }
+                    } else {
+                        self.state.selected_rows.clone()
+                    };
+                    let mut modified = 0usize;
+                    for r in rows_to_apply {
+                        let Some((func, stitches, rows, cur_n, cur_w, cur_h)) = self
+                            .doc
+                            .elements
+                            .get(self.state.selected_elem)
+                            .and_then(|el| el.lines(side).get(r))
+                            .map(|l| {
+                                (
+                                    l.function,
+                                    l.stitches,
+                                    l.rows,
+                                    l.last_line,
+                                    l.change_attrib,
+                                    l.default_used,
+                                )
+                            })
+                        else {
+                            continue;
+                        };
+                        let applies = match func {
+                            LineFunction::Narrowing | LineFunction::NarrowingMulti
+                                if stitches != 0 =>
+                            {
+                                narrow.is_some() || height.is_some()
+                            }
+                            LineFunction::Widening if stitches != 0 => {
+                                widen.is_some() || height.is_some()
+                            }
+                            _ if stitches == 0 && rows != 0 => height.is_some(),
+                            _ => false,
+                        };
+                        if !applies {
+                            continue;
+                        }
+                        let eff_n = narrow.unwrap_or(cur_n);
+                        let eff_w = widen.unwrap_or(cur_w);
+                        let eff_h = height.unwrap_or(cur_h);
+                        modified += apply_directives_to_lines(
+                            &mut self.doc,
+                            self.state.selected_elem,
+                            side,
+                            &[r],
+                            eff_n,
+                            eff_w,
+                            eff_h,
+                        );
+                    }
                     if modified > 0 {
                         self.undo.push(tr_en("Yönergeler", "Directives"), &snap);
                         auto_sync_closing_lines(&mut self.doc);
+                        let fmt_dir = |v: i32| -> String {
+                            if v <= 0 {
+                                "--".to_string()
+                            } else {
+                                v.to_string()
+                            }
+                        };
                         self.state.set_status(
                             if is_en() {
                                 format!(
                                     "Directives applied ({} rows — Narrowing: {}, Widening: {}, Height: {}).",
                                     modified,
-                                    self.state.directive_narrowing,
-                                    self.state.directive_widening,
-                                    self.state.directive_height
+                                    fmt_dir(self.state.directive_narrowing),
+                                    fmt_dir(self.state.directive_widening),
+                                    fmt_dir(self.state.directive_height)
                                 )
                             } else {
                                 format!(
                                     "Yönergeler uygulandı ({} satır — Reglan: {}, Artırma: {}, Boy: {}).",
                                     modified,
-                                    self.state.directive_narrowing,
-                                    self.state.directive_widening,
-                                    self.state.directive_height
+                                    fmt_dir(self.state.directive_narrowing),
+                                    fmt_dir(self.state.directive_widening),
+                                    fmt_dir(self.state.directive_height)
                                 )
                             },
                             false,

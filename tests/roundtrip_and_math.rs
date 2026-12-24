@@ -1979,8 +1979,6 @@ fn test_min_may_strict_step_x_and_cift_may_detection() {
 
 #[test]
 fn test_orj_vs_biz_closing_row_parity() {
-    use stoll_kalip_editoru::math::ensure_all_closing_lines;
-
     // If reference orj-test.shp exists on disk, verify 100% lossless roundtrip
     let orj_path = r"C:\Users\gokha\Desktop\Yeni klasör (7)\orj-test.shp";
     if Path::new(orj_path).exists() {
@@ -2042,7 +2040,7 @@ fn test_orj_vs_biz_closing_row_parity() {
     assert_eq!(doc.elements[0].left_lines[r2].default_widening, 0);
 
     // Ensure closing lines on all elements (as done on save)
-    assert!(ensure_all_closing_lines(&mut doc));
+    assert!(stoll_kalip_editoru::math::ensure_all_closing_lines(&mut doc));
 
     for (ei, el) in doc.elements.iter().enumerate() {
         let c_idx = closing_line_index(el, LineSide::Left)
@@ -3659,4 +3657,155 @@ fn v2_audit_regression_explicit_fadeout_zero_vneck_validation_and_meta() {
             }
         }
     }
+}
+
+#[test]
+fn test_stoll_last_line_and_default_used_directive_persistence_and_boy_split() {
+    let mut doc = FormDocument::new_default_template();
+    let hdr = doc.header.clone();
+    doc.elements[0].left_lines.clear();
+    doc.elements[0].right_lines.clear();
+
+    let mk = |idx: i32, st: i32, r: i32, f: LineFunction| {
+        let mut l = LineSegment {
+            index: idx,
+            tag_id: idx,
+            stitches: st,
+            rows: r,
+            function: f,
+            ..Default::default()
+        };
+        recalc_line_from_stitches_and_rows(&mut l, &hdr);
+        l
+    };
+    doc.elements[0].left_lines.push(mk(1, -100, 0, LineFunction::BaseLine));
+    doc.elements[0].left_lines.push(mk(2, 15, 40, LineFunction::Narrowing));
+    doc.elements[0].left_lines.push(mk(3, 12, 40, LineFunction::Narrowing));
+    doc.elements[0].left_lines.push(mk(4, 22, 10, LineFunction::Narrowing));
+    doc.elements[0].left_lines.push(mk(5, -10, 20, LineFunction::Widening));
+    doc.elements[0].right_lines = doc.elements[0].left_lines.clone();
+    assert!(stoll_kalip_editoru::math::ensure_all_closing_lines(&mut doc));
+
+    // Row 2: Reglan = 2 (LastLine = 2, GroupStart = ja, DefaultMindern = nein)
+    assert_eq!(apply_directives_to_lines(&mut doc, 0, LineSide::Left, &[1], 2, 0, 0), 1);
+    // Row 3: Reglan = 3 (LastLine = 3, GroupStart = ja)
+    assert_eq!(apply_directives_to_lines(&mut doc, 0, LineSide::Left, &[2], 3, 0, 0), 1);
+    // Row 4: Boy = 2 with Reglan = -- (DefaultUsed = 2, GroupStart = ja, 2/4/5/0/2 exact Stoll split!)
+    assert_eq!(apply_directives_to_lines(&mut doc, 0, LineSide::Left, &[3], 0, 0, 2), 1);
+    // Row 5: Artırma = 2 (ChangeAttrib = 2, GroupStart = ja, -2/4/5/0/0 exact Stoll split!)
+    assert_eq!(apply_directives_to_lines(&mut doc, 0, LineSide::Left, &[4], 0, 2, 0), 1);
+
+    let r5 = &doc.elements[0].left_lines[1];
+    assert_eq!((r5.step_x, r5.step_y, r5.step_factor, r5.rest_x, r5.rest_y), (2, 5, 7, 1, 5));
+    assert_eq!((r5.last_line, r5.default_used, r5.group_start, r5.default_narrowing), (2, 0, true, false));
+
+    let r6 = &doc.elements[0].left_lines[2];
+    assert_eq!((r6.step_x, r6.step_y, r6.step_factor, r6.rest_x, r6.rest_y), (3, 10, 4, 0, 0));
+    assert_eq!((r6.last_line, r6.default_used, r6.group_start, r6.default_narrowing), (3, 0, true, false));
+
+    let r8 = &doc.elements[0].left_lines[3];
+    assert_eq!((r8.step_x, r8.step_y, r8.step_factor, r8.rest_x, r8.rest_y), (4, 2, 5, 2, 0));
+    assert_eq!((r8.last_line, r8.default_used, r8.group_start, r8.default_narrowing), (0, 2, true, false));
+
+    let w3 = &doc.elements[0].left_lines[4];
+    assert_eq!((w3.step_x, w3.step_y, w3.step_factor, w3.rest_x, w3.rest_y), (-2, 4, 5, 0, 0));
+    assert_eq!((w3.last_line, w3.change_attrib, w3.default_used, w3.group_start), (0, 2, 0, true));
+
+    let closing = &doc.elements[0].left_lines[5];
+    assert_eq!((closing.default_widening, closing.last_line, closing.change_attrib, closing.default_used), (1, 0, 0, 0));
+
+    // Full OLE2 .shp save/reload preserves exact values
+    let bytes = save_to_bytes(&doc).unwrap();
+    let rt = load_from_bytes(&bytes).unwrap();
+    let l1 = &rt.elements[0].left_lines[1];
+    let l2 = &rt.elements[0].left_lines[2];
+    let l3 = &rt.elements[0].left_lines[3];
+    let l4 = &rt.elements[0].left_lines[4];
+    assert_eq!((l1.last_line, l1.default_used, l1.group_start, l1.default_narrowing), (2, 0, true, false));
+    assert_eq!((l2.last_line, l2.default_used, l2.group_start, l2.default_narrowing), (3, 0, true, false));
+    assert_eq!((l3.last_line, l3.default_used, l3.group_start, l3.default_narrowing), (0, 2, true, false));
+    assert_eq!((l3.step_x, l3.step_y, l3.step_factor, l3.rest_x, l3.rest_y), (4, 2, 5, 2, 0));
+    assert_eq!((l4.last_line, l4.change_attrib, l4.default_used, l4.group_start), (0, 2, 0, true));
+    assert_eq!((l4.step_x, l4.step_y, l4.step_factor, l4.rest_x, l4.rest_y), (-2, 4, 5, 0, 0));
+    assert_eq!(rt.elements[0].left_lines[5].default_widening, 1);
+}
+
+#[test]
+fn test_doubling_center_margin_sync_preset_and_clear() {
+    use stoll_kalip_editoru::math::{
+        apply_standard_preset_to_line, clear_doubling_margins_always,
+        clear_doubling_margins_if_synthetic, swap_left_right, sync_doubling_settings_for_line,
+    };
+    use stoll_kalip_editoru::model::{
+        DoublingSettings, FadeOutProps, KanteChildSlot, LineFunction, LineSegment,
+        ModuleAssignment, NarrowingProps,
+    };
+
+    let make_dbl = |idx: i32| {
+        let mut l = LineSegment::default();
+        l.index = idx;
+        l.rows = 1;
+        l.stitches = 40;
+        l.function = LineFunction::NarrowingMulti;
+        let mut nr = NarrowingProps::default();
+        nr.stitch_count = DoublingSettings::default().encode_to_stitch_count();
+        let mut ma = ModuleAssignment::default();
+        ma.fair_isle_status = 1;
+        nr.modules.push(ma);
+        l.narrowing = Some(nr);
+        l.ensure_child_slot(KanteChildSlot::Narrowing);
+        l
+    };
+
+    let mut doc = FormDocument::new_default_template();
+    doc.elements[0].mirrored = true;
+    let mut left_dbl = make_dbl(1);
+    let mut fo = FadeOutProps::default();
+    fo.offset_x = DoublingSettings::pack_margins_and_seq(4, 6, true);
+    fo.fill_offset_x = 20;
+    left_dbl.fade_out = Some(fo);
+    left_dbl.ensure_child_slot(KanteChildSlot::FadeOut);
+    doc.elements[0].left_lines = vec![left_dbl.clone()];
+    doc.elements[0].right_lines = vec![make_dbl(1)];
+
+    // Sync copies both offset_x and fill_offset_x to paired side
+    sync_doubling_settings_for_line(&mut doc, 0, false, 0);
+    let r_fo = doc.elements[0].right_lines[0].fade_out.as_ref().unwrap();
+    assert_eq!(r_fo.offset_x, DoublingSettings::pack_margins_and_seq(4, 6, true));
+    assert_eq!(r_fo.fill_offset_x, 20);
+
+    // Preset application preserves both offset_x and fill_offset_x on NarrowingMulti
+    let mut preset = LineSegment::default();
+    preset.function = LineFunction::None;
+    let mut target = left_dbl.clone();
+    apply_standard_preset_to_line(&mut target, &preset);
+    let t_fo = target.fade_out.as_ref().unwrap();
+    assert_eq!(t_fo.offset_x, DoublingSettings::pack_margins_and_seq(4, 6, true));
+    assert_eq!(t_fo.fill_offset_x, 20);
+
+    // swap_left_right swaps offset_x (left<->right) and preserves symmetric fill_offset_x
+    doc.elements[0].mirrored = false;
+    assert!(swap_left_right(&mut doc, 0));
+    let swapped_fo = doc.elements[0].right_lines[0].fade_out.as_ref().unwrap();
+    assert_eq!(swapped_fo.offset_x, DoublingSettings::pack_margins_and_seq(6, 4, true));
+    assert_eq!(swapped_fo.fill_offset_x, 20);
+
+    // Synthetic [Ausblenden] carrying ONLY fill_offset_x is removed cleanly on clear
+    let mut only_center = make_dbl(1);
+    let mut cfo = FadeOutProps::default();
+    cfo.fill_offset_x = 18;
+    only_center.fade_out = Some(cfo);
+    only_center.ensure_child_slot(KanteChildSlot::FadeOut);
+    clear_doubling_margins_if_synthetic(&mut only_center);
+    assert!(only_center.fade_out.is_none());
+
+    // clear_doubling_margins_always also clears fill_offset_x after leaving NarrowingMulti
+    let mut left_mode = make_dbl(1);
+    left_mode.function = LineFunction::None;
+    let mut cfo2 = FadeOutProps::default();
+    cfo2.fill_offset_x = 24;
+    left_mode.fade_out = Some(cfo2);
+    left_mode.ensure_child_slot(KanteChildSlot::FadeOut);
+    clear_doubling_margins_always(&mut left_mode);
+    assert!(left_mode.fade_out.is_none());
 }

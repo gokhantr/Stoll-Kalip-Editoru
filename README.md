@@ -1,6 +1,6 @@
 ﻿# Stoll Kalıp Editörü
 
-[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.0.2-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
+[![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v2.0.3-0F766E.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(x64)-1E3A5F.svg)](https://github.com/gokhantr/Stoll-Kalip-Editoru/releases/latest)
 [![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-10B981.svg)](LICENSE)
 
@@ -75,6 +75,13 @@ Bu proje üzerinde büyük bir emek vardır ve triko desinatörlerinin günlük 
 | **Doubling Kontrolü** | Sınırlı standart yerleşim | **Sıralı dabling** (`Önce sağ, sonra sol`), **Eşit şekilde yay**, **Rapor en katı** (`Otomatik` / `Tek` / `Çift` / `3'ün katı`), **Jakar kırma** (`1'li` / `2'li` / `3'lü`), **Yerleşimi kaydır**, **Sol/Sağ kenar boşluğu** ve mekik tokatlamasını önleyen otomatik kenar temizliği |
 | **Kalıptan NP / NPJ Açıklaması** | Sadece sayısal değer | Ön/Arka NP için ayrı açıklama kutuları (`FF - Açıklama` olarak M1plus'a aktarılır, aynı NP satırları otomatik güncellenir) |
 | **Satır Özellik Kopyalama** | Tek tek düzenleme | Yenilenen **Özellikleri Başka Çizgiden Al** penceresi: çoklu seçim, **Kenar düzeltme** sütunu ve sağ tıkta **Yapıştır / Temizle** alt menüleri |
+
+### v2.0.3 Yenilikleri
+
+- **Orta dabling boşluğu (`Orta`):** Dabling paneline `Sol` ve `Sağ` yanına **`Orta`** alanı eklendi; merkez ekseni etrafında girilen toplam iğne sayısı kadar boşluk bırakır (ör. `20` = `10` sol + `10` sağ). Çift ve tek taraflı dablingde çalışır, mevcut açıklık yeterliyse ek boşluk açmaz.
+- **Yönergeler kalıpla kaydediliyor:** Satır bazlı `Reglan`, `Artırma` ve `Boy` değerleri eski Stoll ile aynı şekilde kalıba kaydedilir ve geri açıldığında korunur.
+- **Güncel modül isimleri:** Açılır listelerde (özellikle Kenar düzeltme, Başlama ve Bitiş) eski sürümler yerine artık en güncel modül adları listelenir.
+- **İşaret tutarlılığı:** `+: Artır, -: Reglan` modunda sol çizgilerin işareti Çizgi editörü ve sürükleme göstergelerinde de ana tabloyla aynı görünür.
 
 ### v2.0.2 Yenilikleri
 
@@ -199,6 +206,13 @@ Significant effort has gone into building this tool, and it will continue to rec
 | **Doubling Control** | Basic standard placement | **Sequential doubling** (`Right first, then left`), **Equal spread**, **Repeat multiple** (`Auto` / `Odd` / `Even` / `Multiple of 3`), **Jacquard split** (`1x` / `2x` / `3x`), **Shift placement**, **Left/Right edge margins**, and automatic edge cleanup to prevent yarn-carrier slap |
 | **Shape NP / NPJ Descriptions** | Numeric value only | Separate Front/Back NP description boxes (imported into M1plus as `FF - Description`; editing a shared NP updates all matching lines) |
 | **Row Property Copying** | Manual row-by-row editing | Redesigned **Copy Properties from Another Line** dialog with multi-select, **Edge correction** column, and right-click **Paste / Clear** submenus |
+
+### What's New in v2.0.3
+
+- **Center doubling gap (`Center`):** Added a **`Center`** field next to `Left` and `Right` to leave the entered total needles empty around the center axis (e.g. `20` = `10` left + `10` right) on both dual- and single-sided doubling.
+- **Persistent row directives:** `Narrowing`, `Widening`, and `Height` directives are now saved in the `.shp` file matching original Stoll behavior.
+- **Latest module names:** Dropdowns (notably Fade-out, Start, and End) now show the newest active module names.
+- **Consistent signs:** Left-side widths in `+: Widen, -: Narrow` mode now match the main table across the Curve editor and drag labels.
 
 ### What's New in v2.0.2
 

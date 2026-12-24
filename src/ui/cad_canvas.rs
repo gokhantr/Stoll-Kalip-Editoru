@@ -1022,11 +1022,17 @@ impl CadCanvasState {
                     if doc_mutated && is_mirrored {
                         sync_mirrored_right_lines(doc, ds.elem_idx);
                     }
-                    if let Some(line) = doc
-                        .elements
-                        .get(ds.elem_idx)
-                        .and_then(|e| e.lines(effective_side).get(ds.line_idx))
-                    {
+                    if let Some((el, line)) = doc.elements.get(ds.elem_idx).and_then(|e| {
+                        e.lines(effective_side)
+                            .get(ds.line_idx)
+                            .map(|l| (e, l))
+                    }) {
+                        let x_sign = crate::ui::grid_table::knitting_x_sign_for_element(
+                            state.sign_mode,
+                            effective_side,
+                            el,
+                        );
+                        let disp_st = line.stitches * x_sign;
                         let func_lbl = line_function_grid_label_tr(line.function.to_id());
                         let func_part = if func_lbl.is_empty() {
                             String::new()
@@ -1035,7 +1041,7 @@ impl CadCanvasState {
                         };
                         let show_cm_drag =
                             header_copy.density_x > 0.0 && header_copy.density_y > 0.0;
-                        let w_cm = stitches_to_mm(line.stitches, &header_copy) / 10.0;
+                        let w_cm = stitches_to_mm(disp_st, &header_copy) / 10.0;
                         let h_cm = rows_to_mm(line.rows, &header_copy) / 10.0;
                         pill_label = Some(if show_cm_drag {
                             if is_en() {
@@ -1046,7 +1052,7 @@ impl CadCanvasState {
                                     lock_hint,
                                     line.rows,
                                     h_cm,
-                                    line.stitches,
+                                    disp_st,
                                     w_cm
                                 )
                             } else {
@@ -1057,7 +1063,7 @@ impl CadCanvasState {
                                     lock_hint,
                                     line.rows,
                                     h_cm,
-                                    line.stitches,
+                                    disp_st,
                                     w_cm
                                 )
                             }
@@ -1068,7 +1074,7 @@ impl CadCanvasState {
                                 func_part,
                                 lock_hint,
                                 line.rows,
-                                line.stitches
+                                disp_st
                             )
                         } else {
                             format!(
@@ -1077,7 +1083,7 @@ impl CadCanvasState {
                                 func_part,
                                 lock_hint,
                                 line.rows,
-                                line.stitches
+                                disp_st
                             )
                         });
                     }

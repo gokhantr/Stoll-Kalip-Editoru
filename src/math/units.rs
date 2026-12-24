@@ -443,6 +443,10 @@ pub fn apply_stufung_for_directives(
     ) {
         return;
     }
+    if preferred_step_x <= 0 && boy_multiple >= 2 {
+        calculate_and_set_stufung(line, 0, boy_multiple);
+        return;
+    }
     let step_mag = preferred_step_x.max(1);
     if line.stitches.abs() >= step_mag {
         let factor = line.stitches.abs() / step_mag;

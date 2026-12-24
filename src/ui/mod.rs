@@ -175,7 +175,7 @@ pub struct UiState {
     /// Which table side owns `editing_cell` so cross-table clicks commit cleanly.
     pub editing_side: LineSide,
 
-    /// Yönergeler (`Reglan`, `Artırma`, `Boy`) step directives.
+    /// Yönergeler (`Reglan`, `Artırma`, `Boy`) step directives (`0` = `--`).
     pub directive_narrowing: i32,
     pub directive_widening: i32,
     pub directive_height: i32,
@@ -257,9 +257,9 @@ impl Default for UiState {
             editing_cell: None,
             editing_pristine: false,
             editing_side: LineSide::Left,
-            directive_narrowing: 1,
-            directive_widening: 1,
-            directive_height: 1,
+            directive_narrowing: 0,
+            directive_widening: 0,
+            directive_height: 0,
             preset_is_user: false,
             selected_preset_idx: 1, // "2 : CMS  >6< / <1>" default as in screenshot 222001.png
             always_on_top: false,
@@ -428,8 +428,12 @@ pub enum AppAction {
         line_idx: usize,
     },
 
-    // Top panel actions
-    ApplyDirectivesLive,
+    // Top panel actions (`None` keeps each target row's existing saved directive value)
+    ApplyDirectivesLive {
+        narrow: Option<i32>,
+        widen: Option<i32>,
+        height: Option<i32>,
+    },
     ApplyStandardPreset,
 
     // Left panel actions

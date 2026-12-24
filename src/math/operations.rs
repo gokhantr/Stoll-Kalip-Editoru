@@ -369,25 +369,38 @@ pub fn sync_curve_fade_out_width(line: &mut LineSegment) {
 pub fn apply_standard_preset_to_line(target: &mut LineSegment, preset: &LineSegment) {
     let preset_is_doubling = is_doubling_line(preset);
     let preserve_doubling = target.function == LineFunction::NarrowingMulti && !preset_is_doubling;
-    let preserved_dbl_ox = if preserve_doubling && can_use_doubling_margins(target) {
-        target
-            .fade_out
-            .as_ref()
-            .map(|f| f.offset_x)
-            .filter(|&ox| ox > 0)
+    let (preserved_dbl_ox, preserved_dbl_fx) = if preserve_doubling && can_use_doubling_margins(target)
+    {
+        (
+            target
+                .fade_out
+                .as_ref()
+                .map(|f| f.offset_x)
+                .filter(|&ox| ox > 0),
+            target
+                .fade_out
+                .as_ref()
+                .map(|f| f.fill_offset_x)
+                .filter(|&fx| fx > 0),
+        )
     } else {
-        None
+        (None, None)
     };
     if target.function == LineFunction::Narrowing && preset_is_doubling {
         target.function = LineFunction::NarrowingMulti;
         target.user_set_function = true;
     }
     target.fade_out = preset.fade_out.clone();
-    if let Some(ox) = preserved_dbl_ox {
-        target
+    if preserved_dbl_ox.is_some() || preserved_dbl_fx.is_some() {
+        let fo = target
             .fade_out
-            .get_or_insert_with(crate::model::FadeOutProps::default)
-            .offset_x = ox;
+            .get_or_insert_with(crate::model::FadeOutProps::default);
+        if let Some(ox) = preserved_dbl_ox {
+            fo.offset_x = ox;
+        }
+        if let Some(fx) = preserved_dbl_fx {
+            fo.fill_offset_x = fx;
+        }
     } else if !preset_is_doubling && !preserve_doubling {
         clear_doubling_margins_if_synthetic(target);
     }
@@ -968,17 +981,24 @@ pub fn can_use_doubling_margins(line: &LineSegment) -> bool {
         && line.fade_out.as_ref().is_none_or(|f| f.offset_x >= 0)
 }
 
-/// Clear packed doubling margins from `fade_out.offset_x`; if `fade_out` was a synthetic empty
-/// section created solely for doubling margins, remove it completely so `.shp` stays clean.
+/// Clear packed doubling margins from `fade_out.offset_x` and center gap from
+/// `fade_out.fill_offset_x`; if `fade_out` was a synthetic empty section created solely for
+/// doubling margins, remove it completely so `.shp` stays clean.
 pub fn clear_doubling_margins_if_synthetic(line: &mut LineSegment) {
     let dbl = is_doubling_line(line);
     let remove_section = if let Some(ref mut fo) = line.fade_out {
         if fo.is_synthetic_margin_only() {
             fo.offset_x = 0;
+            fo.fill_offset_x = 0;
             true
-        } else if fo.offset_x > 0 && dbl {
-            fo.offset_x = 0;
-            false
+        } else if dbl {
+            if fo.offset_x > 0 {
+                fo.offset_x = 0;
+            }
+            if fo.fill_offset_x > 0 {
+                fo.fill_offset_x = 0;
+            }
+            fo.is_synthetic_margin_only()
         } else {
             false
         }
@@ -992,12 +1012,16 @@ pub fn clear_doubling_margins_if_synthetic(line: &mut LineSegment) {
     }
 }
 
-/// Unconditionally clear doubling margins packed into `fade_out.offset_x` when transitioning a line
-/// away from `Reglan M` / doubling (where `function`/`fair_isle_status` may already be cleared).
+/// Unconditionally clear doubling margins packed into `fade_out.offset_x` and center gap from
+/// `fade_out.fill_offset_x` when transitioning a line away from `Reglan M` / doubling (where
+/// `function`/`fair_isle_status` may already be cleared).
 pub fn clear_doubling_margins_always(line: &mut LineSegment) {
     let remove_section = if let Some(ref mut fo) = line.fade_out {
         if fo.offset_x > 0 {
             fo.offset_x = 0;
+        }
+        if fo.fill_offset_x > 0 {
+            fo.fill_offset_x = 0;
         }
         fo.is_synthetic_margin_only()
     } else {
@@ -1059,14 +1083,14 @@ pub fn sync_doubling_settings_for_line(
         return;
     };
     let src_can_margins = can_use_doubling_margins(src_line);
-    let src_ox = if src_can_margins {
+    let (src_ox, src_fx) = if src_can_margins {
         src_line
             .fade_out
             .as_ref()
-            .map(|f| f.offset_x)
-            .unwrap_or(0)
+            .map(|f| (f.offset_x, f.fill_offset_x.clamp(0, 32767)))
+            .unwrap_or((0, 0))
     } else {
-        0
+        (0, 0)
     };
 
     let mut targets: Vec<usize> = Vec::new();
@@ -1111,11 +1135,13 @@ pub fn sync_doubling_settings_for_line(
                 continue;
             }
             if src_can_margins {
-                if src_ox > 0 {
+                if src_ox > 0 || src_fx > 0 {
                     if dl.fade_out.as_ref().is_none_or(|f| f.offset_x >= 0) {
-                        dl.fade_out
-                            .get_or_insert_with(crate::model::FadeOutProps::default)
-                            .offset_x = src_ox;
+                        let fo = dl
+                            .fade_out
+                            .get_or_insert_with(crate::model::FadeOutProps::default);
+                        fo.offset_x = src_ox;
+                        fo.fill_offset_x = src_fx;
                         dl.ensure_child_slot(KanteChildSlot::FadeOut);
                     }
                 } else {
@@ -1605,7 +1631,10 @@ pub fn apply_directives_to_lines(
                         directive_height,
                         true,
                     );
-                    line.default_narrowing = true;
+                    line.last_line = directive_narrowing.max(0);
+                    line.default_used = directive_height.max(0);
+                    line.group_start =
+                        line.last_line > 0 || line.change_attrib > 0 || line.default_used > 0;
                     modified += 1;
                 }
                 LineFunction::Widening if line.stitches != 0 => {
@@ -1615,12 +1644,21 @@ pub fn apply_directives_to_lines(
                         directive_height,
                         true,
                     );
+                    line.change_attrib = directive_widening.max(0);
+                    line.default_used = directive_height.max(0);
+                    line.group_start =
+                        line.last_line > 0 || line.change_attrib > 0 || line.default_used > 0;
                     modified += 1;
                 }
-                _ if line.stitches == 0 && line.rows != 0 && directive_height > 0 => {
+                _ if line.stitches == 0
+                    && line.rows != 0
+                    && (directive_height > 0 || line.default_used > 0) =>
+                {
                     let sy = if directive_height <= 1 { 0 } else { directive_height };
                     calculate_and_set_stufung(line, 0, sy);
-                    line.default_height = 1;
+                    line.default_used = directive_height.max(0);
+                    line.group_start =
+                        line.last_line > 0 || line.change_attrib > 0 || line.default_used > 0;
                     modified += 1;
                 }
                 _ => {}

@@ -402,86 +402,188 @@ pub fn show_summary_strip(
             let mut show_directives = |ui: &mut Ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let step_vals: Vec<i32> = (1..=20).collect();
-                    let prev_vals = (
-                        state.directive_narrowing,
-                        state.directive_widening,
-                        state.directive_height,
-                    );
+                    let step_vals: Vec<i32> = (0..=20).collect();
+                    let fmt_dir_val = |v: i32| -> String {
+                        if v <= 0 {
+                            "--".to_string()
+                        } else {
+                            v.to_string()
+                        }
+                    };
+                    let dir_rows: Vec<usize> = if state.table_mode.is_markers() {
+                        Vec::new()
+                    } else if let Some(el) = doc.elements.get(state.selected_elem) {
+                        let max_len = el.lines(side).len();
+                        let mut rows = state.selected_rows.clone();
+                        if rows.is_empty() {
+                            if let Some((r, _)) = state.focused_cell {
+                                rows.push(r);
+                            }
+                        }
+                        rows.retain(|&r| r < max_len);
+                        rows.sort_unstable();
+                        rows.dedup();
+                        rows
+                    } else {
+                        Vec::new()
+                    };
+                    let (nar_disp, wid_disp, boy_disp) = if dir_rows.len() == 1 {
+                        let r = dir_rows[0];
+                        if let Some(el) = doc.elements.get(state.selected_elem) {
+                            if let Some(line) = el.lines(side).get(r) {
+                                let straight_stepped = !line.is_curve() && line.step_factor > 1;
+                                let nar = if line.last_line > 0 {
+                                    line.last_line
+                                } else if straight_stepped
+                                    && line.default_used == 0
+                                    && line.step_x != 0
+                                    && matches!(
+                                        line.function,
+                                        stoll_kalip_editoru::model::LineFunction::Narrowing
+                                            | stoll_kalip_editoru::model::LineFunction::NarrowingMulti
+                                    )
+                                {
+                                    line.step_x.abs()
+                                } else {
+                                    0
+                                };
+                                let wid = if line.change_attrib > 0 {
+                                    line.change_attrib
+                                } else if straight_stepped
+                                    && line.default_used == 0
+                                    && line.step_x != 0
+                                    && line.function
+                                        == stoll_kalip_editoru::model::LineFunction::Widening
+                                {
+                                    line.step_x.abs()
+                                } else {
+                                    0
+                                };
+                                let boy = if line.default_used > 0 {
+                                    line.default_used
+                                } else if straight_stepped
+                                    && line.stitches == 0
+                                    && line.rows != 0
+                                    && line.step_y != 0
+                                {
+                                    line.step_y.abs()
+                                } else {
+                                    0
+                                };
+                                (nar, wid, boy)
+                            } else {
+                                (0, 0, 0)
+                            }
+                        } else {
+                            (0, 0, 0)
+                        }
+                    } else {
+                        (0, 0, 0)
+                    };
+                    let mut new_nar = nar_disp;
+                    let mut new_wid = wid_disp;
+                    let mut new_boy = boy_disp;
+                    let mut nar_picked = false;
+                    let mut wid_picked = false;
+                    let mut boy_picked = false;
+                    let multi_sel = dir_rows.len() > 1;
 
                     let boy_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt("summary_dir_height")
                             .width(38.0)
-                            .selected_text(state.directive_height.to_string())
+                            .selected_text(fmt_dir_val(new_boy))
                             .show_ui(ui, |ui| {
                                 for &v in &step_vals {
-                                    ui.selectable_value(&mut state.directive_height, v, v.to_string());
+                                    if ui
+                                        .selectable_value(&mut new_boy, v, fmt_dir_val(v))
+                                        .clicked()
+                                        && multi_sel
+                                    {
+                                        boy_picked = true;
+                                    }
                                 }
                             })
                             .response
                     });
-                    cycle_combo_on_wheel(ui, &boy_resp, &mut state.directive_height, &step_vals);
+                    cycle_combo_on_wheel(ui, &boy_resp, &mut new_boy, &step_vals);
                     ui.label(
                         egui::RichText::new(tr_en("Boy:", "Height:"))
                             .font(regular_font(10.5 * scale))
                             .color(colors::TEXT_SECONDARY),
                     )
                     .on_hover_text(tr_en(
-                        "Boy basamak katı (1=her sıra, 2=çift may vb.)",
-                        "Height step multiple (1=every row, 2=even rows, etc.)",
+                        "Boy basamak katı (-- = serbest, 2 = çift may vb.)",
+                        "Height step multiple (-- = free, 2 = even rows, etc.)",
                     ));
 
                     let wid_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt("summary_dir_widen")
                             .width(38.0)
-                            .selected_text(state.directive_widening.to_string())
+                            .selected_text(fmt_dir_val(new_wid))
                             .show_ui(ui, |ui| {
                                 for &v in &step_vals {
-                                    ui.selectable_value(&mut state.directive_widening, v, v.to_string());
+                                    if ui
+                                        .selectable_value(&mut new_wid, v, fmt_dir_val(v))
+                                        .clicked()
+                                        && multi_sel
+                                    {
+                                        wid_picked = true;
+                                    }
                                 }
                             })
                             .response
                     });
-                    cycle_combo_on_wheel(ui, &wid_resp, &mut state.directive_widening, &step_vals);
+                    cycle_combo_on_wheel(ui, &wid_resp, &mut new_wid, &step_vals);
                     ui.label(
                         egui::RichText::new(tr_en("Artırma:", "Widening:"))
                             .font(regular_font(10.5 * scale))
                             .color(colors::TEXT_SECONDARY),
                     )
                     .on_hover_text(tr_en(
-                        "Artırma satırlarında ilmek basamak adımı",
-                        "Stitch step increment on widening rows",
+                        "Artırma satırlarında ilmek basamak adımı (-- = varsayılan)",
+                        "Stitch step increment on widening rows (-- = default)",
                     ));
 
                     let nar_resp = win32_combo_scope(ui, |ui| {
                         egui::ComboBox::from_id_salt("summary_dir_narrow")
                             .width(38.0)
-                            .selected_text(state.directive_narrowing.to_string())
+                            .selected_text(fmt_dir_val(new_nar))
                             .show_ui(ui, |ui| {
                                 for &v in &step_vals {
-                                    ui.selectable_value(&mut state.directive_narrowing, v, v.to_string());
+                                    if ui
+                                        .selectable_value(&mut new_nar, v, fmt_dir_val(v))
+                                        .clicked()
+                                        && multi_sel
+                                    {
+                                        nar_picked = true;
+                                    }
                                 }
                             })
                             .response
                     });
-                    cycle_combo_on_wheel(ui, &nar_resp, &mut state.directive_narrowing, &step_vals);
+                    cycle_combo_on_wheel(ui, &nar_resp, &mut new_nar, &step_vals);
                     ui.label(
                         egui::RichText::new(tr_en("Reglan:", "Narrowing:"))
                             .font(regular_font(10.5 * scale))
                             .color(colors::TEXT_SECONDARY),
                     )
                     .on_hover_text(tr_en(
-                        "Reglan satırlarında ilmek basamak adımı",
-                        "Stitch step increment on narrowing rows",
+                        "Reglan satırlarında ilmek basamak adımı (-- = varsayılan)",
+                        "Stitch step increment on narrowing rows (-- = default)",
                     ));
 
-                    if (
-                        state.directive_narrowing,
-                        state.directive_widening,
-                        state.directive_height,
-                    ) != prev_vals
-                    {
-                        actions.push(AppAction::ApplyDirectivesLive);
+                    let nar_changed = new_nar != nar_disp || nar_picked;
+                    let wid_changed = new_wid != wid_disp || wid_picked;
+                    let boy_changed = new_boy != boy_disp || boy_picked;
+                    if nar_changed || wid_changed || boy_changed {
+                        state.directive_narrowing = new_nar;
+                        state.directive_widening = new_wid;
+                        state.directive_height = new_boy;
+                        actions.push(AppAction::ApplyDirectivesLive {
+                            narrow: nar_changed.then_some(new_nar),
+                            widen: wid_changed.then_some(new_wid),
+                            height: boy_changed.then_some(new_boy),
+                        });
                     }
 
                     if single_row {

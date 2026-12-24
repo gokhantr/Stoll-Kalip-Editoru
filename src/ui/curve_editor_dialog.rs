@@ -122,6 +122,9 @@ pub struct CurveEditorDialogState {
     curve_row_height: Option<f32>,
     /// Bold cell values toggle synced from `settings.ini`.
     bold_grid_values: bool,
+    /// Display sign multiplier for X / Width (`+1` in Cartesian / Right BasicShape, `-1` in Knitting Left BasicShape).
+    /// Internal `steps`, `target_dx`, `initial_dx`, `copied_steps`, and `.shp`/`.shv` remain strictly Cartesian.
+    display_x_sign: i32,
 }
 
 impl Default for CurveEditorDialogState {
@@ -176,6 +179,7 @@ impl Default for CurveEditorDialogState {
             last_vp_always_on_top: None,
             curve_row_height: None,
             bold_grid_values: false,
+            display_x_sign: 1,
         }
     }
 }
@@ -324,8 +328,8 @@ impl CurveEditorDialogState {
                 }
             }
             4 => {
-                // En Basamak (`step_width`)
-                let v = parsed.clamp(-999, 999);
+                // En Basamak (`step_width` stored strictly Cartesian; convert from display sign)
+                let v = parsed.clamp(-999, 999) * self.display_x_sign;
                 if self.steps[row_i].step_width != v {
                     self.steps[row_i].step_width = v;
                     changed = true;
@@ -488,7 +492,7 @@ impl CurveEditorDialogState {
             }
             2 => st.group_tag_id.to_string(),
             3 => st.step_height.to_string(),
-            4 => st.step_width.to_string(),
+            4 => (st.step_width * self.display_x_sign).to_string(),
             5 => st.factor.to_string(),
             6 => {
                 if self.is_widening {
@@ -659,6 +663,13 @@ impl CurveEditorDialogState {
             }
         }
         self.prev_line_props_open = line_props_open_now;
+        self.display_x_sign = doc
+            .elements
+            .get(req.elem_idx)
+            .map(|el| {
+                crate::ui::grid_table::knitting_x_sign_for_element(state.sign_mode, req.side, el)
+            })
+            .unwrap_or(1);
 
         let side_lbl = match req.side {
             LineSide::Left => tr_en("Sol", "Left"),
@@ -670,7 +681,7 @@ impl CurveEditorDialogState {
             side_lbl,
             req.line_idx + 1,
             self.active_curve_label(),
-            self.target_dx,
+            self.target_dx * self.display_x_sign,
             self.target_dy
         );
 
@@ -1955,15 +1966,16 @@ impl CurveEditorDialogState {
                             }
                         }
                         if let Some(cell_r) = en_rect {
+                            let disp_sum_dx = live_sum_dx * self.display_x_sign;
                             if let Some(nv) = render_summary_num_box(
                                 cell_r,
                                 "curve_summary_target_dx",
                                 en_te_id,
-                                live_sum_dx,
+                                disp_sum_dx,
                                 None,
                             ) {
-                                if nv != live_sum_dx {
-                                    self.target_dx = nv;
+                                if nv != disp_sum_dx {
+                                    self.target_dx = nv * self.display_x_sign;
                                     pending_target_change = true;
                                 }
                             }
@@ -2454,7 +2466,7 @@ impl CurveEditorDialogState {
                 let txt: String = self
                     .copied_steps
                     .iter()
-                    .map(|s| format!("{}\t{}", s.step_height, s.step_width))
+                    .map(|s| format!("{}\t{}", s.step_height, s.step_width * self.display_x_sign))
                     .collect::<Vec<_>>()
                     .join("\n");
                 ui.ctx().copy_text(txt);
@@ -2544,7 +2556,7 @@ impl CurveEditorDialogState {
     fn show_closure_bar(&mut self, ui: &mut Ui, max_width: f32, bar_height: f32) {
         let (sum_dx, sum_dy) = curve_steps_sum_slice(&self.steps);
         let diff_dy = sum_dy - self.initial_dy;
-        let diff_dx = sum_dx - self.initial_dx;
+        let diff_dx = (sum_dx - self.initial_dx) * self.display_x_sign;
         let exact = diff_dx == 0 && diff_dy == 0;
 
         let (bg, border, fg) = if exact {
@@ -3091,7 +3103,11 @@ impl CurveEditorDialogState {
         painter.text(
             pos2(rect.left() + 6.0, rect.bottom() - 5.0),
             Align2::LEFT_BOTTOM,
-            format!("(0, 0) -> ({}, {})", self.target_dx, self.target_dy),
+            format!(
+                "(0, 0) -> ({}, {})",
+                self.target_dx * self.display_x_sign,
+                self.target_dy
+            ),
             regular_font(10.0),
             colors::TEXT_SECONDARY,
         );
@@ -3256,16 +3272,18 @@ impl CurveEditorDialogState {
         if (self.target_dx != 0 || self.target_dy != 0)
             && (gen_dx != self.target_dx || gen_dy != self.target_dy)
         {
+            let disp_gen_dx = gen_dx * self.display_x_sign;
+            let disp_target_dx = self.target_dx * self.display_x_sign;
             self.notice = Some((
                 if is_en() {
                     format!(
-                        "Warning: Formula total ({gen_dy}×{gen_dx}) does not match target ({}×{})! Please check the table before clicking OK.",
-                        self.target_dy, self.target_dx
+                        "Warning: Formula total ({gen_dy}×{disp_gen_dx}) does not match target ({}×{disp_target_dx})! Please check the table before clicking OK.",
+                        self.target_dy
                     )
                 } else {
                     format!(
-                        "Uyarı: Formül toplamı ({gen_dy}×{gen_dx}) hedef ölçüyle ({}×{}) uyuşmuyor! Tamam'a basmadan önce tabloyu kontrol edin.",
-                        self.target_dy, self.target_dx
+                        "Uyarı: Formül toplamı ({gen_dy}×{disp_gen_dx}) hedef ölçüyle ({}×{disp_target_dx}) uyuşmuyor! Tamam'a basmadan önce tabloyu kontrol edin.",
+                        self.target_dy
                     )
                 },
                 true,
@@ -4735,6 +4753,93 @@ mod tests {
         assert_eq!(curve_steps_sum_slice(&dlg_exact.steps), (20, 48));
         assert!(dlg_exact.notice.is_none());
         assert!(dlg_exact.steps.iter().all(|s| s.step_height % 3 == 0));
+    }
+
+    #[test]
+    fn knitting_mode_flips_display_and_edit_sign_on_left_basic_shape_only() {
+        use crate::ui::SignMode;
+
+        let mut doc = FormDocument::new_default_template();
+        let hdr = doc.header.clone();
+        let mut left_seg = stoll_kalip_editoru::model::LineSegment {
+            index: 1,
+            tag_id: 1,
+            stitches: 20,
+            rows: 40,
+            function: LineFunction::Narrowing,
+            ..Default::default()
+        };
+        recalc_line_from_stitches_and_rows_for_side(&mut left_seg, &hdr, LineSide::Left);
+        let mut right_seg = stoll_kalip_editoru::model::LineSegment {
+            index: 1,
+            tag_id: 1,
+            stitches: -20,
+            rows: 40,
+            function: LineFunction::Narrowing,
+            ..Default::default()
+        };
+        recalc_line_from_stitches_and_rows_for_side(&mut right_seg, &hdr, LineSide::Right);
+        doc.elements[0].left_lines.push(left_seg);
+        doc.elements[0].right_lines.push(right_seg);
+        let last_l = doc.elements[0].left_lines.len() - 1;
+        let last_r = doc.elements[0].right_lines.len() - 1;
+
+        let ctx = egui::Context::default();
+        crate::ui::theme::configure_fonts(&ctx);
+        crate::ui::theme::apply_win32_theme(&ctx);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 860.0))),
+            ..Default::default()
+        };
+        let mut undo = UndoStack::new(16);
+        let mut state = UiState::default();
+        state.sign_mode = SignMode::Knitting;
+
+        // Left side in Knitting mode: BasicShape outer convention => display_x_sign = -1
+        state.curve_editor_req = Some(CurveEditorRequest {
+            elem_idx: 0,
+            side: LineSide::Left,
+            line_idx: last_l,
+        });
+        let mut dlg = CurveEditorDialogState::default();
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            dlg.show(ctx, &mut doc, &mut undo, &mut state);
+        });
+        assert_eq!(dlg.display_x_sign, -1);
+        assert_eq!(dlg.target_dx, 20);
+        assert!(!dlg.steps.is_empty());
+        let first_cart_w = dlg.steps[0].step_width;
+        assert_eq!(
+            dlg.format_step_cell(0, 4),
+            (-first_cart_w).to_string()
+        );
+        dlg.apply_cell_edit(0, 4, "-3");
+        assert_eq!(dlg.steps[0].step_width, 3);
+        assert_eq!(dlg.format_step_cell(0, 4), "-3");
+        dlg.apply_cell_edit(0, 4, "2");
+        assert_eq!(dlg.steps[0].step_width, -2);
+        assert_eq!(dlg.format_step_cell(0, 4), "2");
+
+        // Switching to Cartesian mode updates live to +1
+        state.sign_mode = SignMode::Cartesian;
+        let _ = ctx.run(raw_input.clone(), |ctx| {
+            dlg.show(ctx, &mut doc, &mut undo, &mut state);
+        });
+        assert_eq!(dlg.display_x_sign, 1);
+        assert_eq!(dlg.format_step_cell(0, 4), "-2");
+
+        // Right side in Knitting mode: BasicShape outer convention => display_x_sign = +1
+        state.sign_mode = SignMode::Knitting;
+        state.curve_editor_req = Some(CurveEditorRequest {
+            elem_idx: 0,
+            side: LineSide::Right,
+            line_idx: last_r,
+        });
+        let _ = ctx.run(raw_input, |ctx| {
+            dlg.show(ctx, &mut doc, &mut undo, &mut state);
+        });
+        assert_eq!(dlg.display_x_sign, 1);
+        assert_eq!(dlg.target_dx, -20);
     }
 }
 

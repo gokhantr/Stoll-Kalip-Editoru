@@ -1713,12 +1713,12 @@ impl LinePropsDialogState {
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
-            let mut dont_knit = self.working.change_attrib != 0;
-            let can_dont_knit = is_kw && elem_art_id == 1;
-            ui.add_enabled_ui(can_dont_knit, |ui| {
-                if win32_checkbox(ui, &mut dont_knit, tr_en("Sakın Örme", "Do not knit")).changed() {
-                    self.working.change_attrib = if dont_knit { 1 } else { 0 };
-                }
+            // Note: In original Stoll `formtable_original.dll`, `ChangeAttrib` (`+0xe0`) stores the
+            // Widening directive step (`Artırma`), NOT K&W `Do not knit` (`0x3d26`, `+0xf8`).
+            let _ = (is_kw, elem_art_id);
+            let mut dont_knit = false;
+            ui.add_enabled_ui(false, |ui| {
+                let _ = win32_checkbox(ui, &mut dont_knit, tr_en("Sakın Örme", "Do not knit"));
             });
         });
     }
@@ -1824,13 +1824,20 @@ impl LinePropsDialogState {
         let mut delayed_toggled = false;
         let addon_active = self.doubling_addon_active.unwrap_or(false);
         let genel_top_h = if is_multi {
-            if addon_active { 152.0 } else { 128.0 }
+            if addon_active { 178.0 } else { 128.0 }
         } else if is_kw_sleeve {
             64.0
         } else {
             44.0
         };
-        let genel_bot_h = if is_multi && !addon_active { 34.0 } else { 24.0 };
+        let hide_genel_sep = is_multi && addon_active;
+        let genel_bot_h = if hide_genel_sep {
+            0.0
+        } else if is_multi && !addon_active {
+            34.0
+        } else {
+            24.0
+        };
         win32_group_box_on(ui, tr_en("Genel", "General"), TAB_PANE_BG, |ui| {
             let group_top = ui.cursor().top();
             let avail_w = ui.available_width();
@@ -1999,8 +2006,14 @@ impl LinePropsDialogState {
                                     } else {
                                         (0, 0)
                                     };
+                                    let mut margin_center = self
+                                        .working
+                                        .fade_out
+                                        .as_ref()
+                                        .map(|f| f.fill_offset_x.clamp(0, 32767))
+                                        .unwrap_or(0);
                                     let mut seq_rs = DoublingSettings::unpack_seq_flag(raw_ox);
-                                    let prev_margins = (margin_l, margin_r);
+                                    let prev_margins = (margin_l, margin_r, margin_center);
                                     let prev_seq_rs = seq_rs;
                                     egui::Grid::new("lp_dbl_pos_grid")
                                         .num_columns(2)
@@ -2048,47 +2061,92 @@ impl LinePropsDialogState {
                                             });
                                             ui.end_row();
                                         });
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let (irl, _) = ui
-                                            .allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                        paint_edge_margin_icon(ui.painter(), irl, true);
-                                        let ml_lbl = ui.label(
-                                            egui::RichText::new(tr_en("Soldan:", "Left:"))
-                                                .font(regular_font(10.5)),
-                                        );
-                                        ml_lbl.on_hover_text(tr_en(
-                                            "Parçanın sol dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
-                                            "Needles left empty from the piece's left edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
-                                        ));
-                                        win32_int_edit(
-                                            ui,
-                                            "lp_dbl_margin_left",
-                                            &mut margin_l,
-                                            58.0,
-                                            0..=32767,
-                                        );
-                                        ui.add_space(12.0);
-                                        let (irr, _) = ui
-                                            .allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                        paint_edge_margin_icon(ui.painter(), irr, false);
-                                        let mr_lbl = ui.label(
-                                            egui::RichText::new(tr_en("Sağdan:", "Right:"))
-                                                .font(regular_font(10.5)),
-                                        );
-                                        mr_lbl.on_hover_text(tr_en(
-                                            "Parçanın sağ dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
-                                            "Needles left empty from the piece's right edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
-                                        ));
-                                        win32_int_edit(
-                                            ui,
-                                            "lp_dbl_margin_right",
-                                            &mut margin_r,
-                                            58.0,
-                                            0..=32767,
-                                        );
-                                    });
                                     ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 12.0;
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            let ml_lbl = ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                let (irl, _) = ui.allocate_exact_size(
+                                                    vec2(14.0, 14.0),
+                                                    Sense::hover(),
+                                                );
+                                                paint_edge_margin_icon(ui.painter(), irl, true);
+                                                ui.label(
+                                                    egui::RichText::new(tr_en("Sol", "Left"))
+                                                        .font(regular_font(10.0)),
+                                                );
+                                            })
+                                            .response;
+                                            ml_lbl.on_hover_text(tr_en(
+                                                "Parçanın sol dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
+                                                "Needles left empty from the piece's left edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
+                                            ));
+                                            win32_int_edit(
+                                                ui,
+                                                "lp_dbl_margin_left",
+                                                &mut margin_l,
+                                                54.0,
+                                                0..=32767,
+                                            );
+                                        });
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            let mc_lbl = ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                let (irc, _) = ui.allocate_exact_size(
+                                                    vec2(14.0, 14.0),
+                                                    Sense::hover(),
+                                                );
+                                                paint_center_margin_icon(ui.painter(), irc);
+                                                ui.label(
+                                                    egui::RichText::new(tr_en("Orta", "Center"))
+                                                        .font(regular_font(10.0)),
+                                                );
+                                            })
+                                            .response;
+                                            mc_lbl.on_hover_text(tr_en(
+                                                "Merkez ekseni etrafında dabling ikonu konmayacak toplam boşluk iğne sayısı (örn. 20 = sola 10, sağa 10; tek sayıda 21 = 10+11; 0 = kapalı). Mevcut açıklık yeterliyse ek boşluk açmaz.",
+                                                "Total empty needles around the center axis where no doubling icons are placed (e.g. 20 = 10 left + 10 right; odd 21 = 10+11; 0 = off). Adds no extra gap if an existing opening already meets it.",
+                                            ));
+                                            win32_int_edit(
+                                                ui,
+                                                "lp_dbl_margin_center",
+                                                &mut margin_center,
+                                                54.0,
+                                                0..=32767,
+                                            );
+                                        });
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            let mr_lbl = ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                let (irr, _) = ui.allocate_exact_size(
+                                                    vec2(14.0, 14.0),
+                                                    Sense::hover(),
+                                                );
+                                                paint_edge_margin_icon(ui.painter(), irr, false);
+                                                ui.label(
+                                                    egui::RichText::new(tr_en("Sağ", "Right"))
+                                                        .font(regular_font(10.0)),
+                                                );
+                                            })
+                                            .response;
+                                            mr_lbl.on_hover_text(tr_en(
+                                                "Parçanın sağ dış kenarından boş bırakılacak iğne sayısı (0 = varsayılan 2 iğne koruma; M1plus Eklentisi açıkken geçerlidir)",
+                                                "Needles left empty from the piece's right edge (0 = default 2-needle safety margin; applies with M1plus Add-on active)",
+                                            ));
+                                            win32_int_edit(
+                                                ui,
+                                                "lp_dbl_margin_right",
+                                                &mut margin_r,
+                                                54.0,
+                                                0..=32767,
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(4.0);
                                     win32_checkbox(
                                         ui,
                                         &mut seq_rs,
@@ -2104,7 +2162,7 @@ impl LinePropsDialogState {
                                     if dbl != prev_dbl {
                                         props.stitch_count = dbl.encode_to_stitch_count();
                                     }
-                                    if (margin_l, margin_r) != prev_margins
+                                    if (margin_l, margin_r, margin_center) != prev_margins
                                         || seq_rs != prev_seq_rs
                                     {
                                         if !(10..=177).contains(&props.stitch_count) {
@@ -2113,13 +2171,14 @@ impl LinePropsDialogState {
                                         let packed = DoublingSettings::pack_margins_and_seq(
                                             margin_l, margin_r, seq_rs,
                                         );
-                                        if packed != 0 {
-                                            self.working
-                                                .fade_out
-                                                .get_or_insert_with(
-                                                    stoll_kalip_editoru::model::FadeOutProps::default,
-                                                )
-                                                .offset_x = packed;
+                                        if packed != 0 || margin_center != 0 {
+                                            let fo = self.working.fade_out.get_or_insert_with(
+                                                stoll_kalip_editoru::model::FadeOutProps::default,
+                                            );
+                                            if raw_ox >= 0 {
+                                                fo.offset_x = packed;
+                                            }
+                                            fo.fill_offset_x = margin_center.clamp(0, 32767);
                                             self.working.ensure_child_slot(KanteChildSlot::FadeOut);
                                         } else {
                                             stoll_kalip_editoru::math::clear_doubling_margins_if_synthetic(
@@ -2185,46 +2244,48 @@ impl LinePropsDialogState {
                             }
                         },
                     );
-                    ui.add_space(3.0);
-                    ui.separator();
-                    ui.add_space(3.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(left_w, genel_bot_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_size(vec2(left_w, genel_bot_h));
-                            if is_multi && !addon_active {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(tr_en(
-                                            "Bu ayarların M1plus'ta çalışması için Ayarlar → M1plus Eklentisi'ni etkinleştirin.",
-                                            "To use these options in M1plus, enable Settings → M1plus Add-on.",
-                                        ))
-                                        .font(regular_font(9.5))
-                                        .color(Color32::from_rgb(0xB4, 0x53, 0x09)),
-                                    )
-                                    .wrap(),
-                                );
-                            } else if !is_multi {
-                                ui.add_enabled_ui(false, |ui| {
-                                    win32_int_edit(
-                                        ui,
-                                        "lp_reglan_stitch_cnt",
-                                        &mut props.stitch_count,
-                                        36.0,
-                                        0..=99,
+                    if !hide_genel_sep {
+                        ui.add_space(3.0);
+                        ui.separator();
+                        ui.add_space(3.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, genel_bot_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(vec2(left_w, genel_bot_h));
+                                if is_multi && !addon_active {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(tr_en(
+                                                "Bu ayarların M1plus'ta çalışması için Ayarlar → M1plus Eklentisi'ni etkinleştirin.",
+                                                "To use these options in M1plus, enable Settings → M1plus Add-on.",
+                                            ))
+                                            .font(regular_font(9.5))
+                                            .color(Color32::from_rgb(0xB4, 0x53, 0x09)),
+                                        )
+                                        .wrap(),
                                     );
-                                    ui.label(
-                                        egui::RichText::new(tr_en(
-                                            "İlmek sayısına, omuz Remayözleme uygula",
-                                            "Shoulder bind-off for stitch count",
-                                        ))
-                                        .font(regular_font(10.5)),
-                                    );
-                                });
-                            }
-                        },
-                    );
+                                } else if !is_multi {
+                                    ui.add_enabled_ui(false, |ui| {
+                                        win32_int_edit(
+                                            ui,
+                                            "lp_reglan_stitch_cnt",
+                                            &mut props.stitch_count,
+                                            36.0,
+                                            0..=99,
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(tr_en(
+                                                "İlmek sayısına, omuz Remayözleme uygula",
+                                                "Shoulder bind-off for stitch count",
+                                            ))
+                                            .font(regular_font(10.5)),
+                                        );
+                                    });
+                                }
+                            },
+                        );
+                    }
                 });
 
                 div_x = ui.cursor().left() + 4.0;
@@ -2269,23 +2330,38 @@ impl LinePropsDialogState {
                                     self.working.ensure_child_slot(KanteChildSlot::FadeOut);
                                 }
                             }
+                            if hide_genel_sep {
+                                ui.with_layout(
+                                    egui::Layout::bottom_up(egui::Align::Min),
+                                    |ui| {
+                                        ui.add_space(2.0);
+                                        win32_checkbox(
+                                            ui,
+                                            &mut props.use_module_color,
+                                            tr_en("Modül rengi kullan", "Use module color"),
+                                        );
+                                    },
+                                );
+                            }
                         },
                     );
-                    ui.add_space(3.0);
-                    ui.separator();
-                    ui.add_space(3.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(right_w, genel_bot_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_size(vec2(right_w, genel_bot_h));
-                            win32_checkbox(
-                                ui,
-                                &mut props.use_module_color,
-                                tr_en("Modül rengi kullan", "Use module color"),
-                            );
-                        },
-                    );
+                    if !hide_genel_sep {
+                        ui.add_space(3.0);
+                        ui.separator();
+                        ui.add_space(3.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(right_w, genel_bot_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(vec2(right_w, genel_bot_h));
+                                win32_checkbox(
+                                    ui,
+                                    &mut props.use_module_color,
+                                    tr_en("Modül rengi kullan", "Use module color"),
+                                );
+                            },
+                        );
+                    }
                 });
             });
             // Crisp vertical divider matching `222038.png`
@@ -4310,6 +4386,29 @@ fn paint_edge_margin_icon(painter: &egui::Painter, rect: Rect, from_left: bool) 
     }
 }
 
+/// Crisp 14×14 center-axis exclusion icon (`←|→`) matching `paint_edge_margin_icon`.
+fn paint_center_margin_icon(painter: &egui::Painter, rect: Rect) {
+    let col = colors::TEXT_BLACK;
+    let st = Stroke::new(1.3_f32, col);
+    let cy = rect.center().y.round() + 0.5;
+    let cx = rect.center().x.round() + 0.5;
+    let y0 = cy - 4.5;
+    let y1 = cy + 4.5;
+    painter.line_segment([pos2(cx, y0), pos2(cx, y1)], st);
+    // Left outward arrow
+    let lx0 = (rect.left() + 1.0).round() + 0.5;
+    let lx1 = cx - 2.0;
+    painter.line_segment([pos2(lx0, cy), pos2(lx1, cy)], st);
+    painter.line_segment([pos2(lx0 + 2.5, cy - 2.5), pos2(lx0, cy)], st);
+    painter.line_segment([pos2(lx0 + 2.5, cy + 2.5), pos2(lx0, cy)], st);
+    // Right outward arrow
+    let rx0 = cx + 2.0;
+    let rx1 = (rect.right() - 1.0).round() + 0.5;
+    painter.line_segment([pos2(rx0, cy), pos2(rx1, cy)], st);
+    painter.line_segment([pos2(rx1 - 2.5, cy - 2.5), pos2(rx1, cy)], st);
+    painter.line_segment([pos2(rx1 - 2.5, cy + 2.5), pos2(rx1, cy)], st);
+}
+
 fn np_index_combo(ui: &mut Ui, id_salt: &str, idx: &mut i32) {
     let label = if *idx <= 0 {
         "-".to_string()
@@ -5702,6 +5801,11 @@ impl RefLineSelectDialogState {
             self.initialized = false;
             return;
         };
+        let x_sign = crate::ui::grid_table::knitting_x_sign_for_element(
+            state.sign_mode,
+            side,
+            el,
+        );
         let line_count = el.lines(side).len();
         if line_count == 0 {
             *open = false;
@@ -5999,7 +6103,7 @@ impl RefLineSelectDialogState {
 
                                             let no_s = format!("{}", i + 1);
                                             let h_s = format!("{}", line.rows);
-                                            let w_s = format!("{}", line.stitches);
+                                            let w_s = format!("{}", line.stitches * x_sign);
                                             let cells: [&str; 7] = [
                                                 &no_s,
                                                 &h_s,

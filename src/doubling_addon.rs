@@ -92,7 +92,8 @@ const CAVE_RVA: u32 = 0x0012_1000;
 const CAVE_VA: u32 = IMAGE_BASE + CAVE_RVA;
 const CAVE_RAW_OFF: usize = 0x0011_b200;
 const CAVE_TOTAL_LEN: usize = 0x2000; // 8192 bytes in dedicated `.klpd` section, 0 relocs
-const MARKER_BYTES: &[u8; 8] = b"KLPD26\0\0";
+const MARKER_BYTES: &[u8; 8] = b"KLPD27\0\0";
+const MARKER_BYTES_V26: &[u8; 8] = b"KLPD26\0\0";
 const MARKER_BYTES_V25: &[u8; 8] = b"KLPD25\0\0";
 const MARKER_BYTES_V24: &[u8; 8] = b"KLPD24\0\0";
 const MARKER_BYTES_V23: &[u8; 8] = b"KLPD23\0\0";
@@ -304,6 +305,7 @@ fn file_has_any_klpd_marker(path: &Path) -> bool {
     matches!(
         read_marker_at_tail(path).as_ref(),
         Some(MARKER_BYTES)
+            | Some(MARKER_BYTES_V26)
             | Some(MARKER_BYTES_V25)
             | Some(MARKER_BYTES_V24)
             | Some(MARKER_BYTES_V23)
@@ -1001,6 +1003,100 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     a.call_abs(va_fetch_margins_mdv);
     a.emit(&[0x5f, 0x5e, 0xc3]); // pop edi, esi; ret
 
+    // ── fetch_center_margin(eax = caller_ebp, dl = is_right) -> eax = FillOffsetX (0..=32767) ──
+    // Reads `[Ausblenden] FillOffsetX` (total empty needles around center axis) via
+    // `m3mdv.dll!M3_MDV_Form_Attribute::GetFillOffset(gid, &fx, &fy)`. Zero globals, zero relocs.
+    let va_str_gfo = a.cur_va();
+    a.emit(b"?GetFillOffset@M3_MDV_Form_Attribute@@QBE_NJAAJ0@Z\0");
+
+    let va_fetch_center_mdv = a.cur_va();
+    a.emit(&[0x53, 0x51, 0x52, 0x56, 0x57]); // push ebx, ecx, edx, esi, edi
+    a.emit(&[0x0f, 0xb7, 0xff]); // movzx edi, di
+    a.emit(&[0x85, 0xff]);
+    let jcg_z1 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x85, 0xf6]);
+    let jcg_z2 = a.jmp_placeholder(&[0x0f, 0x84]);
+    // PIC delta: ebx = actual_base
+    a.emit(&[0xe8, 0x00, 0x00, 0x00, 0x00]);
+    let va_cg_pic = a.cur_va();
+    a.emit(&[0x5b]);
+    a.emit(&[0x81, 0xeb]); a.emit_u32(va_cg_pic - IMAGE_BASE);
+    // GetSubobj -> GetShapeIdx(0x13) -> GetFormAttribute -> GetGroupID
+    a.emit(&[0x89, 0xf1]);
+    a.emit(&[0xff, 0x93]); a.emit_u32(IAT_GET_SUBOBJ - IMAGE_BASE);
+    a.emit(&[0x85, 0xc0]);
+    let jcg_z3 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x6a, 0x13, 0x89, 0xc1]);
+    a.emit(&[0xff, 0x93]); a.emit_u32(IAT_GET_SHAPE_IDX - IMAGE_BASE);
+    a.emit(&[0x3c, 0xff]);
+    let jcg_z4 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x0f, 0xb6, 0xc0, 0x50, 0x89, 0xf1]);
+    a.emit(&[0xff, 0x93]); a.emit_u32(IAT_GET_FORM_ATTR - IMAGE_BASE);
+    a.emit(&[0x85, 0xc0]);
+    let jcg_z5 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x89, 0xc6]); // esi = form_attr*
+    a.emit(&[0x6a, 0x00, 0x89, 0xe0, 0x50, 0x57, 0x89, 0xf1]);
+    a.emit(&[0xff, 0x93]); a.emit_u32(IAT_GET_GROUP_ID - IMAGE_BASE);
+    a.emit(&[0x5f]); // edi = gid
+    a.emit(&[0x84, 0xc0]);
+    let jcg_z6 = a.jmp_placeholder(&[0x0f, 0x84]);
+    // Resolve GetFillOffset from loaded m3mdv.dll
+    a.emit(&[0x8d, 0x83]); a.emit_u32(va_str_m3mdv - IMAGE_BASE);
+    a.emit(&[0x50]);
+    a.emit(&[0xff, 0x93]); a.emit_u32(IAT_GET_MODULE_HANDLE_A - IMAGE_BASE);
+    a.emit(&[0x85, 0xc0]);
+    let jcg_z7 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x8d, 0x8b]); a.emit_u32(va_str_gfo - IMAGE_BASE);
+    a.emit(&[0x51, 0x50]);
+    a.emit(&[0xff, 0x93]); a.emit_u32(IAT_GET_PROC_ADDRESS - IMAGE_BASE);
+    a.emit(&[0x85, 0xc0]);
+    let jcg_z8 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x89, 0xc3]); // ebx = GetFillOffset
+    // fy = 0; fx = 0; ok = form_attr->GetFillOffset(gid, &fx, &fy) (__thiscall, cleans 12 bytes)
+    a.emit(&[0x6a, 0x00, 0x89, 0xe2]); // push 0 (fy); mov edx, esp (&fy)
+    a.emit(&[0x6a, 0x00, 0x89, 0xe0]); // push 0 (fx); mov eax, esp (&fx)
+    a.emit(&[0x52, 0x50, 0x57, 0x89, 0xf1]); // push edx; push eax; push edi; mov ecx, esi
+    a.emit(&[0xff, 0xd3]); // call ebx
+    a.emit(&[0x59, 0x5a]); // pop ecx (fx); pop edx (fy)
+    a.emit(&[0x84, 0xc0]);
+    let jcg_z9 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x85, 0xc9]); // test ecx, ecx
+    let jcg_z10 = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x81, 0xf9, 0xff, 0x7f, 0x00, 0x00]); // cmp ecx, 32767
+    let jcg_ok = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0xb9, 0xff, 0x7f, 0x00, 0x00]); // mov ecx, 32767
+    let va_cg_ok = a.cur_va();
+    a.patch_rel(jcg_ok, va_cg_ok);
+    a.emit(&[0x89, 0xc8]); // eax = ecx
+    let jcg_done = a.jmp_placeholder(&[0xe9]);
+    let va_cg_z = a.cur_va();
+    for p in [
+        jcg_z1, jcg_z2, jcg_z3, jcg_z4, jcg_z5, jcg_z6, jcg_z7, jcg_z8, jcg_z9, jcg_z10,
+    ] {
+        a.patch_rel(p, va_cg_z);
+    }
+    a.emit(&[0x31, 0xc0]);
+    let va_cg_done = a.cur_va();
+    a.patch_rel(jcg_done, va_cg_done);
+    a.emit(&[0x5f, 0x5e, 0x5a, 0x59, 0x5b, 0xc3]);
+
+    let va_fetch_center_margin = a.cur_va();
+    a.emit(&[0x56, 0x57]); // push esi, edi
+    a.emit(&[0x89, 0xc6]); // mov esi, eax (caller_ebp)
+    a.emit(&[0x8b, 0xbe]); a.emit_i32(-0x6084);
+    a.emit(&[0x84, 0xd2]); // test dl, dl
+    let jcg_r = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x8b, 0xbc, 0x3e]); a.emit_i32(-0x584c); // Left edge_idx
+    let jcg_he = a.jmp_placeholder(&[0xe9]);
+    let va_cg_r = a.cur_va();
+    a.patch_rel(jcg_r, va_cg_r);
+    a.emit(&[0x8b, 0xbc, 0x3e]); a.emit_i32(-0x384c); // Right edge_idx
+    let va_cg_he = a.cur_va();
+    a.patch_rel(jcg_he, va_cg_he);
+    a.emit(&[0x8b, 0xb6]); a.emit_i32(-0x60a4); // mov esi, [esi - 0x60a4] (M3_Mdv*)
+    a.call_abs(va_fetch_center_mdv);
+    a.emit(&[0x5f, 0x5e, 0xc3]); // pop edi, esi; ret
+
     // ── Helper: cov_hook (dl = is_right) ──
     let va_cov_l = a.cur_va();
     a.emit(&[0xb2, 0x00]); // mov dl, 0
@@ -1230,7 +1326,7 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     // Preserves ebx, ecx, edx, esi, edi, ebp. Zero globals, zero relocations.
     let va_spread_pos = a.cur_va();
     a.emit(&[0x53, 0x51, 0x52, 0x56, 0x57, 0x55]); // push ebx, ecx, edx, esi, edi, ebp
-    a.emit(&[0x81, 0xec]); a.emit_u32(0x80); // sub esp, 128
+    a.emit(&[0x81, 0xec]); a.emit_u32(0x90); // sub esp, 144 (0x80..0x8c for center gap)
     a.emit(&[0x89, 0xe5]); // mov ebp, esp (local frame)
     a.emit(&[0x89, 0xc3]); // mov ebx, eax (caller_ebp)
     a.emit(&[0x0f, 0xb6, 0xc2, 0x89, 0x45, 0x00]); // [ebp+0x00] = is_right
@@ -1244,6 +1340,10 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     a.emit(&[0xc7, 0x45, 0x60, 0x00, 0x00, 0x00, 0x00]); // [ebp+0x60] = W_opp = 0
     a.emit(&[0xc7, 0x45, 0x64, 0x00, 0x00, 0x00, 0x00]); // [ebp+0x64] = dx_cur = 0
     a.emit(&[0xc7, 0x45, 0x68, 0x00, 0x00, 0x00, 0x00]); // [ebp+0x68] = dx_opp = 0
+    a.emit(&[0xc7, 0x85]); a.emit_u32(0x80); a.emit_u32(0); // [ebp+0x80] = center_gap = 0
+    a.emit(&[0xc7, 0x85]); a.emit_u32(0x84); a.emit_u32(0); // [ebp+0x84] = existing_gap = 0
+    a.emit(&[0xc7, 0x85]); a.emit_u32(0x88); a.emit_u32(0); // [ebp+0x88] = req_sl = 0
+    a.emit(&[0xc7, 0x85]); a.emit_u32(0x8c); a.emit_u32(0); // [ebp+0x8c] = req_sr = 0
 
     // Fetch physical left/right exclusion margins packed in `[Ausblenden] OffsetX`.
     // [ebp+0x40] = m_left_eff, [ebp+0x44] = m_right_eff, [ebp+0x48] = has_custom.
@@ -1273,6 +1373,11 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     let va_mr_ok = a.cur_va();
     a.patch_rel(jsp_mr_ok, va_mr_ok);
     a.emit(&[0x89, 0x4d, 0x44]); // [ebp+0x44] = m_right_eff
+
+    // Fetch total center exclusion gap from `[Ausblenden] FillOffsetX` (0 = disabled -> KLPD26 behavior).
+    a.emit(&[0x89, 0xd8, 0x8a, 0x55, 0x00]); // mov eax, ebx; mov dl, [ebp+0]
+    a.call_abs(va_fetch_center_margin);
+    a.emit(&[0x89, 0x85]); a.emit_u32(0x80); // [ebp+0x80] = center_gap
 
     // Load side bounds, dx, opp width/dx, and full_span flag
     a.emit(&[0x8b, 0xbb]); a.emit_i32(-0x6084); // mov edi, [ebx - 0x6084]
@@ -1347,8 +1452,26 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
         a.patch_rel(p, va_sp_lexp_full);
     }
     a.emit(&[0xc7, 0x45, 0x3c, 0x01, 0x00, 0x00, 0x00]); // full_span = 1
+    let jsp_lexp_skip_gap = a.jmp_placeholder(&[0xe9]);
+    let va_sp_lexp_done2 = a.cur_va();
+    a.patch_rel(jsp_lexp_done2, va_sp_lexp_done2);
+    // Same-seg active Right: existing_gap = max(0, E_R - W_R - E_L) == max(0, S_R - E_L - 1)
+    a.emit(&[0x8b, 0x84, 0x3b]); a.emit_i32(-0x3858); // E_R
+    a.emit(&[0x2b, 0x84, 0x3b]); a.emit_i32(-0x3854); // - W_R
+    a.emit(&[0x2b, 0x45, 0x10]); // - E_L
+    a.emit(&[0x85, 0xc0]);
+    let jlg2_s = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x89, 0x85]); a.emit_u32(0x84);
+    let jlg2_d = a.jmp_placeholder(&[0xe9]);
+    let va_sp_lexp_done3 = a.cur_va();
+    a.patch_rel(jsp_lexp_done3, va_sp_lexp_done3);
+    a.patch_rel(jsp_lexp_dual, va_sp_lexp_done3);
+    // esi holds S_R (or S_R_sib): existing_gap = max(0, S_R - E_L - 1)
+    a.emit(&[0x89, 0xf0, 0x2b, 0x45, 0x10, 0x48, 0x85, 0xc0]);
+    let jlg3_s = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x89, 0x85]); a.emit_u32(0x84);
     let va_sp_lexp_done = a.cur_va();
-    for p in [jsp_lexp_done2, jsp_lexp_done3, jsp_lexp_dual] {
+    for p in [jsp_lexp_skip_gap, jlg2_s, jlg2_d, jlg3_s] {
         a.patch_rel(p, va_sp_lexp_done);
     }
     a.emit(&[0x8b, 0x83]); a.emit_i32(-0x60bc); a.emit(&[0x89, 0x45, 0x18]); // N
@@ -1421,8 +1544,26 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
         a.patch_rel(p, va_sp_rexp_full);
     }
     a.emit(&[0xc7, 0x45, 0x3c, 0x01, 0x00, 0x00, 0x00]); // full_span = 1
+    let jsp_rexp_skip_gap = a.jmp_placeholder(&[0xe9]);
+    let va_sp_rexp_done2 = a.cur_va();
+    a.patch_rel(jsp_rexp_done2, va_sp_rexp_done2);
+    // Same-seg active Left: existing_gap = max(0, S_R - S_L - W_L) == max(0, S_R - E_L - 1)
+    a.emit(&[0x8b, 0x45, 0x0c]); // S_R
+    a.emit(&[0x2b, 0x84, 0x3b]); a.emit_i32(-0x5858); // - S_L
+    a.emit(&[0x2b, 0x84, 0x3b]); a.emit_i32(-0x5854); // - W_L
+    a.emit(&[0x85, 0xc0]);
+    let jrg2_s = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x89, 0x85]); a.emit_u32(0x84);
+    let jrg2_d = a.jmp_placeholder(&[0xe9]);
+    let va_sp_rexp_done3 = a.cur_va();
+    a.patch_rel(jsp_rexp_done3, va_sp_rexp_done3);
+    a.patch_rel(jsp_rexp_dual, va_sp_rexp_done3);
+    // esi holds E_L + 2 (or E_L_sib + 2): existing_gap = max(0, S_R - esi + 1)
+    a.emit(&[0x8b, 0x45, 0x0c, 0x29, 0xf0, 0x40, 0x85, 0xc0]);
+    let jrg3_s = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x89, 0x85]); a.emit_u32(0x84);
     let va_sp_rexp_done = a.cur_va();
-    for p in [jsp_rexp_done2, jsp_rexp_done3, jsp_rexp_dual] {
+    for p in [jsp_rexp_skip_gap, jrg2_s, jrg2_d, jrg3_s] {
         a.patch_rel(p, va_sp_rexp_done);
     }
     a.emit(&[0x8b, 0x83]); a.emit_i32(-0x6094); a.emit(&[0x89, 0x45, 0x18]); // N
@@ -1479,6 +1620,9 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     a.patch_rel(jsp_kr2, va_sp_rule_ready);
     a.patch_rel(jsp_kr3, va_sp_rule_ready);
     a.emit(&[0xc7, 0x45, 0x34, 0x00, 0x00, 0x00, 0x00]); // att = 0
+    // If center_gap (`[ebp+0x80]`) == 0, run 100% untouched KLPD26 path.
+    a.emit(&[0x83, 0xbd]); a.emit_u32(0x80); a.emit(&[0x00]);
+    let jcg_active = a.jmp_placeholder(&[0x0f, 0x8f]);
     a.emit(&[0x83, 0x7d, 0x3c, 0x00]); // full_span == 0 -> dual-sided
     let jsp_single_att = a.jmp_placeholder(&[0x0f, 0x85]);
 
@@ -1797,6 +1941,195 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
     a.patch_rel(jsp_have_bounds, va_sp_have_bounds);
     a.patch_rel(jsa_fit, va_sp_have_bounds);
     a.patch_rel(jsa_fit_f, va_sp_have_bounds);
+    let jcg_hb_skip = a.jmp_placeholder(&[0xe9]);
+
+    // ── Center-axis exclusion solver (`KLPD27`, Option A total gap in `[ebp+0x80]`) ──
+    // Both dual-sided and single-sided paths clip the inner edge strictly outside the center
+    // gap (`[L_hi + 1 .. R_lo - 1]`, exact `center_gap` needles empty) so not even `shift`
+    // (`-3..=+3`) can invade the center zone. Outer margins retry `m_eff -> 2 -> 0`, and if
+    // still tight with `gmin > 1`, drop to `Auto (gmin=1, d=1)` while keeping the center gap.
+    let va_cg_active = a.cur_va();
+    a.patch_rel(jcg_active, va_cg_active);
+    a.emit(&[0x83, 0x7d, 0x3c, 0x00]); // full_span?
+    let jcg_single = a.jmp_placeholder(&[0x0f, 0x85]);
+
+    // Dual-sided (`full_span == 0`): need = max(0, center_gap - existing_gap)
+    a.emit(&[0x8b, 0x85]); a.emit_u32(0x80); // center_gap
+    a.emit(&[0x2b, 0x85]); a.emit_u32(0x84); // - existing_gap
+    a.emit(&[0x85, 0xc0]);
+    let jcg_n0 = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x89, 0xc1, 0xd1, 0xe9]); // ecx = req_sl = need / 2
+    a.emit(&[0x29, 0xc8]); // eax = req_sr = need - req_sl
+    a.emit(&[0x89, 0x8d]); a.emit_u32(0x88); // [ebp+0x88] = req_sl
+    a.emit(&[0x89, 0x85]); a.emit_u32(0x8c); // [ebp+0x8c] = req_sr
+    let va_cg_n0 = a.cur_va();
+    a.patch_rel(jcg_n0, va_cg_n0);
+    a.emit(&[0x83, 0x7d, 0x00, 0x00]); // is_right?
+    let jcg_dr = a.jmp_placeholder(&[0x0f, 0x85]);
+    // Left wing: E' = max(S, E - req_sl)
+    a.emit(&[0x8b, 0x45, 0x10, 0x2b, 0x85]); a.emit_u32(0x88);
+    a.emit(&[0x3b, 0x45, 0x0c]);
+    let jcg_dl_ok = a.jmp_placeholder(&[0x0f, 0x8d]);
+    a.emit(&[0x8b, 0x45, 0x0c]);
+    let va_cg_dl_ok = a.cur_va();
+    a.patch_rel(jcg_dl_ok, va_cg_dl_ok);
+    a.emit(&[0x89, 0x45, 0x10]);
+    let jcg_d_go = a.jmp_placeholder(&[0xe9]);
+    // Right wing: S' = min(E, S + req_sr)
+    let va_cg_dr = a.cur_va();
+    a.patch_rel(jcg_dr, va_cg_dr);
+    a.emit(&[0x8b, 0x45, 0x0c, 0x03, 0x85]); a.emit_u32(0x8c);
+    a.emit(&[0x3b, 0x45, 0x10]);
+    let jcg_dr_ok = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0x8b, 0x45, 0x10]);
+    let va_cg_dr_ok = a.cur_va();
+    a.patch_rel(jcg_dr_ok, va_cg_dr_ok);
+    a.emit(&[0x89, 0x45, 0x0c]);
+    let jcg_d_go2 = a.jmp_placeholder(&[0xe9]);
+
+    // Single-sided / full-span (`full_span == 1`): mid = (S + E + 1) >> 1
+    let va_cg_single = a.cur_va();
+    a.patch_rel(jcg_single, va_cg_single);
+    a.emit(&[0x8b, 0x45, 0x0c, 0x03, 0x45, 0x10, 0x40, 0xd1, 0xf8]); // eax = mid
+    a.emit(&[0x8b, 0x8d]); a.emit_u32(0x80); // ecx = center_gap
+    a.emit(&[0x89, 0xca, 0xd1, 0xe9]); // ecx = half_l = gap / 2, edx = gap
+    a.emit(&[0x29, 0xca]); // edx = half_r = gap - half_l
+    a.emit(&[0x89, 0xc6, 0x29, 0xce, 0x4e]); // esi = L_hi = mid - half_l - 1
+    a.emit(&[0x8d, 0x3c, 0x10]); // edi = R_lo = mid + half_r
+    // Check valid_l (L_hi >= S) and valid_r (R_lo <= E)
+    a.emit(&[0x3b, 0x75, 0x0c]); // cmp L_hi, S
+    let jcg_vl_no = a.jmp_placeholder(&[0x0f, 0x8c]);
+    a.emit(&[0x3b, 0x7d, 0x10]); // cmp R_lo, E
+    let jcg_only_l = a.jmp_placeholder(&[0x0f, 0x8f]);
+    // Both wings valid!
+    a.emit(&[0x83, 0x7d, 0x18, 0x01]); // cmp N, 1
+    let jcg_s_ngt1 = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x83, 0x7d, 0x00, 0x00]); // N == 1: Left -> [S, L_hi], Right -> [R_lo, E]
+    let jcg_n1_use_r = a.jmp_placeholder(&[0x0f, 0x85]);
+    let jcg_n1_use_l = a.jmp_placeholder(&[0xe9]);
+    let va_cg_s_ngt1 = a.cur_va();
+    a.patch_rel(jcg_s_ngt1, va_cg_s_ngt1);
+    // Split N >= 2: n_left = N / 2 (eax), n_right = N - n_left (ecx)
+    a.emit(&[0x8b, 0x45, 0x18, 0x89, 0xc1, 0xd1, 0xe8, 0x29, 0xc1]);
+    a.emit(&[0x83, 0x7d, 0x00, 0x00]); // orig is_right?
+    let jcg_s_orig_r = a.jmp_placeholder(&[0x0f, 0x85]);
+    // orig is_right == 0: j < n_right -> Right wing [R_lo, E], else Left wing [S, L_hi]
+    a.emit(&[0x3b, 0x4d, 0x1c]); // cmp n_right, j (j < n_right <=> n_right > j)
+    let jcg_sl_to_r = a.jmp_placeholder(&[0x0f, 0x8f]);
+    a.emit(&[0x29, 0x4d, 0x1c]); // j' = j - n_right
+    a.emit(&[0x89, 0x45, 0x18]); // N' = n_left
+    let jcg_pick_l1 = a.jmp_placeholder(&[0xe9]);
+    let va_cg_sl_to_r = a.cur_va();
+    a.patch_rel(jcg_sl_to_r, va_cg_sl_to_r);
+    a.emit(&[0x89, 0x4d, 0x18]); // N' = n_right
+    let jcg_pick_r1 = a.jmp_placeholder(&[0xe9]);
+    // orig is_right == 1: j < n_left -> Left wing [S, L_hi], else Right wing [R_lo, E]
+    let va_cg_s_orig_r = a.cur_va();
+    a.patch_rel(jcg_s_orig_r, va_cg_s_orig_r);
+    a.emit(&[0x3b, 0x45, 0x1c]); // cmp n_left, j (j < n_left <=> n_left > j)
+    let jcg_sr_to_l = a.jmp_placeholder(&[0x0f, 0x8f]);
+    a.emit(&[0x29, 0x45, 0x1c]); // j' = j - n_left
+    a.emit(&[0x89, 0x4d, 0x18]); // N' = n_right
+    let jcg_pick_r2 = a.jmp_placeholder(&[0xe9]);
+    let va_cg_sr_to_l = a.cur_va();
+    a.patch_rel(jcg_sr_to_l, va_cg_sr_to_l);
+    a.emit(&[0x89, 0x45, 0x18]); // N' = n_left
+    let jcg_pick_l2 = a.jmp_placeholder(&[0xe9]);
+
+    let va_cg_vl_no = a.cur_va();
+    a.patch_rel(jcg_vl_no, va_cg_vl_no);
+    a.emit(&[0x3b, 0x7d, 0x10]); // cmp R_lo, E
+    let jcg_neither = a.jmp_placeholder(&[0x0f, 0x8f]); // neither wing fits!
+    a.patch_rel(jcg_neither, va_sp_single_att);
+    // Only Right wing valid -> fall through to va_cg_pick_r
+    let va_cg_pick_r = a.cur_va();
+    for p in [jcg_n1_use_r, jcg_pick_r1, jcg_pick_r2] {
+        a.patch_rel(p, va_cg_pick_r);
+    }
+    a.emit(&[0x89, 0x7d, 0x0c]); // S' = R_lo
+    a.emit(&[0xc7, 0x45, 0x00, 0x01, 0x00, 0x00, 0x00]); // is_right = 1
+    let jcg_r_go = a.jmp_placeholder(&[0xe9]);
+
+    let va_cg_pick_l = a.cur_va();
+    for p in [jcg_only_l, jcg_n1_use_l, jcg_pick_l1, jcg_pick_l2] {
+        a.patch_rel(p, va_cg_pick_l);
+    }
+    a.emit(&[0x89, 0x75, 0x10]); // E' = L_hi
+    a.emit(&[0xc7, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00]); // is_right = 0
+
+    // Shared outer-margin fit loop keeping inner boundary (center gap) locked!
+    let va_cg_fit_init = a.cur_va();
+    for p in [jcg_d_go, jcg_d_go2, jcg_r_go] {
+        a.patch_rel(p, va_cg_fit_init);
+    }
+    a.emit(&[0xc7, 0x45, 0x3c, 0x00, 0x00, 0x00, 0x00]); // full_span = 0
+    a.emit(&[0xc7, 0x45, 0x2c, 0x00, 0x00, 0x00, 0x00]); // g_all = 0
+    a.emit(&[0xc7, 0x45, 0x34, 0x00, 0x00, 0x00, 0x00]); // att = 0
+    let va_cg_fit_loop = a.cur_va();
+    a.emit(&[0x8b, 0x45, 0x34]); // att
+    a.emit(&[0x85, 0xc0]);
+    let jcg_a0 = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0x83, 0xf8, 0x01]);
+    let jcg_a1 = a.jmp_placeholder(&[0x0f, 0x84]);
+    // att == 2: outer = 0
+    a.emit(&[0x31, 0xc0]);
+    let jcg_a_ok3 = a.jmp_placeholder(&[0xe9]);
+    let va_cg_a0 = a.cur_va();
+    a.patch_rel(jcg_a0, va_cg_a0);
+    a.emit(&[0x83, 0x7d, 0x00, 0x00]);
+    let jcg_a0_r = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x8b, 0x45, 0x40]); // m_left_eff
+    let jcg_a_ok1 = a.jmp_placeholder(&[0xe9]);
+    let va_cg_a0_r = a.cur_va();
+    a.patch_rel(jcg_a0_r, va_cg_a0_r);
+    a.emit(&[0x8b, 0x45, 0x44]); // m_right_eff
+    let jcg_a_ok1b = a.jmp_placeholder(&[0xe9]);
+    let va_cg_a1 = a.cur_va();
+    a.patch_rel(jcg_a1, va_cg_a1);
+    a.emit(&[0x83, 0x7d, 0x48, 0x00]); // has_custom?
+    let jcg_a1_def = a.jmp_placeholder(&[0x0f, 0x84]);
+    a.emit(&[0xb8, 0x02, 0x00, 0x00, 0x00]); // custom retry outer = 2
+    let jcg_a_ok2 = a.jmp_placeholder(&[0xe9]);
+    let va_cg_a1_def = a.cur_va();
+    a.patch_rel(jcg_a1_def, va_cg_a1_def);
+    a.emit(&[0xc7, 0x45, 0x34, 0x02, 0x00, 0x00, 0x00]); // skip straight to att = 2
+    a.emit(&[0x31, 0xc0]);
+    let va_cg_a_ok = a.cur_va();
+    for p in [jcg_a_ok1, jcg_a_ok1b, jcg_a_ok2, jcg_a_ok3] {
+        a.patch_rel(p, va_cg_a_ok);
+    }
+    a.emit(&[0x83, 0x7d, 0x00, 0x00]);
+    let jcg_set_r = a.jmp_placeholder(&[0x0f, 0x85]);
+    a.emit(&[0x89, 0x45, 0x20, 0xc7, 0x45, 0x30, 0x00, 0x00, 0x00, 0x00]); // Left: m_lo=outer, m_hi=0
+    let jcg_set_d = a.jmp_placeholder(&[0xe9]);
+    let va_cg_set_r = a.cur_va();
+    a.patch_rel(jcg_set_r, va_cg_set_r);
+    a.emit(&[0xc7, 0x45, 0x20, 0x00, 0x00, 0x00, 0x00, 0x89, 0x45, 0x30]); // Right: m_lo=0, m_hi=outer
+    let va_cg_set_d = a.cur_va();
+    a.patch_rel(jcg_set_d, va_cg_set_d);
+    // Check L = (E' - m_hi) - (S' + m_lo) >= (N' - 1) * gmin
+    a.emit(&[0x8b, 0x4d, 0x10, 0x2b, 0x4d, 0x30]); // hi
+    a.emit(&[0x8b, 0x45, 0x0c, 0x03, 0x45, 0x20]); // lo
+    a.emit(&[0x29, 0xc1]); // ecx = L
+    a.emit(&[0x8b, 0x45, 0x18, 0x48, 0x0f, 0xaf, 0x45, 0x24]); // eax = (N' - 1) * gmin
+    a.emit(&[0x39, 0xc1]); // cmp L, req
+    let jcg_fit_ok = a.jmp_placeholder(&[0x0f, 0x8d]);
+    a.emit(&[0x83, 0x7d, 0x34, 0x02]); // att < 2?
+    let jcg_fit_inc = a.jmp_placeholder(&[0x0f, 0x8c]);
+    a.emit(&[0x83, 0x7d, 0x24, 0x01]); // already Auto?
+    let jcg_fit_force = a.jmp_placeholder(&[0x0f, 0x8e]);
+    a.emit(&[0xc7, 0x45, 0x24, 0x01, 0x00, 0x00, 0x00, 0xc7, 0x45, 0x28, 0x01, 0x00, 0x00, 0x00]);
+    a.emit(&[0xc7, 0x45, 0x34, 0x00, 0x00, 0x00, 0x00]);
+    a.jmp_abs(va_cg_fit_loop);
+    let va_cg_fit_inc = a.cur_va();
+    a.patch_rel(jcg_fit_inc, va_cg_fit_inc);
+    a.emit(&[0xff, 0x45, 0x34]);
+    a.jmp_abs(va_cg_fit_loop);
+
+    let va_cg_hb_go = a.cur_va();
+    for p in [jcg_hb_skip, jcg_fit_ok, jcg_fit_force] {
+        a.patch_rel(p, va_cg_hb_go);
+    }
     a.emit(&[0x8b, 0x45, 0x0c, 0x03, 0x45, 0x20, 0x89, 0x45, 0x50]); // lo = S + m_lo -> [ebp+0x50]
     a.emit(&[0x8b, 0x4d, 0x10, 0x2b, 0x4d, 0x30, 0x89, 0x4d, 0x54]); // hi = E - m_hi -> [ebp+0x54]
     a.emit(&[0x29, 0xc1, 0x89, 0x4d, 0x58]); // L = hi - lo -> [ebp+0x58]
@@ -1939,7 +2272,7 @@ pub fn patch_kaw_utils_bytes(orig: &[u8]) -> Result<Vec<u8>, String> {
 
     let va_sp_epi = a.cur_va();
     a.patch_rel(jsp_epi1, va_sp_epi);
-    a.emit(&[0x81, 0xc4]); a.emit_u32(0x80); // add esp, 128
+    a.emit(&[0x81, 0xc4]); a.emit_u32(0x90); // add esp, 144
     a.emit(&[0x5d, 0x5f, 0x5e, 0x5a, 0x59, 0x5b, 0xc3]); // pop ebp, edi, esi, edx, ecx, ebx; ret
 
     // ── par_hook_l & par_hook_r (equal-spread engine when checked; clean fallback when unchecked) ──
@@ -2884,6 +3217,13 @@ mod tests {
                 .windows(rack_bits_pat.len())
                 .any(|w| w == rack_bits_pat),
             "expected rack_idx packing in emit_par_hook"
+        );
+        let gfo_str = b"?GetFillOffset@M3_MDV_Form_Attribute@@QBE_NJAAJ0@Z\0";
+        assert!(
+            patched[CAVE_RAW_OFF..CAVE_RAW_OFF + CAVE_TOTAL_LEN]
+                .windows(gfo_str.len())
+                .any(|w| w == gfo_str),
+            "expected GetFillOffset symbol string in .klpd section"
         );
         // Verify margin merge sites remain 100% original (replaced by equal-spread par hooks).
         assert!(bytes_match_at(&patched, SITE_L_MARGIN, SIG_L_MARGIN));

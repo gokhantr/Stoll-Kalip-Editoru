@@ -4821,12 +4821,25 @@ fn commit_line_cell_edit(
         if matches!(col, LineCol::Rows | LineCol::Stitches) {
             if let Some(el) = doc.elements.get_mut(elem_idx) {
                 if let Some(l) = el.lines_mut(side).get_mut(row_idx) {
-                    let pref = if l.function.to_id() == 2 {
-                        directive_steps.1
-                    } else {
-                        directive_steps.0
-                    };
-                    apply_stufung_for_directives(l, pref, directive_steps.2, true);
+                    let (pref_x, pref_y) =
+                        if l.last_line > 0 || l.change_attrib > 0 || l.default_used > 0 {
+                            (
+                                if l.function.to_id() == 2 {
+                                    l.change_attrib
+                                } else {
+                                    l.last_line
+                                },
+                                l.default_used,
+                            )
+                        } else {
+                            let px = if l.function.to_id() == 2 {
+                                directive_steps.1
+                            } else {
+                                directive_steps.0
+                            };
+                            (px, directive_steps.2)
+                        };
+                    apply_stufung_for_directives(l, pref_x, pref_y, true);
                 }
             }
         }

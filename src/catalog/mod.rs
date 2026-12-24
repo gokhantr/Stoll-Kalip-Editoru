@@ -1894,7 +1894,8 @@ fn load_module_file_inner(
             };
             let count = u32::from_le_bytes(cnt_bytes) as usize;
             if count > 0 {
-                let entry_off = 44 + (count - 1) * 36;
+                // Stoll stores newest active version at index 0 (oldest at `count - 1`).
+                let entry_off = 44;
                 if vlist.len() >= entry_off + 36 {
                     let Some(target_guid) = decode_win_guid(&vlist[entry_off + 16..entry_off + 32]) else {
                         return ModuleLoadOutcome::Missing;
@@ -2271,7 +2272,7 @@ mod tests {
 
         let end0 = cat.modules_for_category_and_structure(ModuleCategory::End, 0);
         assert_eq!(end0.len(), 2);
-        assert_eq!(end0[0].name, "ORTA- ISARET");
+        assert_eq!(end0[0].name, "ORTA- ISARET_2MAY");
         assert_eq!(end0[1].name, "ORTA- ISARET_4MAY");
         assert!(cat.modules_for_category_and_structure(ModuleCategory::End, 1).is_empty());
 
