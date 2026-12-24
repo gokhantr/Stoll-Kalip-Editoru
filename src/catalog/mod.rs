@@ -215,6 +215,7 @@ mod win_reg {
     const HKEY_CURRENT_USER: Hkey = 0x8000_0001usize as Hkey;
     const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002usize as Hkey;
     const KEY_READ: u32 = 0x0002_0019;
+    const KEY_SET_VALUE: u32 = 0x0002;
     const ERROR_SUCCESS: Lstatus = 0;
     const REG_SZ: u32 = 1;
     const REG_EXPAND_SZ: u32 = 2;
@@ -246,6 +247,14 @@ mod win_reg {
             data: *mut u8,
             cb_data: *mut u32,
         ) -> Lstatus;
+        fn RegSetValueExW(
+            hkey: Hkey,
+            value_name: *const u16,
+            reserved: u32,
+            val_type: u32,
+            data: *const u8,
+            cb_data: u32,
+        ) -> Lstatus;
         fn RegCloseKey(hkey: Hkey) -> Lstatus;
     }
 
@@ -262,6 +271,34 @@ mod win_reg {
         } else {
             None
         }
+    }
+
+    fn open_key_rw(root: Hkey, subkey: &str) -> Option<Hkey> {
+        let wide = to_wide(subkey);
+        let mut h: Hkey = std::ptr::null_mut();
+        let rc = unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_READ | KEY_SET_VALUE, &mut h) };
+        if rc == ERROR_SUCCESS && !h.is_null() {
+            Some(h)
+        } else {
+            None
+        }
+    }
+
+    fn set_string(hkey: Hkey, name: &str, value: &str) -> bool {
+        let name_w = to_wide(name);
+        let val_w = to_wide(value);
+        let byte_len = (val_w.len() * std::mem::size_of::<u16>()) as u32;
+        let rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                name_w.as_ptr(),
+                0,
+                REG_SZ,
+                val_w.as_ptr() as *const u8,
+                byte_len,
+            )
+        };
+        rc == ERROR_SUCCESS
     }
 
     fn enum_subkeys(hkey: Hkey) -> Vec<String> {
@@ -371,6 +408,143 @@ mod win_reg {
             }
         }
         out
+    }
+
+    pub fn query_formen_dir(preferred_ver: Option<&str>) -> Option<PathBuf> {
+        let m1_key = open_key(HKEY_CURRENT_USER, r"SOFTWARE\Stoll\M1Plus")?;
+        let mut result: Option<PathBuf> = None;
+
+        if let Some(pref) = preferred_ver {
+            let dir_subkey = format!(r"{pref}\Directories");
+            if let Some(dir_key) = open_key(m1_key, &dir_subkey) {
+                if let Some(s) = query_string(dir_key, "FormenDir") {
+                    let p = PathBuf::from(s.trim_end_matches(['\\', '/']));
+                    if p.is_dir() {
+                        result = Some(p);
+                    }
+                }
+                unsafe {
+                    RegCloseKey(dir_key);
+                }
+            }
+        }
+
+        if result.is_none() {
+            let mut vers: Vec<(Vec<u32>, String)> = enum_subkeys(m1_key)
+                .into_iter()
+                .filter(|v| !v.is_empty() && v != "%s")
+                .map(|v| (super::parse_m1_version_key(&v), v))
+                .collect();
+            vers.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            for (_, ver) in vers {
+                let dir_subkey = format!(r"{ver}\Directories");
+                if let Some(dir_key) = open_key(m1_key, &dir_subkey) {
+                    if let Some(s) = query_string(dir_key, "FormenDir") {
+                        let p = PathBuf::from(s.trim_end_matches(['\\', '/']));
+                        if p.is_dir() {
+                            result = Some(p);
+                        }
+                    }
+                    unsafe {
+                        RegCloseKey(dir_key);
+                    }
+                    if result.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        unsafe {
+            RegCloseKey(m1_key);
+        }
+        result
+    }
+
+    pub fn set_formen_dir_all_versions(dir_with_slash: &str) {
+        let Some(m1_key) = open_key(HKEY_CURRENT_USER, r"SOFTWARE\Stoll\M1Plus") else {
+            return;
+        };
+        for ver in enum_subkeys(m1_key) {
+            if ver.is_empty() || ver == "%s" {
+                continue;
+            }
+            let dir_subkey = format!(r"{ver}\Directories");
+            if let Some(dir_key) = open_key_rw(m1_key, &dir_subkey) {
+                let _ = set_string(dir_key, "FormenDir", dir_with_slash);
+                unsafe {
+                    RegCloseKey(dir_key);
+                }
+            }
+        }
+        unsafe {
+            RegCloseKey(m1_key);
+        }
+    }
+}
+
+/// Format a shape file's parent directory (or a directory path) for Stoll's `FormenDir`
+/// Registry value, always ending with a single trailing backslash (matching `m3_globals.dll`).
+pub fn format_stoll_formen_dir(path: &Path) -> Option<String> {
+    let raw_dir = if path.is_dir() { path } else { path.parent()? };
+    let trimmed = raw_dir.to_string_lossy();
+    let trimmed = trimmed.trim().trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(format!(r"{trimmed}\"))
+}
+
+/// Extract the M1plus version folder name from a `...\M1plus\<ver>\bin[...]` path.
+pub fn m1_version_from_bin_dir(path: &Path) -> Option<String> {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    for w in parts.windows(3) {
+        if w[0].eq_ignore_ascii_case("m1plus")
+            && w[2].eq_ignore_ascii_case("bin")
+            && !w[1].is_empty()
+            && w[1].chars().any(|c| c.is_ascii_digit())
+        {
+            return Some(w[1].clone());
+        }
+    }
+    None
+}
+
+/// Read Stoll's last-used shape folder (`HKCU\Software\Stoll\M1Plus\<ver>\Directories\FormenDir`),
+/// preferring the running M1plus version (if launched from `bin\vecformeditor.exe`) or `cached_m1_bin_dir`,
+/// then falling back to the newest installed version whose `FormenDir` exists on disk.
+pub fn read_stoll_formen_dir(cached_m1_bin_dir: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let preferred_ver = std::env::current_exe()
+            .ok()
+            .and_then(|p| m1_version_from_bin_dir(&p))
+            .or_else(|| cached_m1_bin_dir.and_then(m1_version_from_bin_dir));
+        win_reg::query_formen_dir(preferred_ver.as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cached_m1_bin_dir;
+        None
+    }
+}
+
+/// Update `FormenDir` across all existing `HKCU\Software\Stoll\M1Plus\<ver>\Directories` keys
+/// so M1plus `Alt+F2` and every installed M1plus version point to the last shape folder worked on.
+/// Never creates new version keys and never modifies other values such as `MusterSave`.
+pub fn write_stoll_formen_dir(shape_path: &Path) {
+    #[cfg(windows)]
+    {
+        if let Some(dir) = format_stoll_formen_dir(shape_path) {
+            win_reg::set_formen_dir_all_versions(&dir);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = shape_path;
     }
 }
 
@@ -2123,6 +2297,30 @@ mod tests {
             load_stoll_module_metadata_only(root, "{31BB46CF-D6F2-11D2-AE4D-0000F8081442}")
                 .unwrap()
                 .name
+        );
+    }
+
+    #[test]
+    fn stoll_formen_dir_formatting_and_version_extraction() {
+        assert_eq!(
+            format_stoll_formen_dir(Path::new(r"D:\DESEN\MODEL-A\on.shp")).as_deref(),
+            Some(r"D:\DESEN\MODEL-A\")
+        );
+        assert_eq!(
+            format_stoll_formen_dir(Path::new(r"\\server\share\İMALAT\arka.shv")).as_deref(),
+            Some(r"\\server\share\İMALAT\")
+        );
+        assert_eq!(format_stoll_formen_dir(Path::new("tekdosya.shp")), None);
+        assert_eq!(
+            m1_version_from_bin_dir(Path::new(
+                r"C:\Program Files (x86)\Stoll\M1plus\8.0.022\bin\vecformeditor.exe"
+            ))
+            .as_deref(),
+            Some("8.0.022")
+        );
+        assert_eq!(
+            m1_version_from_bin_dir(Path::new(r"C:\Users\gokha\Desktop\Stoll_Kalip_Editoru.exe")),
+            None
         );
     }
 }

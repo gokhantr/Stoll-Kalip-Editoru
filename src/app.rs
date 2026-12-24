@@ -356,6 +356,7 @@ impl KalipEditorApp {
                 Ok(mut loaded) => {
                     apply_default_density_if_unset(&mut loaded, &settings);
                     push_mru_file(&mut state.recent_files, path.clone());
+                    stoll_kalip_editoru::catalog::write_stoll_formen_dir(&path);
                     let cut_type = ShapeCutType::from_id(loaded.header.cut_type);
                     if cut_type != catalog.active_cut_type {
                         catalog.reload_for_cut_type(cut_type);
@@ -930,7 +931,8 @@ impl KalipEditorApp {
                                     .unwrap_or_else(|| self.open_docs[idx].doc.header.name.clone());
                                 fatal_errors.push(format!("{name} ({errs})"));
                             }
-                            push_mru_file(&mut self.state.recent_files, path);
+                            push_mru_file(&mut self.state.recent_files, path.clone());
+                            stoll_kalip_editoru::catalog::write_stoll_formen_dir(&path);
                             saved += 1;
                         }
                         Err(e) => {
@@ -1064,8 +1066,37 @@ impl KalipEditorApp {
         }
     }
 
+    fn preferred_file_dialog_dir(&self) -> Option<PathBuf> {
+        stoll_kalip_editoru::catalog::read_stoll_formen_dir(
+            self.state.user_settings.cached_m1_bin_dir.as_deref(),
+        )
+        .or_else(|| {
+            self.doc
+                .file_path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .filter(|d| d.is_dir())
+                .map(|d| d.to_path_buf())
+        })
+        .or_else(|| {
+            self.state
+                .recent_files
+                .first()
+                .and_then(|p| p.parent())
+                .filter(|d| d.is_dir())
+                .map(|d| d.to_path_buf())
+        })
+    }
+
     fn open_file_from_path(&mut self, path: PathBuf) {
+        self.open_file_from_path_inner(path, true);
+    }
+
+    fn open_file_from_path_inner(&mut self, path: PathBuf, sync_formen_dir: bool) {
         if let Some(existing_idx) = self.find_open_doc_by_path(&path) {
+            if sync_formen_dir {
+                stoll_kalip_editoru::catalog::write_stoll_formen_dir(&path);
+            }
             self.switch_to_doc(existing_idx);
             return;
         }
@@ -1085,6 +1116,9 @@ impl KalipEditorApp {
                     self.sort_open_docs_by_name();
                 }
                 push_mru_file(&mut self.state.recent_files, path.clone());
+                if sync_formen_dir {
+                    stoll_kalip_editoru::catalog::write_stoll_formen_dir(&path);
+                }
                 self.state.set_status(
                     format!("{}: {}", tr_en("Açıldı", "Opened"), path.display()),
                     false,
@@ -1100,7 +1134,7 @@ impl KalipEditorApp {
     }
 
     fn open_preset_path(&mut self, path: PathBuf, is_user: bool) {
-        self.open_file_from_path(path);
+        self.open_file_from_path_inner(path, is_user);
         if !is_user {
             self.doc.file_path = None;
             self.doc.header.write_protected = false;
@@ -1169,20 +1203,7 @@ impl KalipEditorApp {
                         tr_en("Stoll mm Kalıbı (*.shv)", "Stoll mm Shape (*.shv)"),
                         &["shv"],
                     );
-                if let Some(dir) = self
-                    .doc
-                    .file_path
-                    .as_deref()
-                    .and_then(|p| p.parent())
-                    .filter(|d| d.exists())
-                    .or_else(|| {
-                        self.state
-                            .recent_files
-                            .first()
-                            .and_then(|p| p.parent())
-                            .filter(|d| d.exists())
-                    })
-                {
+                if let Some(dir) = self.preferred_file_dialog_dir() {
                     dialog = dialog.set_directory(dir);
                 }
                 match dialog.save_file() {
@@ -1196,6 +1217,7 @@ impl KalipEditorApp {
             Ok(report) => {
                 self.undo.mark_saved();
                 push_mru_file(&mut self.state.recent_files, path.clone());
+                stoll_kalip_editoru::catalog::write_stoll_formen_dir(&path);
                 if report.has_errors() {
                     let first_err = report
                         .errors()
@@ -1484,7 +1506,7 @@ impl KalipEditorApp {
                             tr_en("Stoll Kalıp (*.shp, *.shv)", "Stoll Shape (*.shp, *.shv)"),
                             &["shp", "shv"],
                         );
-                    if let Some(dir) = self.doc.file_path.as_ref().and_then(|p| p.parent()) {
+                    if let Some(dir) = self.preferred_file_dialog_dir() {
                         dlg = dlg.set_directory(dir);
                     }
                     if let Some(paths) = dlg.pick_files() {
@@ -3382,13 +3404,14 @@ impl KalipEditorApp {
 
     fn prompt_import_dxf(&mut self) {
         let _topmost_guard = stoll_kalip_editoru::catalog::suspend_topmost_for_native_dialog();
-        if let Some(p) = rfd::FileDialog::new()
-            .add_filter(
-                tr_en("DXF 2D Kontur (*.dxf)", "DXF 2D Contour (*.dxf)"),
-                &["dxf"],
-            )
-            .pick_file()
-        {
+        let mut dxf_dlg = rfd::FileDialog::new().add_filter(
+            tr_en("DXF 2D Kontur (*.dxf)", "DXF 2D Contour (*.dxf)"),
+            &["dxf"],
+        );
+        if let Some(dir) = self.preferred_file_dialog_dir() {
+            dxf_dlg = dxf_dlg.set_directory(dir);
+        }
+        if let Some(p) = dxf_dlg.pick_file() {
             match import_dxf_file(&p) {
                 Ok(loaded) => {
                     if self.is_active_doc_blank_clean() {
@@ -3427,7 +3450,7 @@ impl KalipEditorApp {
                 ),
                 &["shp", "shv"],
             );
-        if let Some(dir) = self.doc.file_path.as_ref().and_then(|p| p.parent()) {
+        if let Some(dir) = self.preferred_file_dialog_dir() {
             dlg = dlg.set_directory(dir);
         }
         if let Some(paths) = dlg.pick_files() {
@@ -3458,13 +3481,7 @@ impl KalipEditorApp {
         let mut csv_dlg = rfd::FileDialog::new()
             .set_file_name(&format!("{base_name}.csv"))
             .add_filter(tr_en("CSV Tablo (*.csv)", "CSV Table (*.csv)"), &["csv"]);
-        if let Some(dir) = self
-            .doc
-            .file_path
-            .as_deref()
-            .and_then(|p| p.parent())
-            .filter(|d| d.exists())
-        {
+        if let Some(dir) = self.preferred_file_dialog_dir() {
             csv_dlg = csv_dlg.set_directory(dir);
         }
         let Some(path) = csv_dlg.save_file() else {

@@ -485,19 +485,24 @@ impl FormatConvertDialogState {
                     tr_en("Tüm Stoll Kalıpları (*.shp, *.shv)", "All Stoll Patterns (*.shp, *.shv)"),
                     &["shp", "shv"],
                 );
-            if let Some(dir) = doc
-                .file_path
-                .as_deref()
-                .and_then(|p| p.parent())
-                .filter(|d| d.exists())
-                .or_else(|| {
-                    state
-                        .recent_files
-                        .first()
-                        .and_then(|p| p.parent())
-                        .filter(|d| d.exists())
-                })
-            {
+            if let Some(dir) = stoll_kalip_editoru::catalog::read_stoll_formen_dir(
+                state.user_settings.cached_m1_bin_dir.as_deref(),
+            )
+            .or_else(|| {
+                doc.file_path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .filter(|d| d.is_dir())
+                    .map(|d| d.to_path_buf())
+            })
+            .or_else(|| {
+                state
+                    .recent_files
+                    .first()
+                    .and_then(|p| p.parent())
+                    .filter(|d| d.is_dir())
+                    .map(|d| d.to_path_buf())
+            }) {
                 dialog = dialog.set_directory(dir);
             }
 
@@ -525,6 +530,7 @@ impl FormatConvertDialogState {
                         state.recent_files.retain(|p| p != &path);
                         state.recent_files.insert(0, path.clone());
                         state.recent_files.truncate(8);
+                        stoll_kalip_editoru::catalog::write_stoll_formen_dir(&path);
                         if let Some(appdata) = std::env::var_os("APPDATA") {
                             let mru_p = std::path::PathBuf::from(appdata)
                                 .join("kalipeditor")
